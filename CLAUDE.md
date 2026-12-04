@@ -294,7 +294,9 @@ argument. (Your own broken tooling you fix directly — that IS system improveme
   Preserve upload names AND exact stored paths on Story events before hiding attachment manifests.
   File anchors must have a session-scoped `/file?path=…&open=1` destination so copying/opening a link
   works without its click handler. Repeated upload names stay bound to their own message, never to
-  the newest upload; worktree sessions may preview only their own canonical-project upload folder.
+  the newest upload. New bytes go to the owning node's DATA_DIR/device-files/.aios/attachments/<sid>;
+  the project's legacy upload path remains readable, never a prerequisite to uploading. Move device
+  uploads with the session even when keeping historical report attachments on cold storage.
   Keep original Unicode attachment names separate from unique disk keys. Composer previews use
   the dropped bytes before upload completes; a text/URL-only drag never authorizes fetching a file.
   A native drag filename and nonzero size are not proof of readable bytes. Capture the same item's
@@ -593,6 +595,10 @@ flag `--effort`), codex `minimal..xhigh` (default `xhigh`, `-c model_reasoning_e
 none. Model defaults are LIVE (`defaultToolModel()` in `model_catalog.js`): each tool defaults to
 the newest flagship its provider's scanned catalog recommends (ordered `recommended` list → flags →
 catalog order; env pins `AIOS_{CLAUDE,CODEX,AGY}_MODEL` win) — never hardcode a default model.
+For a running native Codex, change model/effort with the session-only native
+`/model <id> --reasoning=<level>` control; require the effective footer, never a past transcript line.
+Queue only for the original pane while busy or editing a draft. A transport/permissions change
+requiring a restart must not stop a live Codex without verifying its original native conversation.
 Codex also has a stored **Fast** mode: launch/resume uses
 `-c service_tier=fast`, and live toggles send `/fast` in the TUI. All three stored on the session
 row and shown in the UI.
@@ -750,7 +756,9 @@ style): a leading `/` opens a menu built **live from the existing `#s-settings` 
 Terminal liveness is separate from agent liveness: `terminal_pipe.js` checks owned panes in one batch
 at boot, stream connection and every five seconds. Restore only missing live-pane loggers with
 `pipe-pane -o`; never restart agents, send keys, truncate logs or replace healthy pipes. Reconnect
-existing viewers for a fresh screen snapshot, then continue the live byte stream.
+existing viewers for a fresh screen snapshot, then continue the live byte stream. If the missing
+pipe used a registered offline archive, start a device-local log segment. Keep the original log
+untouched and addressable with `/api/session/:id/log?segment=original`.
 Use printable tmux format separators: launchd's C locale turns tabs into underscores.
 Story persists both reading position and follow-Latest intent per session. Latest/manual bottom
 continues following across updates, view switches and session navigation; scrolling up opts out.

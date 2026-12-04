@@ -7,6 +7,7 @@ import { join, basename, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { route, json, readJson, readBody, setExecutionRouter } from './server.js';
 import { DATA_DIR, TMUX, VERSION, COMMIT_SHA } from './config.js';
+import { deviceAttachmentDir, existingDeviceAttachmentDir } from './session_attachments.js';
 import * as store from './store.js';
 import { bus } from './bus.js';
 import { withSessionArchiveLock } from './archive_lock.js';
@@ -178,7 +179,7 @@ async function performOperation(op) {
       const coldFiles = detail.rebuildDependencies && source.path && !source.archive ? await planColdWorkingFiles(source.path, detail) : null;
       const git = source.archive ? await archivedGitEvidence(source.archive, source.path) : source.path ? await gitEvidence(source.path, { excludedPaths: coldFiles?.entries.map(e => e.path) || [] }) : null;
       const gitSeedSession = store.db.prepare('SELECT id FROM sessions WHERE project_id=? AND execution_node=? AND execution_checkout=1 AND id!=? ORDER BY last_activity DESC LIMIT 1').get(s.project_id, node.id, s.id)?.id;
-      spec = { ...exportExecutionState(s.id), kind: 'move', migrationVersion: 1, native, git, gitSeedSession, coldFiles,
+      spec = { ...exportExecutionState(s.id), kind: 'move', migrationVersion: 1, native, git, gitSeedSession, coldFiles, deviceUploads: deviceAttachmentDir(s.id),
         workingStatusHash: coldFiles ? git.statusHash : null, archive: source.archive || null, historyOnly: !native,
         artifactArchives: await executionArtifactArchives(s.id), manifest: await readManifest(s.id), artifactsPath: sessionArtifactRoot(s.id), sourcePath: source.path };
     } else if (!spec) {
@@ -261,6 +262,10 @@ async function performOperation(op) {
         updateOperation(op, 'copying', { parts });
       }
       if (!uploaded('attachments')) await optionalUpload(node, op, 'attachments', join(spec.project.path, '.aios/attachments', s.id), true, parts, spec.artifactCopyPolicy);
+      if (!uploaded('device-uploads')) {
+        const uploads=await existingDeviceAttachmentDir(s.id);
+        if (uploads) await optionalUpload(node, op, 'device-uploads', uploads, true, parts);
+      }
       if (!uploaded('log')) await optionalUpload(node, op, 'log', sessionLogFile(s.id), false, parts);
       await assertStoppedForMove(store.getSession(s.id), moveOptions);
       await checkSource();

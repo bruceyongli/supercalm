@@ -5,7 +5,7 @@ import { shquote } from './util.js';
 // A live agent can outlast its pipe-pane logger (e.g. cat exits on ENOSPC). SSE then
 // stays connected but receives only its initial snapshot. Repair the output tap,
 // never the agent, and never replace an existing pipe or send terminal input.
-export function createTerminalPipeRepair({ tmux, onRepair = () => {}, clock = Date.now,
+export function createTerminalPipeRepair({ tmux, onRepair = () => {}, logTarget = entry => entry.logFile, clock = Date.now,
   retryMs = 5000, ensureDir = path => mkdir(path, { recursive: true }) }) {
   let flight = null;
   async function check(entries) {
@@ -22,12 +22,14 @@ export function createTerminalPipeRepair({ tmux, onRepair = () => {}, clock = Da
       if (!pane || pane[2] !== '0' || pane[3] !== '0' || clock() < (entry.nextPipeRepairAt || 0)) continue;
       entry.nextPipeRepairAt = clock() + retryMs;
       try {
-        await ensureDir(dirname(entry.logFile));
+        const file = await logTarget(entry);
+        await ensureDir(dirname(file));
         if (entry.tailRetired || entry.relaunching || entry.tmux !== name) continue;
         // -o closes the check/attach race: another owner may already have repaired it.
-        await tmux('pipe-pane', '-o', '-t', pane[1], `exec cat >> ${shquote(entry.logFile)}`);
+        await tmux('pipe-pane', '-o', '-t', pane[1], `exec cat >> ${shquote(file)}`);
         const alive = await tmux('display-message', '-p', '-t', pane[1], '#{pane_pipe}');
         if (alive.trim() !== '1' || entry.tailRetired || entry.relaunching || entry.tmux !== name) continue;
+        if (file !== entry.logFile) { entry.logFile=file; entry.offset=0; }
         await onRepair(entry);
       } catch { /* missing pane / full disk: retry later, without restarting anything */ }
     }

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { DATA_DIR, LOG_DIR } from './config.js';
 import { initializeExecutionNative } from './execution_native.js';
 import { expectedStoragePath, liveStorageConfig } from './live_storage.js';
+import { existingDeviceLog } from './device_files.js';
 
 const exec = promisify(execFile);
 const base = join(DATA_DIR, 'local-continuations');
@@ -17,7 +18,8 @@ export function continuationId(sid) {
 export const isContinuation = sid => /^s_local_[A-Za-z0-9_-]+$/.test(sid);
 export const continuationRoot = sid => isContinuation(sid) ? join(base, sid) : null;
 export const sessionArtifactRoot = sid => isContinuation(sid) ? join(base, sid, 'artifacts') : join(DATA_DIR, 'session-artifacts', sid);
-export const sessionLogFile = sid => isContinuation(sid) ? join(base, sid, 'terminal.log') : join(LOG_DIR, sid + '.log');
+export const originalSessionLog = sid => isContinuation(sid) ? join(base, sid, 'terminal.log') : join(LOG_DIR, sid + '.log');
+export const sessionLogFile = sid => existingDeviceLog(sid) || originalSessionLog(sid);
 export const continuationCodexSessions = sid => isContinuation(sid) ? join(base, sid, 'native/codex/sessions') : undefined;
 export function continuationNativeEnv(sid, tool) {
   const root = continuationRoot(sid);

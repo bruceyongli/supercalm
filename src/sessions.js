@@ -8,7 +8,8 @@ import { assertExecutionSessionCheckout } from './execution_launch_home.js';
 import { defaultExecutionNode } from './execution_transport.js';
 import { storageMaintenanceFor, assertStorageSessionAvailable, assertStorageLaunchAvailable, storageRecoveryGate, storageBranchCheckpointAllows, storageBranchEvidenceValid } from './storage_maintenance.js';
 import { reconnectForResume } from './storage_reconnect.js';
-import { isContinuation, continuationId, continuationRoot, prepareContinuation, sessionLogFile, sessionArtifactRoot, continuationNativeEnv, continuationCodexSessions } from './storage_continuation.js';
+import { isContinuation, continuationId, continuationRoot, prepareContinuation, sessionLogFile, originalSessionLog, sessionArtifactRoot, continuationNativeEnv, continuationCodexSessions } from './storage_continuation.js';
+import { openDeviceLog } from './device_files.js';
 import { assertLiveStorage, liveStorageConfig, liveStorageStatus, sameStoragePath, expectedStoragePath, logicalStoragePath } from './live_storage.js';
 import { restoreArchivedWorktree } from './archive_transfer.js';
 import { existsSync, statSync, realpathSync, createReadStream } from 'node:fs';
@@ -25,6 +26,7 @@ import * as store from './store.js';
 import { bus } from './bus.js';
 import { id, slug, now, shquote, stripAnsi, fileDisposition } from './util.js';
 import { attachmentName, storageName, textWithAttachmentBlock } from './upload_names.js';
+import { deviceAttachmentDir, ensureDeviceAttachmentDir, findAttachment } from './session_attachments.js';
 import { route, json, readJson } from './server.js';
 import { markTyping } from './operator_presence.js';
 import { CLAUDE_SURVEY_RX, askSubmitStepPending, terminalQuestionPrompt, clearHookState } from './detect_classify.js';
@@ -50,6 +52,7 @@ import { retrieveLessons, formatLessons, noteLessonReuse } from './lessons.js';
 import { formatProjectStandards, noteStandardsUsed } from './agents/supervisor/project_memory.js';
 import { listWiki, readWiki, searchWiki, rebuildWiki } from './wiki.js';
 import { pickRolloutByUuid, codexRolloutFiles } from './codex_rollouts.js';
+import { assertNativeIdentity } from './execution_bundle.js';
 import { bindCodexLaunchTranscript } from './codex_transcript_binding.js';
 import { findClaudeLog, claudeResumeId } from './claude_transcripts.js';
 import { createClaudeInputReceipt } from './claude_input_receipt.js';
@@ -94,6 +97,8 @@ import {
 } from './session_storage.js';
 import { agentInputReady, askMenuTypeDigit, operatorInputBlockMessage, operatorInputPlan, pendingComposerDraft } from './agent_input_ready.js';
 import { serializeAgentInput, createAgentSubmission } from './agent_submit.js';
+import { settingsFrame } from './codex_live_settings.js';
+import { createCodexSettingsQueue } from './codex_settings_queue.js';
 import { hasApprovedRenderedEntry, renderedFileMeta, serveRenderedFile } from './file_render.js';
 import { storedFileInfo, storedFileRead, storedFileStream } from './stored_file.js';
 import { sweepScratchJobs } from './scratch_jobs.js';
@@ -213,7 +218,13 @@ blocked condition to report once, not a reason to repeatedly launch another brow
 
 // in-memory registry of live sessions: id -> { id, tmux, logFile, offset, subscribers, lastHash, lastChange }
 const reg = new Map();
-const repairTerminalPipes = createTerminalPipeRepair({ tmux, onRepair(entry) {
+const repairTerminalPipes = createTerminalPipeRepair({ tmux, async logTarget(entry) {
+  const config=liveStorageConfig(), file=entry.logFile;
+  if (!config || expectedStoragePath(file,config) === file) return file;
+  try { await assertLiveStorage(file,config); return file; }
+  catch(e){ if (e.code!=='storage-unavailable') throw e; }
+  return openDeviceLog(entry.id); // new bytes only; never truncate or overlay the archive
+}, onRepair(entry) {
   // Bytes emitted while the logger was disconnected cannot be replayed. Existing
   // viewers reconnect for the current tmux screen, then continue on the repaired tap.
   stopTerminalTail(entry);
@@ -722,25 +733,31 @@ export async function resolveSessionFile(s, rawRequested) {
   if ((s.execution_checkout || s.execution_history_only && s.execution_transfer) && isAbsolute(requested)) {
     const manifest = await readManifest(s.id);
     const mappings = (manifest?.previous_locations || []).flatMap(m => [
-      [m.artifacts, m.artifactTarget], [m.worktree, m.target], [m.project, m.target],
+      [m.deviceUploads, deviceAttachmentDir(s.id)], [m.artifacts, m.artifactTarget], [m.worktree, m.target], [m.project, m.target],
     ]).filter(([from, to]) => from && to).sort((a, b) => b[0].length - a[0].length);
     const mapping = mappings.find(([from]) => requested === from || requested.startsWith(from + sep));
     if (mapping) requested = mapping[1] + requested.slice(mapping[0].length);
   }
   const root = projectFileRoot(s);
   const candidate = normalize(isAbsolute(requested) ? requested : join(root, requested));
+  const uploadRoots = attachmentDirsForSession(s);
+  for (const uploadRoot of uploadRoots) {
+    if (pathInside(dirname(uploadRoot), candidate)) {
+      if (dirname(candidate) !== uploadRoot) return null;
+      const upload = await findAttachment([uploadRoot], basename(candidate));
+      return upload && { target: upload.target, displayPath: basename(candidate), scope: 'session-attachment' };
+    }
+  }
   let target = '';
   try { target = normalize(await realpath(candidate)); } catch {}
-  // Uploads live under the canonical project even when this session runs in a
-  // worktree. Authorize only this session's upload directory, with realpath
-  // containment so an uploaded-directory symlink cannot expose another file.
-  const uploadRoot = normalize(attachmentDirForSession(s));
-  const realUploadRoot = await realpath(uploadRoot).then(normalize).catch(() => '');
-  if (pathInside(uploadRoot, candidate) || (realUploadRoot && pathInside(realUploadRoot, candidate))) {
-    if (target && realUploadRoot && pathInside(realUploadRoot, target)) {
-      return { target, displayPath: basename(target), scope: 'session-attachment' };
+  // Old receipts can spell the physical archive path rather than its alias.
+  // Ordinary project-file previews need not probe an offline upload archive.
+  if (target && basename(dirname(candidate)) === s.id) {
+    for (const dir of uploadRoots) {
+      if (await realpath(dir).catch(()=>null) !== dirname(candidate)) continue;
+      const upload = await findAttachment([dir],basename(candidate));
+      return upload && { target:upload.target, displayPath:basename(candidate), scope:'session-attachment' };
     }
-    return null;
   }
   let projectRoot;
   try { projectRoot = normalize(await realpath(root)); } catch { projectRoot = normalize(root); }
@@ -757,9 +774,9 @@ export async function resolveSessionFile(s, rawRequested) {
     // Repeated names are deliberately ambiguous; Story binds the exact upload
     // from that turn's manifest instead of silently selecting a newer version.
     if (!target && basename(requested) === requested) {
-      const names = await readdir(uploadRoot).catch(() => []);
-      const matches = names.filter(name => name.replace(/^\d+-u_[a-f0-9]+-/, '') === requested);
-      if (matches.length === 1) return resolveSessionFile(s, join(uploadRoot, matches[0]));
+      const matches = (await Promise.all(uploadRoots.map(async dir => (await readdir(dir).catch(() => []))
+        .filter(name => name.replace(/^\d+-u_[a-f0-9]+-/, '') === requested).map(name => join(dir, name))))).flat();
+      if (matches.length === 1) return resolveSessionFile(s, matches[0]);
     }
     // A report written while operating in a secondary repository may link `research/result.md`
     // instead of its full path. Prefer the assigned project when that file exists; otherwise resolve
@@ -1577,9 +1594,11 @@ export async function launchPreparedSession(sid, { waitForLaunch = false } = {})
 }
 
 // Relaunch a stopped session, continuing the tool's conversation in the same project.
-async function resumeNow(sid, { force = false, waitForInput = false, preserveStatus = null, recoveryReason = 'resume', maintenanceToken = null } = {}) {
-  const s = store.getSession(sid);
-  if (!s) throw new Error('no such session');
+const settingsForRelaunch = Symbol('validated local settings');
+async function resumeNow(sid, { force = false, waitForInput = false, preserveStatus = null, recoveryReason = 'resume', maintenanceToken = null, [settingsForRelaunch]: settings } = {}) {
+  const stored = store.getSession(sid);
+  if (!stored) throw new Error('no such session');
+  const s = settings ? {...stored,...settings} : stored;
   if (s.execution_history_only) throw Object.assign(new Error('This is a preserved historical session. Its original native conversation was unavailable before migration; no replacement conversation has been started. Messages and available files are retained.'), { code: 'execution-history-only', status: 409 });
   if (!TOOLS[s.tool]) throw new Error('unknown tool: ' + s.tool);
   const recoveryCancelled = () => {
@@ -1647,18 +1666,24 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     throw Object.assign(new Error('Resume cancelled by newer operator intent; restored files are preserved'), { code: 'recovery-cancelled' });
   }
   checkRecovery();
-  if (alive) await tmuxOk('kill-session', '-t', s.tmux); // kill the lingering/old pane, then relaunch fresh
-  checkRecovery();
   let durableStatus = ['working', 'waiting'].includes(preserveStatus)
     ? preserveStatus
     : (['working', 'waiting'].includes(s.desired_status) ? s.desired_status : 'working');
-  store.updateSession(sid, {
-    desired_status: durableStatus,
-    runtime_status: 'recovering',
-    runtime_boot_id: BOOT_ID,
-    runtime_heartbeat_at: now(),
-    status_reason: recoveryReason,
-  });
+  const beginReplacement = async () => {
+    if (alive) await (settings ? tmux : tmuxOk)('kill-session', '-t', s.tmux);
+    checkRecovery();
+    store.updateSession(sid, {desired_status:durableStatus,runtime_status:'recovering',
+      runtime_boot_id:BOOT_ID,runtime_heartbeat_at:now(),status_reason:recoveryReason});
+  };
+  // A settings click is not permission to lose the one remaining live copy.
+  // Verify its native identity and checkout before stopping the old terminal.
+  if (alive && settings && s.tool === 'codex') {
+    const file = s.codex_uuid && pickRolloutByUuid(await codexRolloutFiles(continuationCodexSessions(sid)), s.codex_uuid);
+    if (!file || !await assertNativeIdentity(file,'codex',s.codex_uuid).then(()=>true,()=>false)) {
+      throw Object.assign(Error('The original Codex conversation is unavailable for restart. The running terminal and settings were kept.'), {code:'codex-transcript-missing',status:409});
+    }
+  }
+  if (!settings) await beginReplacement();
   const project = s.project_id ? store.getProject(s.project_id) : null;
   // Isolated session: reuse its worktree (re-`git worktree add` if the registration was pruned). Its
   // cwd wins over project.path for the pane AND the codex rollout lookup.
@@ -1748,6 +1773,7 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     }
   }
   checkRecovery();
+  if (settings) await beginReplacement();
   const name = await startPane({
     sid,
     project,
@@ -1769,6 +1795,7 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
   }
   store.addEvent(sid, 'resume', { tmux: name, resumeId, reason: recoveryReason, restored_status: durableStatus, reseeded: !!resumeTask });
   const updated = store.updateSession(sid, {
+    ...settings,
     status: durableStatus,
     desired_status: durableStatus,
     runtime_status: 'running',
@@ -2199,6 +2226,7 @@ async function enforceUsageLimit(s, entry) {
 const CODEX_USAGE_LIMIT_RX = /you'?ve hit your usage limit|upgrade to (plus|pro) to continue using codex|usage limit[^\n]*try again/i;
 
 async function pollOnce() {
+  nativeSettings.tick();
   if (retryStorageRecoveryAt && Date.now() >= retryStorageRecoveryAt) {
     retryStorageRecoveryAt = Date.now() + 15000;
     if (liveStorageStatus()?.available !== false) {
@@ -2263,6 +2291,10 @@ async function pollOnce() {
     }
     await enforceUsageLimit(s, entry).catch((e) => console.error('[aios] usage limit check failed:', e.message));
     const snap = await snapshot(entry.id);
+    if (s.tool === 'codex' && !s.codex_via_proxy) {
+      const observed = settingsFrame(snap);
+      if (observed.model && !['default','auto'].includes(observed.effort)) entry.nativeSettings = {model:observed.model,effort:observed.effort};
+    }
     // Codex usage-limit auto-fallback: a NATIVE-model codex session that's hit the operator's personal
     // ChatGPT Codex cap is dead in the water — reroute it through the proxy fleet (different quota) and
     // relaunch-continue, ONCE (codex_via_proxy=1 then prevents re-fire; the entry guard covers the relaunch window).
@@ -2798,15 +2830,16 @@ function cleanTerminalLog(s) {
     .replace(/\n{6,}/g, '\n\n\n\n\n');
 }
 
-async function terminalLogTail(sid, maxBytes = TERMINAL_LOG_MAX_BYTES) {
+async function terminalLogTail(sid, maxBytes = TERMINAL_LOG_MAX_BYTES, original=false) {
   const s = store.getSession(sid);
   if (!s) return null;
-  const logFile = sessionLogFile(sid);
+  const logFile = original ? originalSessionLog(sid) : sessionLogFile(sid);
   const limit = Math.max(4096, Math.min(4 * 1024 * 1024, Number(maxBytes) || TERMINAL_LOG_MAX_BYTES));
   const st = await stat(logFile);
   const start = Math.max(0, st.size - limit);
   const buf = await readRange(logFile, start, st.size);
-  return { text: cleanTerminalLog(buf.toString('utf8')), bytes: st.size - start, totalBytes: st.size, truncated: start > 0 };
+  return { text: cleanTerminalLog(buf.toString('utf8')), bytes: st.size - start, totalBytes: st.size, truncated: start > 0,
+    ...(logFile!==originalSessionLog(sid) ? {segment:'device', previousSegment:'original'} : {}) };
 }
 async function tailOnce() {
   // Only viewed panes need filesystem work. Each pane owns one reader, so overlapping polling/watch
@@ -2858,10 +2891,11 @@ function attachmentFormat(name, type = '') {
   return subtype ? subtype.toUpperCase().slice(0, 12) : 'FILE';
 }
 
-function attachmentDirForSession(s) {
+function attachmentDirsForSession(s) {
   const project = s.project_id ? store.getProject(s.project_id) : null;
   const base = project?.path || DATA_DIR;
-  return join(base, '.aios', 'attachments', s.id);
+  return [...new Set([deviceAttachmentDir(s.id), join(base, '.aios', 'attachments', s.id),
+    ...(s.execution_checkout && s.worktree_path ? [join(s.worktree_path,'.aios','attachments',s.id)] : [])])];
 }
 
 function normalizeAttachmentMeta(items = []) {
@@ -3528,14 +3562,14 @@ route('GET', '/api/session/:id', async (req, res, { id: sid }, url) => {
   const s = store.getSession(sid);
   if (!s) return json(res, 404, { error: 'no such session' });
   if (url?.searchParams?.get('surface') === 'header') return json(res, 200, {
-    ...decorate(s), composer_history: store.composerDraftHistoryFor(sid),
+    ...settingsResponse(s), composer_history: store.composerDraftHistoryFor(sid),
   }); // title/settings need no message history, lifecycle payloads or capture-pane subprocess
   if (url?.searchParams?.get('surface') === 'phone') return json(res, 200, {
-    ...decorate(s), messages: store.recentMessagesFor(sid, 60),
+    ...settingsResponse(s), messages: store.recentMessagesFor(sid, 60),
     composer_history: store.composerDraftHistoryFor(sid),
   }); // the companion renders at most 60 recent messages, never events or a terminal snapshot
   json(res, 200, {
-    ...decorate(s),
+    ...settingsResponse(s),
     messages: store.messagesFor(sid),
     events: store.eventsFor(sid, 60),
     composer_history: store.composerDraftHistoryFor(sid),
@@ -3547,7 +3581,7 @@ route('GET', '/api/session/:id/log', async (req, res, { id: sid }) => {
   if (!store.getSession(sid)) return json(res, 404, { error: 'no such session' });
   const u = new URL(req.url, SELF_URL);
   try {
-    const log = await terminalLogTail(sid, u.searchParams.get('max'));
+    const log = await terminalLogTail(sid, u.searchParams.get('max'), u.searchParams.get('segment')==='original');
     json(res, 200, { ok: true, ...log });
   } catch {
     json(res, 200, { ok: true, text: '', bytes: 0, totalBytes: 0, truncated: false });
@@ -3679,15 +3713,15 @@ route('GET', '/api/session/:id/attachment/:file', async (req, res, { id: sid, fi
   const download = u.searchParams.get('download') === '1';
   const name = basename(String(file || ''));
   if (!name || name === '.' || name === '..') return json(res, 400, { error: 'bad attachment name' });
-  const dir = normalize(attachmentDirForSession(s));
-  const target = normalize(join(dir, name));
-  if (!target.startsWith(dir + '/') && target !== dir) return json(res, 403, { error: 'forbidden' });
   try {
+    const upload = await findAttachment(attachmentDirsForSession(s), name);
+    if (!upload) return json(res, 404, { error: 'attachment not found' });
+    const {target} = upload;
     const ext = extname(target).toLowerCase();
     const type = ATTACHMENT_CONTENT_TYPES[ext] || 'application/octet-stream';
     // The URL identifies the bytes, not the download's suggested filename. Consult the
     // upload receipt on explicit download (also preserves names too long for the disk key).
-    const original = download && store.db.prepare("SELECT json_extract(payload,'$.name') AS name FROM events WHERE session_id=? AND type='attachment-upload' AND json_extract(payload,'$.path')=? ORDER BY id DESC LIMIT 1").get(sid, target)?.name;
+    const original = download && store.db.prepare("SELECT json_extract(payload,'$.name') AS name FROM events WHERE session_id=? AND type='attachment-upload' AND substr(json_extract(payload,'$.path'),-length(?))=? ORDER BY id DESC LIMIT 1").get(sid, '/' + name, '/' + name)?.name;
     const displayName = attachmentName(original || name.replace(/^\d+-u_[a-f0-9]+-/, ''));
     if (FILE_AUDIO_RX.test(ext) || FILE_VIDEO_RX.test(ext)) {
       streamMediaFile(req, res, target, await stat(target), type, { download, displayName });
@@ -3958,8 +3992,7 @@ route('POST', '/api/session/:id/upload', async (req, res, { id: sid }) => {
   if (buf.length > ATTACHMENT_MAX_BYTES) {
     return json(res, 413, { error: `attachment too large; max ${Math.round(ATTACHMENT_MAX_BYTES / 1024 / 1024)}MB` });
   }
-  const dir = attachmentDirForSession(s);
-  await mkdir(dir, { recursive: true });
+  const dir = await ensureDeviceAttachmentDir(sid);
   const suffix = !extname(name) && Object.keys(ATTACHMENT_CONTENT_TYPES).find(ext => ATTACHMENT_CONTENT_TYPES[ext].split(';')[0] === type);
   const fileName = storageName(`${Date.now()}-${id('u')}-`, name + (suffix || ''));
   const path = join(dir, fileName);
@@ -4722,20 +4755,54 @@ route('POST', '/api/session/:id/storage-resume', async (req, res, { id: sid }) =
   } catch (error) { json(res, error.status || 409, { error: error.message, code: error.code }); }
 });
 
-// Change autonomy / effort / model on the fly. Live where the tool supports it
-// (claude `/effort`, codex `/fast`), else applied by relaunching the session continuing the conversation.
-route('POST', '/api/session/:id/settings', async (req, res, { id: sid }) => {
+const nativeSettings = createCodexSettingsQueue({db:store.db,session:store.getSession,
+  identify:async tmuxName=>{
+    const key=(await tmux('display-message','-p','-t',tmuxName,'#{pane_id}|#{pane_pid}|#{session_created}|#{pane_current_command}')).trim();
+    const match=/^(%\d+)\|\d+\|\d+\|codex(?:-[\w.-]+)?$/i.exec(key);
+    return match && {key,target:match[1]};
+  },
+  screen:p=>tmux('capture-pane','-p','-J','-t',p), type:(p,text)=>tmux('send-keys','-t',p,'-l','--',text),
+  enter:p=>tmux('send-keys','-t',p,'Enter'), revision:name=>terminalInputRevisions.get(name)||0,
+  available:s=>{
+    const current=store.getSession(s.id);
+    return current?.tmux===s.tmux && current.tool==='codex' && !remoteSession(current) && !current.execution_dormant
+      && !current.codex_via_proxy && ['working','waiting'].includes(current.desired_status) && !pendingResumes.has(s.id) && !storageMaintenanceFor(s.id);
+  },
+  commit:(sid,patch)=>{
+    const old=store.getSession(sid);
+    if (old.model!==patch.model || old.effort!==patch.effort) {
+      store.updateSession(sid,patch); store.addEvent(sid,'settings',patch);
+    }
+    const entry=reg.get(sid); if (entry) entry.nativeSettings=patch;
+  }, changed:()=>bus.emit('changed')});
+function settingsResponse(s) {
+  const observed = !s.codex_via_proxy && ['working','waiting'].includes(s.status) && reg.get(s.id)?.nativeSettings;
+  return {...decorate(observed ? {...s,...observed} : s), native_settings:nativeSettings.get(s.id)};
+}
+
+route('POST', '/api/session/:id/settings', (req,res,{id:sid}) =>
+  serializeAgentInput('settings:'+sid,()=>changeSessionSettings(req,res,sid)));
+async function changeSessionSettings(req, res, sid) {
   try { assertStorageSessionAvailable(sid); } catch (error) { return json(res, error.status, { error: error.message, code: error.code }); }
   const s = store.getSession(sid);
   if (!s) return json(res, 404, { error: 'no such session' });
   const T = TOOLS[s.tool];
   if (!T) return json(res, 400, { error: 'unknown tool' });
   const b = await readJson(req);
+  if (b.cancelPending === true) {
+    await nativeSettings.cancel(s);
+    return json(res,200,{...settingsResponse(s),applied:'none'});
+  }
+  const pending = nativeSettings.get(sid);
+  const observed = reg.get(sid)?.nativeSettings;
   const patch = {};
   const changed = [];
   if (b.autonomy && AUTONOMY_LEVELS.includes(b.autonomy) && b.autonomy !== s.autonomy) { patch.autonomy = b.autonomy; changed.push('autonomy'); }
   const nextModel = cleanModelId(b.model);
-  const efforts = effortsForModel(s.tool, nextModel || s.model || T.model);
+  const onlyNativeSelection = s.tool === 'codex' && !s.codex_via_proxy && Object.keys(b).length > 0
+    && Object.keys(b).every(k=>k==='model'||k==='effort');
+  const wantedModel = nextModel || (onlyNativeSelection && (pending?.model || observed?.model)) || s.model || T.model;
+  const efforts = effortsForModel(s.tool, wantedModel);
   if (b.effort && !efforts.includes(b.effort)) return json(res, 400, { error: 'effort is not supported by the selected model', efforts });
   if (b.effort && b.effort !== s.effort) { patch.effort = b.effort; changed.push('effort'); }
   if (nextModel && nextModel !== s.model) { patch.model = nextModel; changed.push('model'); }
@@ -4763,17 +4830,28 @@ route('POST', '/api/session/:id/settings', async (req, res, { id: sid }) => {
     const next = boolParam(b.codex_via_proxy ?? b.viaProxy) ? 1 : 0;
     if (next !== (s.codex_via_proxy ? 1 : 0)) { patch.codex_via_proxy = next; changed.push('codex_via_proxy'); } // not live -> relaunches
   }
-  if (!changed.length) return json(res, 200, { ...decorate(s), applied: 'none' });
-
-  let result = store.updateSession(sid, patch);
-  store.addEvent(sid, 'settings', patch);
-
-  const alive = await sessionLiveness.probe(s.tmux) === 'alive';
+  const presence = await sessionLiveness.probe(s.tmux);
+  if (presence === 'unknown') return json(res,503,{error:'Terminal status is unavailable. Settings were not changed.'});
+  const alive = presence === 'alive';
+  if (alive && onlyNativeSelection && (nextModel || b.effort) && changed.every(k=>k==='model'||k==='effort')
+      && isNativeModel('codex',s.model || T.model) && isNativeModel('codex',wantedModel) && /^gpt-[\w.-]+$/i.test(wantedModel)) {
+    const effort=b.effort || pending?.effort || observed?.effort || s.effort;
+    const target={model:wantedModel, effort:efforts.includes(effort)?effort:defaultEffortForModel('codex',wantedModel)};
+    try {
+      const applied=await nativeSettings.request(s,target);
+      return json(res,applied==='queued'?202:applied==='failed'?409:200,{...settingsResponse(store.getSession(sid)),applied,
+        ...(applied==='failed'?{error:nativeSettings.get(sid)?.error}:{})});
+    } catch(e) {return json(res,e.status || 503,{error:e.message});}
+  }
+  if (pending) return json(res,409,{error:'Cancel the pending Codex change before changing other run settings.'});
+  if (!changed.length) return json(res, 200, { ...settingsResponse(s), applied: 'none' });
+  let result = s;
   const needsRelaunch = changed.some((k) => !(T.live && T.live[k]));
   let applied = 'stored';
   try {
     if (alive && needsRelaunch) {
-      result = await resume(sid, { force: true }); // applies all current settings via launch flags
+      if (pendingResumes.has(sid)) return json(res,409,{error:'A session restart is already in progress. Settings were not changed.'});
+      result = await resume(sid, { force: true, [settingsForRelaunch]:patch });
       applied = 'relaunched';
     } else if (alive) {
       let sent = 0;
@@ -4785,13 +4863,15 @@ route('POST', '/api/session/:id/settings', async (req, res, { id: sid }) => {
       }
       applied = sent ? 'live' : 'stored';
     }
+    if (applied !== 'relaunched') result = store.updateSession(sid, patch);
+    store.addEvent(sid, 'settings', patch);
   } catch (e) {
-    return json(res, 500, { error: 'applied to settings but failed to take effect: ' + e.message });
+    return json(res, e.status || 503, { error: e.message, code:e.code });
   }
   emitSessionStatus(result, { previousStatus: s.status, source: 'settings' });
   bus.emit('changed');
-  json(res, 200, { ...decorate(result), applied });
-});
+  json(res, 200, { ...settingsResponse(result), applied });
+}
 
 route('GET', '/api/session/:id/stream', async (req, res, { id: sid }) => {
   const s = store.getSession(sid);

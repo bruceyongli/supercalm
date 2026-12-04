@@ -1,6 +1,6 @@
 // On-demand, single-flight inventory. Native du runs off the HTTP/event loop, with bounded
 // concurrency/timeouts; polling Health never rescans the filesystem every 30 seconds.
-import { continuationRoot, sessionLogFile } from './storage_continuation.js';
+import { continuationRoot, sessionLogFile, originalSessionLog } from './storage_continuation.js';
 import { lstat, realpath } from 'node:fs/promises';
 import { statSync } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -10,6 +10,7 @@ import { homedir } from 'node:os';
 import { DATA_DIR, LOG_DIR, ROOT, DB_PATH } from './config.js';
 import { worktreeRoot } from './worktrees.js';
 import { sessionStoragePaths } from './session_storage.js';
+import { deviceAttachmentDir } from './session_attachments.js';
 import { currentDiskCapacity } from './disk_pressure.js';
 import * as store from './store.js';
 import { liveStorageStatus } from './live_storage.js';
@@ -51,14 +52,17 @@ export function storageComponents(session, project) {
   const paths = sessionStoragePaths(session.id);
   const local = continuationRoot(session.id);
   const base = session.worktree_path || project?.path || ROOT;
+  const log = sessionLogFile(session.id), original = originalSessionLog(session.id);
   return [
-    { kind: 'logs', label: 'Terminal log', path: sessionLogFile(session.id), base: local || LOG_DIR },
+    { kind: 'logs', label: 'Terminal log', path: log, base: log===original ? local || LOG_DIR : join(DATA_DIR,'device-files','terminal') },
+    ...(log!==original ? [{kind:'logs',label:'Earlier terminal log (retained)',path:original,base:local || LOG_DIR,retained:true}] : []),
     { kind: 'scratch', label: 'Temporary files', path: paths.root, base: local || join(DATA_DIR, 'session-storage') },
     { kind: 'browser-cache', label: 'Supervisor browser cache', path: join(DATA_DIR, 'supervisor', session.id, 'profile'), base: join(DATA_DIR, 'supervisor', session.id) },
     { kind: 'screenshots', label: 'Saved review screenshots', path: join(DATA_DIR, 'supervisor', session.id), base: join(DATA_DIR, 'supervisor') },
     { kind: 'launch', label: 'Launch script', path: join(DATA_DIR, 'launch', `${session.id}.sh`), base: join(DATA_DIR, 'launch') },
     { kind: 'artifacts', label: 'Saved outputs', path: paths.artifacts, base: local || join(DATA_DIR, 'session-artifacts') },
-    { kind: 'attachments', label: 'Uploads', path: join(base, '.aios', 'attachments', session.id), base, attachment: true },
+    { kind: 'attachments', label: 'Legacy uploads', path: join(base, '.aios', 'attachments', session.id), base, attachment: true },
+    { kind: 'attachments', label: 'Device uploads', path: deviceAttachmentDir(session.id), base: join(DATA_DIR, 'device-files'), attachment: true },
     ...(session.worktree_path ? [{ kind: 'worktree', label: 'Git worktree', path: session.worktree_path, base: worktreeRoot() }] : []),
     ...(session.claude_transcript ? [{ kind: 'native', label: 'Native CLI history (retained)', path: session.claude_transcript, retained: true }] : []),
   ];

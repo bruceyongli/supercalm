@@ -1,0 +1,55 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { observeComposer } from './agent_submit.js';
+import { cleanAgentScreen } from './agent_input_ready.js';
+
+// New Codex may render "default" briefly before its model catalog is ready.
+// This identifies the composer but is never a receipt for an explicit effort.
+const footer = /^\s*(gpt-[a-z\d._-]+)\s+(default|auto|minimal|low|medium|high|xhigh|max|ultra)\b/i;
+const safeModel = /^gpt-[a-z\d._-]+$/i;
+const safeEffort = /^(minimal|low|medium|high|xhigh|max|ultra)$/;
+
+// Only the status line BELOW the latest input marker is a receipt. Previous
+// commands, tips, user prose and even previous successful changes are not.
+export function settingsFrame(screen) {
+  const lines = cleanAgentScreen(screen).trimEnd().split('\n');
+  const prompt = lines.findLastIndex(line => /^\s*›(?:\s|$)/.test(line));
+  const tail = lines.slice(prompt + 1);
+  const match = prompt >= 0 && tail.length <= 6 && tail.map(line => line.match(footer)).find(Boolean);
+  if (!match) return {ready:false};
+  const busy = /(?:esc|ctrl-c) to interrupt|\btab to queue\b/i.test(lines.slice(Math.max(0,prompt-12)).join('\n'));
+  const draft = observeComposer(screen,{draftFooterPattern:footer});
+  return {model:match[1].toLowerCase(), effort:match[2].toLowerCase(),
+    ready: !busy && draft.kind === 'empty', draft: draft.kind === 'draft' ? draft.text : null};
+}
+
+export const sameSettings = (frame, target) => frame.model === target.model.toLowerCase() && frame.effort === target.effort;
+export function modelCommand(target) {
+  if (!safeModel.test(target.model) || !safeEffort.test(target.effort)) throw Error('Unsupported native Codex settings');
+  return '/model ' + target.model + ' --reasoning=' + target.effort;
+}
+
+// Never clear, interrupt, type into an unrecognised terminal, or press Enter
+// twice. A busy turn/operator draft remains untouched. After dispatch, timeout
+// means unconfirmed, not permission to restart or resend.
+export async function applyLiveSettings(target, io) {
+  const command = modelCommand(target), pause = io.pause || sleep;
+  const frame = settingsFrame(await io.screen());
+  if (!frame.model) return 'unknown-screen';
+  if (sameSettings(frame, target)) return 'confirmed';
+  if (!frame.ready || !io.unchanged()) return 'waiting';
+  await io.start();
+  await io.type(command);
+  for (let i=0; i<12; i++) {
+    await pause(75);
+    const typed = settingsFrame(await io.screen());
+    if (!io.unchanged()) return 'unconfirmed';
+    if (typed.draft !== command) continue;
+    await io.enter();
+    for (let n=0; n<24; n++) {
+      await pause(100);
+      if (sameSettings(settingsFrame(await io.screen()), target)) return 'confirmed';
+    }
+    break;
+  }
+  return 'unconfirmed';
+}

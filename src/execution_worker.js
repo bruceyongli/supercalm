@@ -21,10 +21,11 @@ import { prepareDependencyWorkingArchive } from './execution_dependency_archive.
 import { workerRoot, materializeLocalLaunch, assertExecutionSessionCheckout, homePath, commitId } from './execution_launch_home.js';
 import { branchFor } from './worktrees.js';
 import { executionGit, assertSelfContainedCommit } from './execution_git.js';
+import { ensureDeviceAttachmentDir } from './session_attachments.js';
 
 const exec = promisify(execFile);
 export { workerRoot };
-const parts = new Set(['git', 'tree', 'index', 'native', 'native-extra', 'artifacts', 'attachments', 'log']);
+const parts = new Set(['git', 'tree', 'index', 'native', 'native-extra', 'artifacts', 'attachments', 'device-uploads', 'log']);
 const artifactNumber = part => /^artifact-\d+$/.test(part) ? Number(part.slice(9)) : -1;
 const validPart = (row, part) => parts.has(part) || !!row.spec.artifactArchives?.[artifactNumber(part)];
 function importDir(op) {
@@ -342,6 +343,7 @@ async function finalizeImport(op, expected) {
     await unpack(op, `artifact-${index}`, join(sessionArtifactRoot(spec.session.id), archive.name));
   }
   if (row.parts.attachments) await unpack(op, 'attachments', join(cwd, '.aios/attachments', spec.session.id));
+  if (row.parts['device-uploads']) await unpack(op, 'device-uploads', await ensureDeviceAttachmentDir(spec.session.id));
   if (row.parts.log) await copyIdentical(join(importDir(op), 'log'), sessionLogFile(spec.session.id));
   row.phase = 'files-ready'; row.transcript = transcript; await save(op, row);
   }
@@ -357,7 +359,7 @@ async function finalizeImport(op, expected) {
     cold_artifacts: spec.artifactCopyPolicy || null,
     dependency_rebuild: row.dependencyRebuild || null,
     previous_locations: [{ project: spec.project.path, worktree: spec.session.worktree_path, artifacts: spec.artifactsPath,
-      target: cwd, artifactTarget: sessionArtifactRoot(spec.session.id) }] });
+      deviceUploads: spec.deviceUploads, target: cwd, artifactTarget: sessionArtifactRoot(spec.session.id) }] });
   row = { ...row, phase: 'imported', mapping, importedAt: Date.now() };
   await save(op, row);
   return { cwd, mapping, phase: 'imported', ...locations };

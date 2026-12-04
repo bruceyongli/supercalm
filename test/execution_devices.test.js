@@ -92,7 +92,10 @@ try {
   await bundle.assertNativeIdentity(native,'codex',uuid);
   await assert.rejects(bundle.assertNativeIdentity(native,'codex','wrong'),/different conversation/);
   const evidence = await bundle.gitEvidence(source);
-  const spec = {...state.exportExecutionState(sid),kind:'move',git:evidence,native:{uuid,name:native.split('/').at(-1)},manifest:{},sourcePath:source};
+  const uploads=await (await import('../src/session_attachments.js')).ensureDeviceAttachmentDir(sid);
+  const photo='123-u_abc-sample.png';
+  await writeFile(join(uploads,photo),'device upload bytes');
+  const spec = {...state.exportExecutionState(sid),kind:'move',git:evidence,native:{uuid,name:native.split('/').at(-1)},manifest:{},sourcePath:source,deviceUploads:uploads};
   assert.equal(spec.projectTables.release_targets[0].source_dir,source);
   assert.equal((await request(`/api/execution/import/${op}`)).phase,'absent');
   assert.equal((await request(`/api/execution/import/${op}/prepare`,spec)).phase,'receiving');
@@ -103,6 +106,8 @@ try {
   parts.tree = await bundle.uploadExecutionPart(node,op,'tree',await portableWorkingArchive(source,sid));
   parts.index = await bundle.uploadExecutionPart(node,op,'index',evidence.index);
   parts.native = await bundle.uploadExecutionPart(node,op,'native',native);
+  const {portableArtifactArchive}=await import('../src/execution_tree.js');
+  parts['device-uploads']=await bundle.uploadExecutionPart(node,op,'device-uploads',portableArtifactArchive(uploads));
   await assert.rejects(request(`/api/execution/import/${op}/finalize`,{parts:{tree:{...parts.tree,size:1}}}),/receipt mismatch/);
   const [result, same] = await Promise.all([request(`/api/execution/import/${op}/finalize`,{parts}),request(`/api/execution/import/${op}/finalize`,{parts})]);
   assert.equal(result.phase,'imported'); assert.equal(same.cwd,result.cwd);
@@ -121,6 +126,10 @@ try {
   assert.equal(store.listExpectedLiveSessions().length,0,'controller cannot recover worker-owned sessions');
   for(const m of result.mapping) store.db.prepare('INSERT INTO execution_message_map VALUES(?,?,?)').run('fixture',m.remote_id,m.local_id);
   const active = await request(`/api/execution/import/${op}/activate`,{});
+  for (const path of ['attachment/'+photo,'file?raw=1&path='+encodeURIComponent(join(uploads,photo))]) {
+    const response=await fetch(base+'/api/session/'+sid+'/'+path);
+    assert.equal(response.status,200);assert.equal(await response.text(),'device upload bytes');
+  }
   const release = (await request(`/api/session/${sid}/release-context`)).context;
   assert.equal(release.source_dir,source,'release source is preserved, never redirected to worker checkout');
   assert.equal(release.auto_release,true); assert.deepEqual(release.release_scripts,['bin/release']);
