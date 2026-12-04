@@ -11,7 +11,7 @@
 //
 // Usage:
 //   node bin/supervisor-optimize.mjs [--limit 120] [--heldout 0.5] [--candidates 3]
-//        [--model gemini-pro-agent] [--judge claude-haiku-4-5] [--propose-model gemini-pro-agent]
+//        [--model MODEL] [--judge MODEL] [--propose-model MODEL]
 //        [--category decision,action] [--temp 0] [--exclude sid,sid] [--verbose]
 // Reads decisions read-only; writes only NEW inactive supervisor_playbooks rows. No live behavior change.
 
@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { applyCatalog, routeForModel } from '../src/model_catalog.js';
+import { HELPER_MODEL } from '../src/helper_model.js';
 import { callProxyModel, parseJsonObject } from '../src/agents/model.js';
 import { buildAnswerUserText, SYS_ANSWER } from '../src/agents/answer_prompt.js';
 import { activePlaybook, savePlaybook } from '../src/agents/playbook.js';
@@ -30,7 +31,7 @@ const LIVE_DB = process.env.AIOS_EVAL_DB || join(ROOT, 'data', 'aios.db');
 const LIVE_CATALOG = process.env.AIOS_EVAL_CATALOG || join(ROOT, 'data', 'model_catalog.json');
 
 function parseArgs(argv) {
-  const a = { limit: 120, heldout: 0.5, candidates: 3, model: 'gemini-pro-agent', judge: 'claude-haiku-4-5', 'propose-model': 'gemini-pro-agent', category: 'decision,action', temp: '0', concurrency: 6, retries: 5, verbose: false, exclude: '' };
+  const a = { limit: 120, heldout: 0.5, candidates: 3, model: 'gemini-pro-agent', judge: HELPER_MODEL, 'propose-model': 'gemini-pro-agent', category: 'decision,action', temp: '0', concurrency: 6, retries: 5, verbose: false, exclude: '' };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--verbose') a.verbose = true;
@@ -79,7 +80,7 @@ REVISED_RUBRIC:
 ===END===`;
 
 async function call(model, messages, maxTokens, temp = args.temp, json = true) {
-  const r = await callProxyModel(routeForModel(model), messages, { json, temperature: temp, maxTokens, retries: args.retries });
+  const r = await callProxyModel(routeForModel(model), messages, { json, temperature: temp, maxTokens, retries: args.retries, workload: 'background' });
   return r.content;
 }
 

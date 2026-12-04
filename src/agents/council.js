@@ -21,6 +21,7 @@ import { getSessionMap } from '../session_map.js';
 import { listWiki, searchWiki, writeWikiPage } from '../wiki.js';
 import { appendDecisionLine } from './doc_maintainer.js';
 import { parseJsonObject } from './model.js';
+import { helperModel } from '../helper_model.js';
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS council_threads (
@@ -75,7 +76,7 @@ const COUNCIL_MODELS = (process.env.AIOS_COUNCIL_MODELS || 'gpt-5.5,gemini-pro-a
   .split(',').map((s) => s.trim()).filter(Boolean);
 const MAX_PANEL = Number(process.env.AIOS_COUNCIL_MAX_PANEL || 4);
 const ADVISOR_TOKENS = Number(process.env.AIOS_COUNCIL_TOKENS || 900);
-const NAME_MODEL = process.env.AIOS_COUNCIL_NAME_MODEL || 'gemini-3.1-flash-lite';
+const NAME_MODEL = helperModel(process.env.AIOS_COUNCIL_NAME_MODEL);
 const CTX_CHARS = Number(process.env.AIOS_COUNCIL_CTX_CHARS || 45000);
 const TRANSCRIPT_CHARS = 9000;
 const ATTACH_TEXT_CHARS = 6000;

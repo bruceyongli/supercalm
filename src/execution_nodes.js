@@ -26,8 +26,7 @@ import { findClaudeLog, claudeResumeId } from './claude_transcripts.js';
 import { sampleHostResources } from './resource_usage.js';
 import { currentDiskCapacity } from './disk_pressure.js';
 import { sessionStatusPayload } from './session_projection.js';
-import { routeForModel } from './model_catalog.js';
-import { callProxyModel } from './agents/model.js';
+import { runWorkerHelper } from './worker_helper_calls.js';
 import { branchFor } from './worktrees.js';
 import { executionSource, archivedGitEvidence, archivedWorkingArchive, retainedNativeRoots, executionArtifactArchives } from './execution_archive.js';
 import { portableWorkingArchive, portableArtifactArchive } from './execution_tree.js';
@@ -488,9 +487,7 @@ route('POST', '/api/session/:id/execution/resume', workerOnly(async (req, { id }
 route('POST', '/api/execution/model', handle(async req => {
   const node = executionNodes().find(n => n.id === req.headers['x-aios-node-id']);
   if (!node || req.headers['x-aios-node-token'] !== node.token) throw migrationError('Worker authentication required', 'execution-auth', 403);
-  const body = await readJson(req);
-  const result = await callProxyModel(routeForModel(body.model), body.messages, body.options || {});
-  return result;
+  return runWorkerHelper(await readJson(req));
 }));
 setExecutionRouter(async (req, res, url) => {
   const match = url.pathname.match(/^\/api\/session\/([^/]+)(?:\/(.*))?$/);

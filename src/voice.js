@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import * as store from './store.js';
 import { questionProjection } from './codex_question.js';
 import * as sessions from './sessions.js';
-import { chat } from './llm.js';
+import { chat, SPARK_VOICE_ENTRY, voiceChain } from './llm.js';
 import { synthesizeSpeech, voiceConfig } from './tts.js';
 import { createVoicePreparationCache } from './voice_preparation.js';
 import { registerVoiceUpdatePreparer } from './voice_update_hook.js';
@@ -90,14 +90,8 @@ function controlResponder(path, body) {
 }
 const VOICE_TTL_MS = 30 * 60 * 1000;
 const TURN_BUDGET_MS = Number(process.env.AIOS_VOICE_TURN_BUDGET_MS || 18000); // must stay well inside the client's 30s /turn abort
-const CONVERSATION_CHAIN = String(process.env.AIOS_VOICE_CONVERSATION_CHAIN
-  || '8792:voice/qwen38-flash-next-nvfp4,8788:gpt-5.6-luna,8789:claude-opus-5')
-  .split(',')
-  .map((entry) => {
-    const [port, ...model] = entry.trim().split(':');
-    return { port: Number(port), model: model.join(':') };
-  })
-  .filter((entry) => Number.isFinite(entry.port) && entry.model);
+const CONVERSATION_CHAIN = voiceChain(process.env.AIOS_VOICE_CONVERSATION_CHAIN
+  || `${SPARK_VOICE_ENTRY},8788:gpt-5.6-luna,8789:claude-opus-5`);
 const trim = (h) => { while (h.length > 16) h.shift(); };
 const touch = (vs) => { vs.lastTouch = now(); };
 function removeVoiceSession(id) {

@@ -3,6 +3,7 @@ import https from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fleetKey, listProxyModels, routeForModel, assertModelRoute } from '../model_catalog.js';
 import { controllerModel } from '../execution_model.js';
+import { observeHelperAnswer } from '../helper_model.js';
 
 // Shared proxy-model transport for panel agents. Consolidates the hand-rolled /v1/chat/completions
 // callers (the old supervisor.js chat() + llm.js once()). Pure transport + parse: NO usage recording
@@ -78,7 +79,13 @@ async function callExactClaudeOAuth(route, messages, opts) {
 // POST chat-completions to a resolved fleet route, retrying transient failures. `messages` may contain
 // OpenAI-style multimodal content arrays (text + image_url). Returns { content, usage, raw, model }.
 export async function callProxyModel(route, messages, opts = {}) {
-  if (process.env.AIOS_EXECUTION_MODEL_URL) return controllerModel(route.id || route.model, messages, opts);
+  if (process.env.AIOS_EXECUTION_MODEL_URL) {
+    try {
+      const result = await controllerModel(route.id || route.model, messages, opts);
+      observeHelperAnswer(route, result.model, result.content);
+      return result;
+    } catch (error) { observeHelperAnswer(route); throw error; }
+  }
   assertModelRoute(route);
   const key = routeKeyOf(route);
   if (route?.proxy === 'claude' && exactClaudeRoutes.has(key)) {
@@ -99,6 +106,7 @@ export async function callProxyModel(route, messages, opts = {}) {
     try {
       return await callOnce(route, messages, opts);
     } catch (e) {
+      observeHelperAnswer(route);
       lastErr = e;
       if (isAccessDenied(e)) {
         // The shared Claude fleet transport can reject a valid Supercalm OAuth account at its
@@ -192,7 +200,7 @@ async function callApiProvider(route, messages, { temperature = 0.1, maxTokens =
   return { content: Array.isArray(c) ? flattenContent(c) : String(c || ''), usage: env.usage || null, raw, model: env.model || route.model };
 }
 
-function callOnce(route, messages, { temperature = 0.1, maxTokens = 4000, json = false } = {}) {
+function callOnce(route, messages, { temperature = 0.1, maxTokens = 4000, json = false, workload, timeoutMs } = {}) {
   if (route?.base) return callApiProvider(route, messages, { temperature, maxTokens, json });
   return new Promise((resolve, reject) => {
     fleetKey().then((key) => {
@@ -209,8 +217,9 @@ function callOnce(route, messages, { temperature = 0.1, maxTokens = 4000, json =
           port: route.port,
           path: '/v1/chat/completions',
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'content-length': data.length, authorization: `Bearer ${key}` },
-          timeout: CHAT_TIMEOUT_MS,
+          headers: { 'content-type': 'application/json', 'content-length': data.length, authorization: `Bearer ${key}`,
+            ...(route.proxy === 'spark' && workload === 'background' ? { 'X-Spark-Workload': 'background' } : {}) },
+          timeout: Number(timeoutMs) > 0 ? Math.min(Number(timeoutMs), CHAT_TIMEOUT_MS) : CHAT_TIMEOUT_MS,
         },
         (res) => {
           const chunks = [];
@@ -223,9 +232,10 @@ function callOnce(route, messages, { temperature = 0.1, maxTokens = 4000, json =
             } catch {
               return reject(new Error('model returned a non-JSON envelope'));
             }
-            if (env.error) return reject(new Error(env.error.message || JSON.stringify(env.error)));
+            if (env.error || res.statusCode >= 400) return reject(new Error(env.error?.message || `HTTP ${res.statusCode}`));
             const c = env.choices?.[0]?.message?.content ?? env.choices?.[0]?.text ?? '';
             const content = Array.isArray(c) ? c.map((p) => p.text || '').join('\n') : String(c || '');
+            observeHelperAnswer(route, env.model, content);
             resolve({ content, usage: env.usage || null, raw, model: env.model || route.model });
           });
         }

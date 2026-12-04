@@ -9,14 +9,15 @@ import http from 'node:http';
 import { db } from './store.js';
 import { applyMigrations, ensureColumn } from './migrations.js';
 import { now } from './util.js';
-import { fleetKey, routeForModel } from './model_catalog.js';
+import { fleetKey, assertModelRoute } from './model_catalog.js';
+import { helperModel, helperPort, helperRoute, backgroundWireModel } from './helper_model.js';
 import { priceUsage } from './usage_pricing.js';
 import { createLabelBudget, LabelDeferred } from './label_budget.js';
 
 // Default labeling model: a CHEAP, non-Claude model so labeling never competes with the user's Claude
 // coding sessions for rate limits. The actual model is usually set per-instance in the config (label_meta),
 // e.g. the local spark qwen — this is only the fallback when nothing is configured. Override with AIOS_LABEL_MODEL.
-const MODEL_DEFAULT = process.env.AIOS_LABEL_MODEL || 'gemini-3.1-flash-lite';
+const MODEL_DEFAULT = helperModel(process.env.AIOS_LABEL_MODEL);
 // Pin a port only if explicitly overridden; otherwise resolve the proxy PORT from the chosen model so a
 // non-claude model (gemini@8791, kimi@8790, spark-qwen@8792, …) reaches its own proxy instead of 404-ing.
 const PORT_OVERRIDE = process.env.AIOS_LABEL_PORT ? Number(process.env.AIOS_LABEL_PORT) : null;
@@ -87,7 +88,7 @@ const _setInterval = db.prepare('UPDATE label_meta SET min_interval_ms = ?, upda
 const _addUsage = db.prepare('UPDATE label_meta SET calls = calls + 1, input_tokens = input_tokens + ?, output_tokens = output_tokens + ?, usd = usd + ?, updated_at = ? WHERE id = 1');
 
 const cfg = () => _meta.get() || {};
-function currentModel() { const m = cfg().model; return (m && m.trim()) || MODEL_DEFAULT; }
+function currentModel() { return helperModel(cfg().model || MODEL_DEFAULT); }
 function promptExtra() { return (cfg().prompt_extra || '').trim(); }
 
 export function labelingEnabled() { return !!cfg().enabled; }
@@ -194,12 +195,11 @@ async function chatJson(messages, maxTokens = 320) {
   return budget.run(async () => {
     const key = await fleetKey();
     if (!labelingEnabled()) throw new LabelDeferred(); // user switched off while credentials resolved
-    const route = routeForModel(currentModel());
-    const port = PORT_OVERRIDE || route.port || 8789;
-    const upstream = route.model || currentModel();
+    const route = assertModelRoute(helperRoute(currentModel()));
+    const port = helperPort(route, PORT_OVERRIDE);
     // Spark already offers a background lane which yields to interactive requests. A labels-model
     // selection must not accidentally promote this optional work to the foreground lane.
-    const model = route.proxy === 'spark' && !upstream.startsWith('background/') ? `background/${upstream}` : upstream;
+    const model = backgroundWireModel(route);
     const body = Buffer.from(JSON.stringify({ model, temperature: 0, max_tokens: maxTokens, messages }));
     const raw = await httpChat(body, key, port);
     const env = JSON.parse(raw);

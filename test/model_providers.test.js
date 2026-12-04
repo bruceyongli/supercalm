@@ -287,8 +287,8 @@ const { callProxyModel, isVisionRoute } = await import('../src/agents/model.js')
 
   const llmSrc = readFileSync(new URL('../src/llm.js', import.meta.url), 'utf8');
   assert.match(llmSrc, /withUserTail/, 'voice chain gains the user tail');
-  const sumSrc = readFileSync(new URL('../src/summarize.js', import.meta.url), 'utf8');
-  assert.match(sumSrc, /userRoutes\(\)\[0\]/, 'summaries fall back to a user provider');
+  // helper_model_defaults.test.js drives the actual summary transport through an unavailable
+  // fleet and a configured API endpoint, including the returned provider/model identity.
   // The SUPERVISOR is the deliberate EXCEPTION to this block's story (operator, 2026-07-27). Voice and
   // summaries degrade gracefully onto whatever brain is reachable; supervision does not. Enabling an API
   // provider says "I have another model", not "this model may judge an agent's work" — so the built-in

@@ -121,7 +121,7 @@ assert.match(voiceServer, /evidence\.requestContext \|\| it\.originalRequest[\s\
 assert.doesNotMatch(voice, /cur\.tool\].*join/, 'the UI no longer repeats the provider beside the human work context');
 assert.match(voiceServer, /voiceTranscriptDisposition\(rawUserText[\s\S]*normalizeVoiceAddress\(disposition\.text\)/,
   'proactive and manual speech enter the same validated conversation path');
-assert.match(voiceServer, /AIOS_VOICE_CONVERSATION_CHAIN[\s\S]*voice\/qwen38-flash-next-nvfp4[\s\S]*gpt-5\.6-luna[\s\S]*claude-opus-5/,
+assert.match(voiceServer, /voiceChain\(process.env.AIOS_VOICE_CONVERSATION_CHAIN[\s\S]*SPARK_VOICE_ENTRY[\s\S]*gpt-5\.6-luna[\s\S]*claude-opus-5/,
   'follow-up reasoning uses the Qwen voice lane with provider-diverse fallbacks');
 assert.doesNotMatch(voice, /Preparing a clear update/, 'no cold-generation placeholder is shown to an interrupted operator');
 assert.doesNotMatch(voiceServer, /ON_THE_GO_SYS/,

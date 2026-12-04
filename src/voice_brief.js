@@ -3,16 +3,10 @@
 // report. Raw terminal tails are intentionally excluded: source code, TUI chrome, and transient
 // symbols are useful for inspection but make terrible spoken conversation.
 
-import { chat } from './llm.js';
+import { chat, SPARK_VOICE_ENTRY, voiceChain } from './llm.js';
 
-const BRIEF_CHAIN = String(process.env.AIOS_VOICE_BRIEF_CHAIN
-  || '8792:voice/qwen38-flash-next-nvfp4,8788:gpt-5.6-luna,8789:claude-opus-5')
-  .split(',')
-  .map((entry) => {
-    const [port, ...model] = entry.trim().split(':');
-    return { port: Number(port), model: model.join(':') };
-  })
-  .filter((entry) => Number.isFinite(entry.port) && entry.model);
+const BRIEF_CHAIN = voiceChain(process.env.AIOS_VOICE_BRIEF_CHAIN
+  || `${SPARK_VOICE_ENTRY},8788:gpt-5.6-luna,8789:claude-opus-5`);
 
 // ---- deterministic speech sanitizer (also used on any fallback text) -------------------------------
 export function sanitizeForSpeech(text) {

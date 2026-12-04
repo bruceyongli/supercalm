@@ -11,9 +11,10 @@ import { join } from 'node:path';
 import * as store from './store.js';
 import { now } from './util.js';
 import { lessonsPages } from './lessons_pages.js';
-import { fleetKey, routeForModel } from './model_catalog.js';
+import { fleetKey } from './model_catalog.js';
 import { getContext, repoSnapshot } from './context_doc.js';
 import { helperModelFor } from './project_helpers.js';
+import { HELPER_MODEL, helperModels, helperRoute, backgroundWireModel } from './helper_model.js';
 
 db_init();
 function db_init() {
@@ -161,15 +162,15 @@ export async function rebuildWiki(project) {
     const evidence = parts.join('\n\n').slice(0, 16000);
     if (!evidence.trim()) throw new Error('no evidence to synthesize');
     // Per-project model first (Knowledge panel), then the env default chain; dedup.
-    const candidates = [...new Set([helperModelFor(pid, 'wiki'), ...(process.env.AIOS_WIKI_MODELS || 'qwen38-flash-next-nvfp4,gemini-3.1-flash-lite').split(',')].map((s) => String(s || '').trim()).filter(Boolean))];
+    const candidates = helperModels(process.env.AIOS_WIKI_MODELS || `${HELPER_MODEL},gemini-3.1-flash-lite`, helperModelFor(pid, 'wiki'));
     const key = await fleetKey();
     const messages = [{ role: 'system', content: SYS }, { role: 'user', content: `Project: ${project.name || project.path}\n\nEVIDENCE:\n${evidence}` }];
     let pages = null, usedModel = '', lastErr = 'no model reachable';
     for (const model of candidates) {
-      const route = routeForModel(model);
+      const route = helperRoute(model);
       if (!route?.port) { lastErr = `no route for ${model}`; continue; }
       try {
-        const raw = await chat(route.port, key, { model: route.model || model, temperature: 0.2, max_tokens: 4096, messages });
+        const raw = await chat(route.port, key, { model: backgroundWireModel(route), temperature: 0.2, max_tokens: 4096, messages });
         const p = parsePages(raw);
         if (p && p.length) { pages = p; usedModel = route.model || model; break; }
         lastErr = `empty/invalid from ${model}`;

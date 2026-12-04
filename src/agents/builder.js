@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DATA_DIR } from '../config.js';
 import { curatedModels, parseJsonObject } from './model.js';
+import { availableHelperDefault } from '../helper_model.js';
 
 // Agent Builder — a global, privileged agent that scaffolds/edits OTHER agents from a natural-language
 // spec, using ctx.callModel (the SDK contract is in its system prompt) + ctx.scaffoldAgent (the
@@ -11,7 +12,7 @@ import { curatedModels, parseJsonObject } from './model.js';
 // ALWAYS DISABLED with ZERO granted capabilities — the operator reviews them and grants caps in the
 // Agents tab. The builder can never grant capabilities (privilege-escalation guard).
 
-const DEFAULT_MODEL = process.env.AIOS_BUILDER_MODEL || 'gemini-pro-agent';
+const defaultModel = () => availableHelperDefault('gemini-pro-agent', process.env.AIOS_BUILDER_MODEL);
 const AGENTS_DIR = join(DATA_DIR, 'agents');
 
 const SYS_BUILD = `You are the Supercalm Agent Builder. You generate a "panel agent" for the Supercalm agent SDK from the operator's spec.
@@ -118,23 +119,24 @@ export const meta = {
   capabilities: ['model-calls', 'manage-agents'],
   ui: { tab: 'Builder', order: 90 },
   defaultEnabled: true, // always present (the "agent parent" — manage/create agents from here)
-  defaults: { model: DEFAULT_MODEL },
+  defaults: { get model() { return defaultModel(); } },
   appliesTo: () => 0.5,
 };
 
 export function summary() {
-  return { models: curatedModels(DEFAULT_MODEL), defaultModel: DEFAULT_MODEL };
+  const model = defaultModel();
+  return { models: curatedModels(model), defaultModel: model };
 }
 
 export const actions = {
   async models() {
-    return { models: curatedModels(DEFAULT_MODEL), agents: await listDropins() };
+    return { models: curatedModels(defaultModel()), agents: await listDropins() };
   },
   async create(ctx, body) {
     const spec = String(body?.spec || body?.description || '').trim();
     if (!spec) throw new Error('describe the agent to build');
     ctx.requireCap('manage-agents'); // fail fast BEFORE spending a model call if write isn't granted
-    const model = body?.model || ctx.getConfig().model || DEFAULT_MODEL;
+    const model = body?.model || ctx.getConfig().model || defaultModel();
     const existing = body?.editId ? await readExisting(String(body.editId).toLowerCase().replace(/[^a-z0-9_-]/g, '')) : null;
     const r = await ctx.callModel(
       [

@@ -8,8 +8,7 @@
 //   context_doc.js) → sanitizeForSpeech'd raw text.
 // PURE module: no server/store imports, so tests exercise it without booting the app
 // (story_spine/story_api split). The route + sqlite script cache live in voice_report_api.js.
-import { chat } from './llm.js';
-import { userRoutes } from './model_catalog.js';
+import { chat, SPARK_VOICE_ENTRY, voiceChain, voiceApiTail } from './llm.js';
 import { sanitizeForSpeech } from './voice_brief.js';
 
 export const PROMPT_VERSION = 'vr2'; // part of the cache key: prompt iterations self-invalidate
@@ -22,14 +21,8 @@ export const MAX_INPUT = 32000;
 const PART_MAX = 900;
 
 // Cheap chain, local/free first. Long inputs skip the 8k-ctx local model (see chainFor).
-export const REPORT_CHAIN = (process.env.AIOS_VOICE_REPORT_CHAIN ||
-  '8792:voice/qwen38-flash-next-nvfp4,8791:gemini-3.1-flash-lite,8788:gpt-5.6-luna')
-  .split(',')
-  .map((s) => {
-    const [head, ...rest] = s.split(':');
-    if (/^\d+$/.test(head)) return { port: Number(head), model: rest.join(':') };
-    return { api: true, model: head === 'api' ? rest.join(':') : s };
-  });
+export const REPORT_CHAIN = voiceChain(process.env.AIOS_VOICE_REPORT_CHAIN ||
+  `${SPARK_VOICE_ENTRY},8791:gemini-3.1-flash-lite,8788:gpt-5.6-luna`);
 const LOCAL_CTX_CHAR_LIMIT = 12000; // ~3k tokens input keeps prompt+output inside the local 8k ctx
 
 export const SYS_VOICE_REPORT = `You turn a coding agent's written status report into a GUIDED SPOKEN report script, read aloud by text-to-speech to the project owner while they're on the go. Sound like a capable engineer briefing one attentive person: conversational, direct, natural, and honest about problems.
@@ -126,7 +119,7 @@ export function validateScript(raw, maxWords) {
 export function chainFor(len) {
   const base = len > LOCAL_CTX_CHAR_LIMIT ? REPORT_CHAIN.filter((e) => e.port !== 8792) : REPORT_CHAIN;
   let tail = [];
-  try { tail = userRoutes().slice(0, 2).map((r) => ({ api: true, model: r.id })); } catch {}
+  try { tail = voiceApiTail(); } catch {}
   return tail.length ? [...base, ...tail] : base;
 }
 

@@ -1,20 +1,31 @@
 import http from 'node:http';
 import { fleetKey, userRoutes, routeForModel } from './model_catalog.js';
 import { callProxyModel, isRouteDenied, markRouteDenied, isAccessDenied } from './agents/model.js';
+import { HELPER_MODEL, isRetiredHelperModel } from './helper_model.js';
 
 // Local-proxy voice brain. Spark leads on its acknowledged, reserved voice lane; ordinary
 // streaming alone never declares this workload. Provider-diverse fallbacks retain the same
 // grounded JSON/action harness and explicit confirmation-before-delivery contract.
 // Override the chain with AIOS_VOICE_CHAIN ("port:model,port:model,...").
-export const VOICE_CHAIN = (process.env.AIOS_VOICE_CHAIN ||
-  '8792:voice/qwen38-flash-next-nvfp4,8788:gpt-5.6-luna,8790:kimi-k2.6,8789:claude-haiku-4-5')
-  .split(',')
-  .map((s) => {
-    // "8791:model" = fleet port entry; a bare model id (or "api:model") = user API provider route.
-    const [head, ...rest] = s.split(':');
-    if (/^\d+$/.test(head)) return { port: Number(head), model: rest.join(':') };
-    return { api: true, model: head === 'api' ? rest.join(':') : s };
-  });
+export const SPARK_VOICE_ENTRY = `8792:voice/${HELPER_MODEL}`;
+export function voiceChain(config) {
+  const chain = new Map();
+  for (const raw of String(config).split(',').map(s => s.trim()).filter(Boolean)) {
+    const entry = isRetiredHelperModel(raw) ? SPARK_VOICE_ENTRY : raw;
+    const [head, ...rest] = entry.split(':');
+    const hop = /^\d+$/.test(head) ? { port: Number(head), model: rest.join(':') }
+      : { api: true, model: head === 'api' ? rest.join(':') : entry };
+    if (hop.model) chain.set(`${hop.port || 'api'}:${hop.model}`, hop);
+  }
+  return [...chain.values()];
+}
+export const VOICE_CHAIN = voiceChain(process.env.AIOS_VOICE_CHAIN ||
+  `${SPARK_VOICE_ENTRY},8788:gpt-5.6-luna,8790:kimi-k2.6`);
+
+export function voiceApiTail() {
+  return userRoutes().filter(r => !isRetiredHelperModel(r.model) && !isRetiredHelperModel(r.id))
+    .slice(0, 2).map(r => ({ api: true, model: r.id }));
+}
 
 // No fleet? The voice/summary brains still need to think: user API providers (Auth & Models page)
 // ride as the chain's tail, resolved at CALL time so providers added later are picked up live.
@@ -22,7 +33,7 @@ export const VOICE_CHAIN = (process.env.AIOS_VOICE_CHAIN ||
 function withUserTail(chain) {
   if (chain !== VOICE_CHAIN) return chain; // explicit chains are the caller's business
   const have = new Set(chain.map((e) => e.model));
-  const tail = userRoutes().slice(0, 2).map((r) => ({ api: true, model: r.id })).filter((e) => !have.has(e.model));
+  const tail = voiceApiTail().filter((e) => !have.has(e.model));
   return tail.length ? [...chain, ...tail] : chain;
 }
 

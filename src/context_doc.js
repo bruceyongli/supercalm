@@ -10,8 +10,9 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { db } from './store.js';
 import { now } from './util.js';
-import { fleetKey, routeForModel } from './model_catalog.js';
+import { fleetKey } from './model_catalog.js';
 import { helperModelFor } from './project_helpers.js';
+import { helperModel, helperModels, helperRoute, backgroundWireModel } from './helper_model.js';
 
 const execFileP = promisify(execFile);
 
@@ -136,7 +137,7 @@ export async function generateContext(project) {
     // gemini flash-lite (cloud, reliable) if spark is unreachable or returns empty. Never claude-haiku
     // (shares rate limits with claude coding sessions).
     // Per-project model first (from the Knowledge panel), then the env default, then the reliable fallback.
-    const candidates = [helperModelFor(project.id, 'contextInject'), process.env.AIOS_CONTEXT_MODEL || 'qwen38-flash-next-nvfp4', 'gemini-3.1-flash-lite'].filter(Boolean);
+    const candidates = helperModels('gemini-3.1-flash-lite', helperModelFor(project.id, 'contextInject'), helperModel(process.env.AIOS_CONTEXT_MODEL));
     const key = await fleetKey();
     const messages = [{ role: 'system', content: SYS }, { role: 'user', content: `Project: ${project.name || dir}\n\nEVIDENCE:\n${snapshot}` }];
     let doc = '', usedModel = '', lastErr = 'no model reachable';
@@ -144,13 +145,13 @@ export async function generateContext(project) {
     for (const model of candidates) {
       if (!model || seen.has(model)) continue;
       seen.add(model);
-      const route = routeForModel(model);
+      const route = helperRoute(model);
       const port = route?.port;
       if (!port) { lastErr = `no route for ${model}`; continue; }
       try {
         // >=4096: gemini/antigravity (and some qwen) are thinking models — a small budget gets eaten by
         // reasoning and returns empty content (documented proxy gotcha).
-        const raw = await chat(port, key, { model: route.model || model, temperature: 0.2, max_tokens: 4096, messages });
+        const raw = await chat(port, key, { model: backgroundWireModel(route), temperature: 0.2, max_tokens: 4096, messages });
         const c = extractContent(raw).trim();
         if (c) { doc = c; usedModel = route.model || model; break; }
         lastErr = `empty content from ${model}`;

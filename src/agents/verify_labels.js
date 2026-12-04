@@ -18,8 +18,9 @@
 
 import { db } from '../store.js';
 import { now, id as genId } from '../util.js';
-import { fleetKey, routeForModel } from '../model_catalog.js';
+import { fleetKey } from '../model_catalog.js';
 import { parseJsonObject } from './model.js';
+import { HELPER_MODEL, helperModels, helperRoute, backgroundWireModel } from '../helper_model.js';
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS verify_labels (
@@ -112,11 +113,11 @@ export async function recordReopenLabel({ session, reopen, reverify, dodText, di
   let model = null;
   try {
     const key = await fleetKey();
-    for (const m of (process.env.AIOS_VERIFY_LABEL_MODELS || 'gemini-pro-agent,gemini-3.1-flash-lite').split(',').map((s) => s.trim()).filter(Boolean)) {
-      const route = routeForModel(m);
+    for (const m of helperModels(process.env.AIOS_VERIFY_LABEL_MODELS || `${HELPER_MODEL},gemini-pro-agent,gemini-3.1-flash-lite`)) {
+      const route = helperRoute(m);
       if (!route?.port) continue;
       try {
-        const raw = await chat(route.port, key, { model: route.model || m, temperature: 0, max_tokens: 400, messages: [{ role: 'system', content: SYS }, { role: 'user', content: userText }] });
+        const raw = await chat(route.port, key, { model: backgroundWireModel(route), temperature: 0, max_tokens: 400, messages: [{ role: 'system', content: SYS }, { role: 'user', content: userText }] });
         parsed = parseJsonObject(raw);
         if (parsed) { model = route.model || m; break; }
       } catch {}

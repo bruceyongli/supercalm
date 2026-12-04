@@ -7,6 +7,7 @@ export async function controllerModel(model, messages, options = {}) {
     body: JSON.stringify({ model, messages, options }), signal: AbortSignal.timeout(120000),
   });
   const result = await response.json();
-  if (!response.ok) throw Error(result.error || 'Controller model gateway unavailable');
+  if (!response.ok) throw Object.assign(Error(result.error || 'Controller model gateway unavailable'),
+    { status: response.status, noFallback: result.code === 'spark-voice-admission' });
   return result;
 }

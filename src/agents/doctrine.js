@@ -26,7 +26,8 @@ import { db, getSession, getGrant } from '../store.js';
 import { applyMigrations, ensureColumn } from '../migrations.js';
 import { now, id as genId } from '../util.js';
 import { bus } from '../bus.js';
-import { fleetKey, routeForModel } from '../model_catalog.js';
+import { fleetKey } from '../model_catalog.js';
+import { HELPER_MODEL, helperModel, helperModels, helperRoute, backgroundWireModel } from '../helper_model.js';
 import { parseJsonObject } from './model.js';
 
 db.exec(`
@@ -164,16 +165,15 @@ async function chat(port, key, payload) {
   }
 }
 function modelChain() {
-  return (process.env.AIOS_DOCTRINE_MODELS || 'claude-haiku-4-5,kimi-k2.6')
-    .split(',').map((s) => s.trim()).filter(Boolean);
+  return helperModels(process.env.AIOS_DOCTRINE_MODELS || `${HELPER_MODEL},kimi-k2.6`);
 }
 async function defaultCall(sys, user) {
   const key = await fleetKey();
   for (const model of modelChain()) {
-    const route = routeForModel(model);
+    const route = helperRoute(model);
     if (!route?.port) continue;
     try {
-      return await chat(route.port, key, { model: route.model || model, temperature: 0.2, max_tokens: 500, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] });
+      return await chat(route.port, key, { model: backgroundWireModel(route), temperature: 0.2, max_tokens: 500, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] });
     } catch { /* try next model */ }
   }
   throw new Error('no doctrine model reachable');
@@ -406,20 +406,18 @@ export function validateTriage(parsed, candidates = []) {
   return out;
 }
 
-// Triage model chain: the supervisor's primary model first (quality matters here), then strong fallbacks.
+// Classifying a candidate rule is background text work, not an autonomous Supervisor verdict.
 function triageChain() {
-  return [...new Set([
-    process.env.AIOS_SUPERVISOR_DEFAULT_MODEL || 'gemini-pro-agent',
-    ...(process.env.AIOS_DOCTRINE_TRIAGE_MODELS || 'gpt-5.5,claude-opus-4-8,kimi-k2.6').split(','),
-  ].map((s) => s.trim()).filter(Boolean))];
+  return helperModels(process.env.AIOS_DOCTRINE_TRIAGE_MODELS || 'gpt-5.5,claude-opus-4-8,kimi-k2.6',
+    helperModel(process.env.AIOS_SUPERVISOR_DEFAULT_MODEL));
 }
 async function triageCall(sys, user) {
   const key = await fleetKey();
   for (const model of triageChain()) {
-    const route = routeForModel(model);
+    const route = helperRoute(model);
     if (!route?.port) continue;
     try {
-      return await chat(route.port, key, { model: route.model || model, temperature: 0.1, max_tokens: 2200, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] });
+      return await chat(route.port, key, { model: backgroundWireModel(route), temperature: 0.1, max_tokens: 2200, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] });
     } catch { /* next model */ }
   }
   throw new Error('no triage model reachable');

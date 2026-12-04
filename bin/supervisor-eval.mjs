@@ -13,7 +13,7 @@
 //
 // Usage:
 //   node bin/supervisor-eval.mjs --pairs [--limit 200] [--model gemini-pro-agent]
-//        [--judge claude-haiku-4-5] [--category decision,action|all] [--concurrency 6] [--temp 0]
+//        [--judge qwen38-flash-next-nvfp4] [--category decision,action|all] [--concurrency 6] [--temp 0]
 //        [--exclude sid,sid] [--outmd docs/supervisor-evalmem-results.md] [--verbose]
 // Reads the live data/aios.db read-only; never writes the live corpus. JSON -> data/eval/.
 
@@ -22,6 +22,7 @@ import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { applyCatalog, routeForModel } from '../src/model_catalog.js';
+import { HELPER_MODEL } from '../src/helper_model.js';
 import { callProxyModel, parseJsonObject } from '../src/agents/model.js';
 import { SYS_ANSWER, CALIBRATION_ADDENDUM, buildAnswerUserText } from '../src/agents/answer_prompt.js';
 
@@ -32,7 +33,7 @@ const LIVE_DB = process.env.AIOS_EVAL_DB || join(REPO, 'data', 'aios.db');
 const LIVE_CATALOG = process.env.AIOS_EVAL_CATALOG || join(REPO, 'data', 'model_catalog.json');
 
 function parseArgs(argv) {
-  const a = { limit: 200, model: 'gemini-pro-agent', judge: 'claude-haiku-4-5', category: 'decision,action', concurrency: 6, temp: '0', memory: false, live: false, calibrate: false, pairs: false, verbose: false, outmd: 'docs/supervisor-evalmem-results.md' };
+  const a = { limit: 200, model: 'gemini-pro-agent', judge: HELPER_MODEL, category: 'decision,action', concurrency: 6, temp: '0', memory: false, live: false, calibrate: false, pairs: false, verbose: false, outmd: 'docs/supervisor-evalmem-results.md' };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--memory') a.memory = true;
@@ -63,7 +64,7 @@ const SYS_JUDGE = `You compare two answers to the SAME situation an autonomous c
 Return STRICT minified JSON only: {"verdict":"match|partial|mismatch|offtopic","reason":"<one short sentence>"}`;
 
 async function call(model, messages, maxTokens) {
-  const r = await callProxyModel(routeForModel(model), messages, { json: true, temperature: args.temp, maxTokens, retries: args.retries });
+  const r = await callProxyModel(routeForModel(model), messages, { json: true, temperature: args.temp, maxTokens, retries: args.retries, workload: 'background' });
   return r.content;
 }
 

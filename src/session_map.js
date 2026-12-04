@@ -6,10 +6,12 @@ import { db, eventsFor, getProject, messagesFor } from './store.js';
 import { now, stripAnsi } from './util.js';
 import { usageForSession } from './usage_store.js';
 import { fleetKey } from './model_catalog.js';
+import { HELPER_TARGET, HELPER_MODEL, isRetiredHelperModel, availableHelperDefault, observeHelperAnswer } from './helper_model.js';
 
 const MAP_VERSION = 3; // v3 = request-spine + per-request cost + blocker/active for semantic-zoom map; v1/v2 still render
-const DEFAULT_GENERATE = process.env.AIOS_MAP_GENERATE_TARGET || 'antigravity:gemini-pro-agent';
-const DEFAULT_UPDATE = process.env.AIOS_MAP_UPDATE_TARGET || 'spark:qwen38-flash-next-nvfp4';
+function mapTargetId(id) { return !id || isRetiredHelperModel(id) || id === HELPER_MODEL ? HELPER_TARGET : id; }
+const defaultGenerate = () => mapTargetId(availableHelperDefault('antigravity:gemini-pro-agent', process.env.AIOS_MAP_GENERATE_TARGET));
+const DEFAULT_UPDATE = mapTargetId(process.env.AIOS_MAP_UPDATE_TARGET);
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS session_maps (
@@ -50,18 +52,19 @@ const _upsertMap = db.prepare(`
 // `context` = the model's total window (input+output share it). Conservative lower bounds; the prompt
 // budgeter in generateSessionMap reserves output then slices input to fit, so smaller windows (the
 // local Spark model is only 8k) no longer overflow.
+const sparkTarget = { id: HELPER_TARGET, label: 'Local: Spark Qwen Flash-Next', port: 8792, model: HELPER_MODEL, proxy: 'spark', maxTokens: 4500, context: 32768 };
 export const MAP_TARGETS = {
   generate: [
+    sparkTarget,
     { id: 'antigravity:gemini-pro-agent', label: 'Best: Gemini Pro via Antigravity', port: 8791, model: 'gemini-pro-agent', proxy: 'antigravity', maxTokens: 7000, context: 128000 },
     { id: 'codex:gpt-5.5', label: 'Best: GPT-5.5 via Codex', port: 8788, model: 'gpt-5.5', proxy: 'codex', maxTokens: 7000, context: 128000 },
     { id: 'claude:claude-opus-4-8', label: 'Best: Claude Opus 4.8', port: 8789, model: 'claude-opus-4-8', proxy: 'claude', maxTokens: 7000, context: 180000 },
     { id: 'aliyun:qwen3.7-max', label: 'Best Chinese: Qwen Max', port: 8790, model: 'qwen3.7-max', proxy: 'aliyun', maxTokens: 7000, context: 32000 },
   ],
   update: [
-    { id: 'spark:qwen38-flash-next-nvfp4', label: 'Cheap/local: Spark Flash-Next', port: 8792, model: 'qwen38-flash-next-nvfp4', proxy: 'spark', maxTokens: 4500, context: 32768 },
+    sparkTarget,
     { id: 'antigravity:gemini-3.1-flash-lite', label: 'Cheap: Gemini Flash Lite', port: 8791, model: 'gemini-3.1-flash-lite', proxy: 'antigravity', maxTokens: 5000, context: 128000 },
     { id: 'codex:gpt-5.4-mini', label: 'Cheap: GPT-5.4 mini', port: 8788, model: 'gpt-5.4-mini', proxy: 'codex', maxTokens: 5000, context: 128000 },
-    { id: 'claude:claude-haiku-4-5', label: 'Cheap: Claude Haiku', port: 8789, model: 'claude-haiku-4-5', proxy: 'claude', maxTokens: 5000, context: 180000 },
     { id: 'aliyun:qwen3.6-flash', label: 'Cheap: Qwen Flash', port: 8790, model: 'qwen3.6-flash', proxy: 'aliyun', maxTokens: 5000, context: 32000 },
   ],
 };
@@ -242,11 +245,11 @@ function targetFor(mode, targetId) {
   // mode='update' on regenerate, which previously fell back to the small Spark model and ignored the
   // user's pick (and overflowed its 8k window).
   if (targetId) {
-    const chosen = [...MAP_TARGETS.generate, ...MAP_TARGETS.update].find((t) => t.id === targetId);
+    const chosen = [...MAP_TARGETS.generate, ...MAP_TARGETS.update].find((t) => t.id === mapTargetId(targetId));
     if (chosen) return chosen;
   }
   const key = mode === 'update' ? 'update' : 'generate';
-  const fallback = key === 'update' ? DEFAULT_UPDATE : DEFAULT_GENERATE;
+  const fallback = key === 'update' ? DEFAULT_UPDATE : defaultGenerate();
   return MAP_TARGETS[key].find((t) => t.id === fallback) || MAP_TARGETS[key][0];
 }
 
@@ -390,8 +393,10 @@ export async function generateSessionMap(session, { snapshot = '', mode = 'gener
         const env = JSON.parse(raw);
         if (env.error) throw new Error(env.error.message || JSON.stringify(env.error));
         content = env.choices?.[0]?.message?.content || '';
+        observeHelperAnswer(target, env.model, content);
         break;
       } catch (e) {
+        observeHelperAnswer(target);
         if (i < 2 && /fetch failed|timeout|timed out|ECONNREFUSED|ECONNRESET|socket hang up|EAI_AGAIN|network|unavailable|overloaded|rate.?limit|\b(429|500|502|503|504)\b/i.test(String(e?.message || e))) {
           await sleep(500 * (i + 1));
           continue;
@@ -407,5 +412,5 @@ export async function generateSessionMap(session, { snapshot = '', mode = 'gener
 }
 
 export function sessionMapOptions() {
-  return { defaults: { generate: DEFAULT_GENERATE, update: DEFAULT_UPDATE }, targets: MAP_TARGETS };
+  return { defaults: { generate: defaultGenerate(), update: DEFAULT_UPDATE }, targets: MAP_TARGETS };
 }

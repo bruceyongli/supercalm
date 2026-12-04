@@ -381,10 +381,16 @@ argument. (Your own broken tooling you fix directly — that IS system improveme
    the fatal pair). The argv reaches the tool binary unwrapped; isolation is provenance + the
    AIOS_NO_DEPLOY interlock + supervision, not a write jail. Regression-pinned in
    `test/launch_autonomy_profile.test.js` + `test/session_hygiene_guard.test.js`.
-On each →waiting transition, a local-proxy LLM (default `claude-haiku-4-5` on port 8789; override via
-`AIOS_SUMMARY_PORT`/`AIOS_SUMMARY_MODEL`) reads the screen and returns `{category, summary}` where
+On each →waiting transition, the AIOS text helper (default Spark `qwen38-flash-next-nvfp4` on port 8792,
+background lane; override with `AIOS_SUMMARY_MODEL`) reads the screen and returns `{category, summary}` where
 category ∈ action|decision|review|working. The needs-you queue shows the clean summary + a category
 badge and hides `working` false-positives; push uses it. Runs once per waiting episode, off the poll loop.
+If Spark cannot infer, keep the existing question/report; the model list alone is not a readiness check.
+Automatic text helpers use `helper_model.js` to retire legacy Haiku 4.5 defaults. This does not alias a
+manual Claude API request, rewrite a session's chosen coding model, or change historical pricing/receipts.
+For automatic map generation and Agent Builder, which have no fallback, only offer Spark as the
+unconfigured default after a real, nonempty Flash-Next answer in the last hour. Failed inference
+clears readiness. Picker reads do not trigger model calls; explicit model choices are unaffected.
 Idle/change detection hashes a STABILIZED snapshot (`stableSnap` drops the composer prompt, codex's
 rotating placeholder hint, and the tool footer) so idle sessions settle to `waiting` instead of flickering.
 Host/service recovery is not work: preserve `last_activity` on automatic resume and do not promote

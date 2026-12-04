@@ -1,13 +1,10 @@
-import http from 'node:http';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { stripAnsi } from './util.js';
-import { fleetKey, userRoutes, routeForModel } from './model_catalog.js';
+import { userRoutes, routeForModel } from './model_catalog.js';
 import { callProxyModel } from './agents/model.js';
+import { helperRoute, helperPort, isRetiredHelperModel } from './helper_model.js';
 
 // Summarize a waiting session's screen into {category, summary} using a local proxy model.
-// Default: claude-haiku-4-5 (fast + accurate on technical text). Override via env.
-const PORT = Number(process.env.AIOS_SUMMARY_PORT || 8789);
-const MODEL = process.env.AIOS_SUMMARY_MODEL || 'claude-haiku-4-5';
+// Resolve both model and provider for each call (live catalog, or the controller on a worker).
 
 const SYS = `You triage a terminal running an autonomous coding agent (claude/codex/agy) for a human operator who only wants to be interrupted when truly needed.
 Read the latest screen and return STRICT minified JSON ONLY — no markdown, no code fences:
@@ -28,28 +25,12 @@ summary: ONE precise sentence, <=140 chars. Preserve technical terms, filenames,
 ask: the CORE of why the operator is being pinged — the agent's REASONING and the relevant BACKGROUND that motivate this decision/action, plus the specific question or choice (and any options/trade-offs the agent laid out). 1-4 clean sentences of plain prose, faithful to the agent's own words. EXCLUDE terminal trash: command output, file diffs/edits, stack traces, tool logs, progress bars, spinners, the composer UI. If category is "working", set ask to "".
 CRITICAL: Ignore the composer placeholder hint — the greyed suggestion shown next to '>' or '❯' (e.g. "Explain this codebase", "Write tests for @filename", "Summarize recent commits"). It is a rotating UI hint, NOT a real task, instruction, or question.`;
 
-async function chat(payload) {
-  if (process.env.AIOS_EXECUTION_MODEL_URL) {
-    const { controllerModel } = await import('./execution_model.js');
-    const r = await controllerModel(payload.model, payload.messages, { temperature: payload.temperature, maxTokens: payload.max_tokens });
-    return JSON.stringify({ model: r.model, choices: [{ message: { content: r.content } }] });
-  }
-  const key = await fleetKey(); // the proxy fleet rejects keyless calls
-  return new Promise((resolve, reject) => {
-    const data = Buffer.from(JSON.stringify(payload));
-    const req = http.request(
-      { host: '127.0.0.1', port: PORT, path: '/v1/chat/completions', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, authorization: `Bearer ${key}` }, timeout: 30000 },
-      (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-      }
-    );
-    req.on('error', reject);
-    req.on('timeout', () => req.destroy(new Error('summary timeout')));
-    req.write(data);
-    req.end();
-  });
+// Older execution devices still submit the old built-in summary to the controller.
+// Only migrate that exact helper contract; manual model calls are not aliases for Qwen.
+export function waitingSummaryCall(model, messages) {
+  return isRetiredHelperModel(model) && Array.isArray(messages) && messages[0]?.role === 'system'
+    && messages[0].content === SYS && messages[1]?.role === 'user' && typeof messages[1].content === 'string'
+    && messages[1].content.startsWith('SCREEN:\n');
 }
 
 function cleanScreen(snap) {
@@ -68,45 +49,26 @@ const STAGES = ['planning', 'awaiting_approval', 'executing', 'blocked', 'review
 export async function summarize(snap) {
   const screen = cleanScreen(snap);
   if (!screen) return null;
-  const payload = {
-    model: MODEL,
-    temperature: 0,
-    max_tokens: 600,
-    messages: [
-      { role: 'system', content: SYS },
-      { role: 'user', content: 'SCREEN:\n' + screen },
-    ],
-  };
-  // Retry transient proxy/upstream blips (the proxy surfaces "fetch failed" / 5xx when the real model
-  // API briefly can't be reached) so one hiccup doesn't drop a queue summary.
-  let env;
-  let content = null;
-  for (let i = 0; ; i++) {
-    try {
-      env = JSON.parse(await chat(payload));
-      if (env.error) throw new Error(env.error.message || JSON.stringify(env.error));
-      break;
-    } catch (e) {
-      if (i < 2 && /fetch failed|timeout|timed out|ECONNREFUSED|ECONNRESET|socket hang up|EAI_AGAIN|network|unavailable|overloaded|rate.?limit|\b(429|500|502|503|504)\b/i.test(String(e?.message || e))) {
-        await sleep(500 * (i + 1));
-        continue;
-      }
-      // Fleet unreachable/exhausted: user API providers (Auth & Models) carry the summary — the
-      // needs-you queue must work for installs whose only model source is an API key.
-      const fallback = userRoutes()[0];
-      if (!fallback) throw e;
-      const out = await callProxyModel(routeForModel(fallback.id), payload.messages, { temperature: payload.temperature ?? 0, maxTokens: 500 });
-      content = out.content.trim();
-      break;
-    }
+  const route = helperRoute(process.env.AIOS_SUMMARY_MODEL);
+  const messages = [{ role: 'system', content: SYS }, { role: 'user', content: 'SCREEN:\n' + screen }];
+  const opts = { temperature: 0, maxTokens: 600, timeoutMs: 30000, workload: 'background' };
+  let answer;
+  try {
+    answer = await callProxyModel({ ...route, port: helperPort(route, process.env.AIOS_SUMMARY_PORT) }, messages,
+      { ...opts, retries: route.proxy === 'spark' ? 0 : 2 });
+  } catch (error) {
+    // Keep the existing opt-in user API fallback. With none configured, runSummary uses
+    // the real session question/report, even if Spark's scheduler defers background work.
+    const fallback = userRoutes().find(r => r.id !== route.id && !isRetiredHelperModel(r.model) && !isRetiredHelperModel(r.id));
+    if (!fallback) throw error;
+    answer = await callProxyModel(routeForModel(fallback.id), messages, opts);
   }
-  if (content === null) content = (env.choices?.[0]?.message?.content || '').trim();
-  content = content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  const content = answer.content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
   const m = content.match(/\{[\s\S]*\}/);
   const parsed = JSON.parse(m ? m[0] : content);
   const category = CATS.includes(parsed.category) ? parsed.category : 'review';
   const summary = String(parsed.summary || '').replace(/\s+/g, ' ').trim().slice(0, 220);
   const ask = String(parsed.ask || '').replace(/\s+/g, ' ').trim().slice(0, 2000); // model-distilled core (reasoning + background + question)
   const stage = STAGES.includes(parsed.stage) ? parsed.stage : ''; // '' = unknown -> supervisor falls back to its heuristic
-  return { category, summary, ask, stage, needsYou: category !== 'working', model: MODEL };
+  return { category, summary, ask, stage, needsYou: category !== 'working', model: answer.model };
 }
