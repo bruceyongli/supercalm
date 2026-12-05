@@ -72,7 +72,7 @@ export function createStoryUpdates({ resolve, bus, watchFile = watch, statFile =
   bus?.on('session-status', onStatus);
   const onEvent = event => {
     const entry = entries.get(event?.session);
-    if (entry && event.type === 'input') schedule(entry, true);
+    if (entry && ['input','story-report'].includes(event.type)) schedule(entry, true);
   };
   bus?.on('event', onEvent);
   return {

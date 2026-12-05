@@ -221,6 +221,7 @@ function codexAtomReader() {
       if (recentAssistant.length > 12) recentAssistant.shift();
     }
     record.atom.text = text;
+    if (messageTurn) record.atom.turnId = String(messageTurn);
     record.sources.add(source);
     if (phase === 'final' || phase === 'final_answer') record.atom.kind = 'report';
     // Explicit commentary is not a completed report just because a growing log ends on it.
@@ -274,6 +275,7 @@ function codexAtomReader() {
     if (j.type === 'session_meta') {
       atoms.push({ ts, kind: 'sys', text: `Session started — ${p.originator || 'codex'} · cli ${p.cli_version || ''} · in ${String(p.cwd || '').split('/').pop()}` });
     } else if (j.type === 'turn_context') {
+      if (p.turn_id) turnId=p.turn_id;
       if (!sawTurnCtx && (p.model || p.effort)) {
         sawTurnCtx = true;
         atoms.push({ ts, kind: 'sys', text: ['model ' + (p.model || '?'), p.effort ? 'effort ' + p.effort : ''].filter(Boolean).join(' · ') });
@@ -325,7 +327,7 @@ function codexAtomReader() {
           for (const [index, q] of prompt.questions.entries()) {
             atoms.push({
               ts, kind: 'ask', title: q.header ? `Needs your decision — ${q.header}` : 'Needs your decision',
-              text: q.question, options: q.options, askId: p.call_id, askMode: prompt.mode,
+              text: q.question, options: q.options, askId: p.call_id, askMode: prompt.mode, turnId,
               questionId: q.id, questionIndex: index, multiSelect: q.multiSelect,
             });
           }
@@ -639,6 +641,7 @@ function buildStory(atoms) {
     }
     flush();
     out.push({ kind: a.kind, ts: a.ts, title: a.title, body: a.text, steps: a.steps, toolId: a.toolId, messageId: a.messageId, providerIssue: a.providerIssue, options: a.options, askId: a.askId, askMode: a.askMode, questionId: a.questionId, questionIndex: a.questionIndex, multiSelect: a.multiSelect, exitCode: a.exitCode, indent: a.indent, chips: a.chips, planItems: a.planItems, images: a.images, attachments: a.attachments, answered: a.answered, answeredWith: a.answeredWith, cancelled: a.cancelled, requiresResult: a.requiresResult, reportCandidate: a.reportCandidate });
+    if (a.turnId) out.at(-1).turnId=a.turnId;
   }
   flush();
 

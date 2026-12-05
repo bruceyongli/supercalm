@@ -115,7 +115,7 @@ export async function planStorageCleanup(ids, mode = 'disposable') {
 function deleteSessionRecords(id) {
   // Project tasks, evidence, decisions, usage totals and integration audit remain historical records.
   // Deletion makes SQLite pages reusable; no live VACUUM (which needs extra space and stalls writers).
-  const tables = ['messages', 'events', 'attention_dismissals', 'agent_grants', 'session_space',
+  const tables = ['messages', 'events', 'session_story_reports', 'attention_dismissals', 'agent_grants', 'session_space',
     'session_maps', 'session_labels', 'session_usage_limits', 'preflight_specs', 'supervisor_reviews', 'supervisor_snapshots', 'voice_scripts'];
   const existing = new Set(store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
   store.db.exec('BEGIN IMMEDIATE');

@@ -12,6 +12,9 @@ import { claudeResumeId } from './claude_transcripts.js';
 import { providerIssueFromError } from './provider_status.js';
 import { storageMaintenanceFor } from './storage_maintenance.js';
 import { remoteSession } from './execution_identity.js';
+import { captureStoryReport } from './story_reports.js';
+import { drainReports, reportOutbox } from './codex_report_outbox.js';
+import { SELF_URL } from './config.js';
 
 // Only paths inside claude's own project store are bindable — the value is later stat/read by the
 // story view, so a forged hook POST must not be able to point it at an arbitrary file.
@@ -59,10 +62,19 @@ export function repairMissedHookAttention() {
 function handle(tool, b, res) {
   const sid = b.session || b.session_id || b['session-id'];
   if (remoteSession(store.getSession(sid))) return json(res, 200, { ok: true, ignored: 'different-execution-device' });
+  let report;
+  if (tool==='codex' && b.native_session_id) {
+    const s=store.getSession(sid);
+    if (s?.codex_uuid && s.codex_uuid!==b.native_session_id) return json(res,200,{ok:true,report:'wrong-thread'});
+    report=captureStoryReport(b);
+    // A delayed completion or duplicate is Story evidence, not a reason to
+    // interrupt another turn or put a dismissed item back in Needs You.
+    if (report==='unbound' || report==='duplicate' || (report==='saved' && _latestInput.get(sid)?.ts>b.sent_at)) return json(res,200,{ok:true,report});
+  }
   if (sid && storageMaintenanceFor(sid)) {
     // Keep late lifecycle evidence, without treating a maintenance pause as completion.
     store.addEvent(sid, 'storage-maintenance-hook', { tool, event: String(b.event || b.type || b.hook_event_name || '') });
-    return json(res, 200, { ok: true, ignored: 'storage-maintenance' });
+    return json(res, 200, { ok: true, report, ignored: 'storage-maintenance' });
   }
   const event = String(b.event || b.type || b.hook_event_name || '').trim();
   if (sid && event) {
@@ -113,7 +125,19 @@ function handle(tool, b, res) {
       }
     }
   }
-  json(res, 200, { ok: true });
+  json(res, 200, { ok: true, report });
+}
+
+let drainFlight=null;
+function recoverStoryReplies() {
+  drainFlight ||= drainReports(reportOutbox(SELF_URL),captureStoryReport)
+    .catch(()=>{}).finally(()=>{drainFlight=null;});
+}
+// Importing the server in a maintenance command or a no-listen test must
+// never consume the live device's outbox using another database.
+if (!process.env.AIOS_NO_LISTEN) {
+  setImmediate(recoverStoryReplies);
+  setInterval(recoverStoryReplies,15000).unref();
 }
 
 // Restore the latest background snapshot before polling resumes. Informational events retain that

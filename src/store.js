@@ -86,6 +86,14 @@ db.exec(`
     payload    TEXT
   );
 
+  CREATE TABLE IF NOT EXISTS session_story_reports (
+    id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, native_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL, ts INTEGER NOT NULL, body TEXT NOT NULL, origin TEXT NOT NULL DEFAULT 'notify',
+    UNIQUE(session_id,native_id,turn_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_story_reports_page ON session_story_reports(session_id,native_id,ts);
+  CREATE INDEX IF NOT EXISTS idx_story_reports_revision ON session_story_reports(session_id,native_id,id);
+
   CREATE TABLE IF NOT EXISTS messages (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL,

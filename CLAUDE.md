@@ -773,7 +773,12 @@ Story downloads use `story-request.js`: separate header/idle deadlines, renewed 
 plus an absolute bound. Never turn an aborted/truncated JSON body into an empty successful report.
 Transient failures retain the current feed/cache and return to the live controller's retry backoff;
 navigation/background cancellation stays silent, and returning to the app reconnects automatically.
-Story requires explicit session ownership on API responses and cached previews. Never select a native
+Story requires explicit session ownership on API responses and cached previews.
+Codex's `agent-turn-complete` notify carries a typed final
+answer: save it by exact AIOS session, native thread and turn ID on the owning device. Retry via a
+device-local outbox; replay repairs Story only, never Needs You, activity or session lifecycle. Exclude
+operator inputs, tools and screen redraws from this receipt. Merge native/receipt mirrors once and
+page older receipts instead of loading all report bodies on mobile. Never select a native
 conversation by shared cwd, file size or recency: Claude uses its hook-bound path (or the exact relocated
 UUID); Codex uses its captured UUID or exclusive launch evidence. Until that identity exists, show only
 that session's stored message spine. Fence async view initialization, sends, answers and older-page

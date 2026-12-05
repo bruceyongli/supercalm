@@ -4,7 +4,7 @@ import { EXECUTION_NODE, remoteSession, migrationError } from './execution_ident
 import { bus } from './bus.js';
 import { sessionStatusPayload } from './session_projection.js';
 
-const SESSION_TABLES = ['messages', 'events', 'decisions', 'agent_grants', 'supervisor_reviews',
+const SESSION_TABLES = ['messages', 'events', 'session_story_reports', 'decisions', 'agent_grants', 'supervisor_reviews',
   'session_limits', 'session_usage_limits', 'preflight_specs', 'session_maps', 'composer_drafts',
   'session_labels', 'pm_session_runtime', 'file_render_grants'];
 // Preserve the operator's exact release contract. Moving code does not grant a

@@ -13,6 +13,8 @@ import { continuationCodexSessions } from './storage_continuation.js';
 import { pickRolloutByUuid, codexRolloutFiles } from './codex_rollouts.js';
 import { bindCodexLaunchTranscript } from './codex_transcript_binding.js';
 import { spineFromMessages } from './story_spine.js';
+import { fallbackReportWindow, storyReportRows, storyReportRevision } from './story_reports.js';
+import { projectReports } from './codex_report_receipt.js';
 import { stripAnsi } from './util.js';
 import { terminalQuestionPrompt } from './detect_classify.js';
 import { refreshCodexQuestions, overlayCodexQuestions, rememberStoryQuestions } from './codex_questions.js';
@@ -67,14 +69,16 @@ const _lifecycleEvents = db.prepare(
   `SELECT ts, type FROM events WHERE session_id = ? AND type IN ('launch','resume','exit') ORDER BY ts ASC LIMIT 50`,
 );
 const _freshQueuedLaunch = db.prepare("SELECT 1 FROM events WHERE session_id = ? AND type = 'launch-queued' LIMIT 1");
-function fallbackStory(sid) {
+const _messagesInWindow=db.prepare("SELECT * FROM (SELECT * FROM messages WHERE session_id=? AND ts>? AND ts<=? AND NOT(direction='out' AND source='detect') ORDER BY ts DESC,id DESC LIMIT 400) ORDER BY ts,id");
+function fallbackStory(sid,window) {
   const life = _lifecycleEvents.all(sid).map((r) => ({
     ts: r.ts,
     kind: 'sys',
     text: r.type === 'launch' ? 'Session launched.' : r.type === 'resume' ? 'Session resumed.' : 'Session exited.',
   }));
-  const msgs = spineFromMessages(recentMessagesFor(sid, 400));
-  const events = [...life, ...msgs].sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  const msgs = window ? spineFromMessages(_messagesInWindow.all(sid,window.after,window.end)) : spineFromMessages(recentMessagesFor(sid, 400));
+  const markers=window ? life.filter(e=>e.ts>window.after&&e.ts<=window.end) : life;
+  const events = projectReports([...markers, ...msgs].sort((a, b) => (a.ts || 0) - (b.ts || 0)),window?.rows||[]);
   return events;
 }
 
@@ -150,23 +154,37 @@ async function storySource(sid) {
   return s ? { s, file: null } : null;
 }
 
-function ownStory(sid) {
-  const events = fallbackStory(sid);
-  return { sessionId: sid, events, meta: { file: null, source: 'fallback', count: events.length,
+function ownStory(sid,options) {
+  const s=getSession(sid), window=s && fallbackReportWindow(s,options);
+  const events = fallbackStory(sid,window);
+  return { sessionId: sid, events, meta: { file: null, source: 'fallback', binding:s?.tool==='codex'?s.codex_uuid:null, count: events.length,
+    ...(window?{trimmed:!!window.cursor,cursor:window.cursor}:{}),
     note: events.length ? 'reconstructed from AIOS’s own message log (native CLI transcript not found)' : 'no messages recorded for this session yet' } };
 }
 
 export async function storyFor(sid, options = {}) {
-  const result = await nativeStoryFor(sid, options);
+  let result;
+  try { result = await nativeStoryFor(sid, options); }
+  catch (error) {
+    // The volume can disappear between locating the exact transcript and
+    // opening its bytes. An old page cursor must never cross that boundary.
+    if (options.cursor || nodeForSession(sid) || !getSession(sid) ||
+        !['ENOENT','ENOTDIR','ENOTCONN','ENXIO','ESTALE','EIO','ETIMEDOUT'].includes(error.code)) throw error;
+    result=ownStory(sid,options);
+  }
   // Do not bake delivery receipts into the file-mtime cache: accepting an input can precede
   // any native transcript append. Remote execution applies this overlay on its owning device.
   if (!nodeForSession(sid) && ['claude', 'codex'].includes(getSession(sid)?.tool) && result.meta?.source === 'transcript') {
     const first = Math.min(...result.events.filter(event => event.ts > 0).map(event => event.ts));
     const lower = result.meta.inputWindowStart ?? first;
     const since = Number.isFinite(lower) ? Math.max(0, lower - 20000) : 0;
-    const { events, readInputIds } = reconcileStoryInputs(result.events, storyInputsFor(sid, since), {
+    const inputs = reconcileStoryInputs(result.events, storyInputsFor(sid, since), {
       historical: !!options.cursor, receipts: result.meta.inputReceipts, windowStart: lower,
     });
+    const {readInputIds} = inputs;
+    const from=Number.isFinite(first)?first:0;
+    const to=options.cursor?Math.max(0,...result.events.map(e=>e.ts||0)):Number.MAX_SAFE_INTEGER;
+    const events=projectReports(inputs.events,storyReportRows(getSession(sid),from,to,options.full?100:Math.max(2,options.rounds||1)));
     const { inputReceipts, inputWindowStart, ...meta } = result.meta;
     return { ...result, events, meta: { ...meta, readInputIds, count: events.length } };
   }
@@ -187,7 +205,7 @@ async function nativeStoryFor(sid, { rounds = DEFAULT_ROUNDS, full = false, curs
   timings.source = performance.now() - began;
   if (!source) return { error: 'no such session' };
   const { file } = source;
-  if (!file) return ownStory(sid);
+  if (!file) return ownStory(sid,{rounds,full,cursor});
   began = performance.now();
   const st = await stat(file);
   timings.stat = performance.now() - began;
@@ -219,7 +237,7 @@ const storyUpdates = createStoryUpdates({ bus, statFile: stat, resolve: async si
   const source = await storySource(sid);
   if (!source) return null;
   const { s, file } = source;
-  return { file, state: [s.status, s.question, s.summary, s.provider_issue, file ? null : s.revision,
+  return { file, state: [s.status, s.question, s.summary, s.provider_issue, file ? null : s.revision, storyReportRevision(s),
     ['claude', 'codex'].includes(s.tool) ? storyInputRevision(sid) : null] };
 } });
 route('GET', '/api/session/:id/story/image', async (req, res, { id: sid }, url) => {

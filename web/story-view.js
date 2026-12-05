@@ -18,6 +18,7 @@ let showFull = false; // instant load shows recent rounds; user can expand to th
 let rounds = 1; // how many operator rounds are loaded (‹ previous round increments; full ignores it)
 let storySource = null; // 'fallback' | 'transcript' — a switch REPLACES the feed (merging both duplicated the task card)
 let storyIdentity = null; // source + transcript file — a different same-source rollout also REPLACES
+const responseStoryIdentity = meta => `${meta?.source || 'transcript'}|${meta?.file || meta?.binding || ''}`;
 let trimmed = false;
 let historyCursor = null;
 let historyLoading = false;
@@ -143,6 +144,7 @@ export function uncertainComposerSend(echo) {
 // keys (so answered/meta updates land) and add new ones; already-loaded atoms with no incoming match are KEPT.
 function evKey(e) {
   if (e.inputMessageId) return `input|${e.inputMessageId}`;
+  if (e.kind==='report' && e.reportKey) return 'codex-report|'+e.reportKey;
   if (e.messageId) return `claude|${e.messageId}`;
   if (e.toolId) return `${e.kind}|${e.toolId}`;
   return e.kind === 'ask' && e.askId && e.questionId != null ? `ask|${e.askId}|${e.questionId}` : `${e.ts || 0}|${['note', 'report'].includes(e.kind) ? 'assistant' : e.kind}|${String(e.body || e.text || e.title || '').slice(0, 48)}`;
@@ -156,7 +158,8 @@ function mergeStoryEvents(older, newer) {
   // timestamp + complete content/uploads, not an older identical send or a shared text prefix.
   const legacyKey = e => JSON.stringify([e.ts, e.body || e.text || '', e.images || [], e.attachments || []]);
   const legacyIdentities = new Set(newer.filter(e => e.kind === 'you' && (e.messageId || e.inputMessageId)).map(legacyKey));
-  const byKey = new Map(older.filter(e => e.kind !== 'you' ||
+  const promoted = new Set(newer.filter(e=>e.kind==='report' && (e.turnId||e.reportKey)).map(legacyKey));
+  const byKey = new Map(older.filter(e=>!(['note','report'].includes(e.kind) && promoted.has(legacyKey(e)))).filter(e => e.kind !== 'you' ||
     (e.messageId ? !nativeIds.has(e.messageId) : e.inputMessageId || !legacyIdentities.has(legacyKey(e)))).map(e => [evKey(e), e]));
   for (const e of newer) byKey.set(evKey(e), e);
   return [...byKey.values()].sort((a, b) => (a.ts || 0) - (b.ts || 0));
@@ -826,7 +829,7 @@ export async function loadEarlierStory() {
   try {
     const r = await requestStory(`api/session/${mySid}/story?cursor=${encodeURIComponent(cursor)}`, { signal, sessionId: mySid });
     if (sid !== mySid || generation !== storyGeneration || signal.aborted || identity !== storyIdentity) return;
-    const responseIdentity = `${r.meta?.source || 'transcript'}|${r.meta?.file || ''}`;
+    const responseIdentity = responseStoryIdentity(r.meta);
     if (responseIdentity !== identity) return; // a resumed CLI's old page must not enter its new story
     events = mergeStoryEvents(r.events || [], events); // newest/live versions win over historical copies
     historyCursor = r.meta?.cursor || null;
@@ -1006,7 +1009,7 @@ async function catchUpStory(flight) {
     const gap = catchup;
     const r = await requestStory(`api/session/${flight.sid}/story?cursor=${encodeURIComponent(gap.cursor)}`, { signal: flight.signal, sessionId: flight.sid });
     if (!currentFlight(flight) || catchup !== gap) return;
-    if (`${r.meta?.source || 'transcript'}|${r.meta?.file || ''}` !== storyIdentity) { catchup = null; return; }
+    if (responseStoryIdentity(r.meta) !== storyIdentity) { catchup = null; return; }
     const older = r.events || [];
     events = mergeStoryEvents(older, events);
     reconcileEchoes();
@@ -1043,7 +1046,7 @@ async function refreshStoryNow({ quiet, flight }) {
     // conversation re-arrives with different timestamps/keys — merging would duplicate every card
     // (E2E finding #3: the launch task showed twice). Replace wholesale instead.
     const src = r.meta?.source || 'transcript';
-    const identity = `${src}|${r.meta?.file || ''}`;
+    const identity = responseStoryIdentity(r.meta);
     const lastSeen = events.reduce((max, e) => Math.max(max, Number(e.ts) || 0), 0);
     const firstIncoming = incoming.filter(e => e.kind !== 'sys' && e.kind !== 'gap').find(e => e.ts);
     if (!catchup && lastSeen && firstIncoming?.ts > lastSeen && storyIdentity === identity && r.meta?.cursor) {
