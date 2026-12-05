@@ -9,7 +9,7 @@ const add=db.prepare('INSERT INTO session_story_reports(session_id,native_id,tur
 const oldHook=db.prepare("SELECT ts FROM events WHERE session_id=? AND id=? AND type='hook' AND json_extract(payload,'$.tool')='codex' AND json_extract(payload,'$.event')='agent-turn-complete'");
 const latest=db.prepare('SELECT id FROM session_story_reports WHERE session_id=? AND native_id=? ORDER BY id DESC LIMIT 1');
 const page=db.prepare('SELECT id,native_id,turn_id,ts,body FROM session_story_reports WHERE session_id=? AND native_id=? AND ts BETWEEN ? AND ? ORDER BY ts DESC,id DESC LIMIT ?');
-const older=db.prepare('SELECT id,ts FROM session_story_reports WHERE session_id=? AND native_id=? AND (ts,id)<=(?,?) ORDER BY ts DESC,id DESC LIMIT ?');
+const older=db.prepare('SELECT id,ts FROM session_story_reports WHERE session_id=? AND native_id=? AND ts>? AND (ts,id)<=(?,?) ORDER BY ts DESC,id DESC LIMIT ?');
 const selected=db.prepare('SELECT id,native_id,turn_id,ts,body FROM session_story_reports WHERE id=? AND session_id=? AND native_id=?');
 export function captureStoryReport(event,{localReplay=false}={}) {
   const r=codexReportReceipt(event);
@@ -35,7 +35,7 @@ export function storyReportRows(s, from=0, to=Number.MAX_SAFE_INTEGER, limit=100
 }
 // Only load bodies for the requested completed rounds. Tie-break equal
 // millisecond timestamps by ID; a cursor cannot be reused for another thread.
-export function fallbackReportWindow(s,{rounds=1,full=false,cursor=null}={}) {
+export function fallbackReportWindow(s,{rounds=1,full=false,cursor=null,afterTs=-1}={}) {
   let end=Number.MAX_SAFE_INTEGER,id=Number.MAX_SAFE_INTEGER;
   if (cursor) {
     let v;try{v=JSON.parse(Buffer.from(cursor,'base64url'));}catch{}
@@ -45,9 +45,9 @@ export function fallbackReportWindow(s,{rounds=1,full=false,cursor=null}={}) {
   }
   if (s.tool!=='codex'||!s.codex_uuid) return null;
   const n=full?100:Math.max(1,Math.min(20,rounds));
-  const markers=older.all(s.id,s.codex_uuid,end,id,n+1);
+  const markers=older.all(s.id,s.codex_uuid,afterTs,end,id,n+1);
   if (!markers.length) return null;
   const extra=markers[n];
   const rows=markers.slice(0,n).reverse().map(r=>selected.get(r.id,s.id,s.codex_uuid));
-  return {rows,after:extra?.ts??-1,end,cursor:extra?Buffer.from(JSON.stringify({source:'codex-reports',sid:s.id,thread:s.codex_uuid,...extra})).toString('base64url'):null};
+  return {rows,after:extra?.ts??afterTs,end,cursor:extra?Buffer.from(JSON.stringify({source:'codex-reports',sid:s.id,thread:s.codex_uuid,...extra})).toString('base64url'):null};
 }

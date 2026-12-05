@@ -450,6 +450,7 @@ export function primaryIndex(opts) {
 }
 
 function askHtml(ev) {
+  if (ev.historical) return '<div class="story-answered">From saved history · no live reply requested</div>';
   const opts = ev.options || [];
   if (ev.cancelled) return '<div class="story-answered">Question cancelled — no answer submitted</div>';
   const local = answeredAsks.get(askKey(ev));

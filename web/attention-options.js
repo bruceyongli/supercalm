@@ -20,7 +20,7 @@ function normalizedOption(option, index) {
 }
 
 export function extractPendingOptionQuestions(events) {
-  const pending = (events || []).filter((event) => event?.kind === 'ask' && !event.answered && Array.isArray(event.options) && event.options.length);
+  const pending = (events || []).filter((event) => event?.kind === 'ask' && !event.answered && !event.historical && Array.isArray(event.options) && event.options.length);
   if (!pending.length) return [];
   const latest = pending[pending.length - 1];
   // Multi-question AskUserQuestion events share an askId. Older cached/event shapes do not, so their

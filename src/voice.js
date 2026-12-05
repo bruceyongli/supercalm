@@ -308,7 +308,7 @@ function storyConversation(events) {
   for (const event of relevant) {
     if (event.kind === 'you') lines.push(`Operator: ${event.body || event.text || ''}`);
     else if (event.kind === 'report') lines.push(`Agent report: ${event.body || event.text || ''}`);
-    else if (event.kind === 'ask') {
+    else if (event.kind === 'ask' && !event.historical) {
       const options = (event.options || []).map((option) => option.label || option.description || option).filter(Boolean).join(' or ');
       lines.push(`Agent needs a decision: ${event.body || event.text || event.title || ''}${options ? `. Choices: ${options}` : ''}`);
     } else if (event.kind === 'fail') lines.push(`Problem encountered: ${event.body || event.text || event.title || ''}`);

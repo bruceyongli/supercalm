@@ -15,6 +15,7 @@ import { bindCodexLaunchTranscript } from './codex_transcript_binding.js';
 import { spineFromMessages } from './story_spine.js';
 import { fallbackReportWindow, storyReportRows, storyReportRevision } from './story_reports.js';
 import { projectReports } from './codex_report_receipt.js';
+import { deviceHistory } from './device_history.js';
 import { stripAnsi } from './util.js';
 import { terminalQuestionPrompt } from './detect_classify.js';
 import { refreshCodexQuestions, overlayCodexQuestions, rememberStoryQuestions } from './codex_questions.js';
@@ -144,11 +145,14 @@ async function storySource(sid) {
     if (!s) return null;
     const project = s.project_id ? getProject(s.project_id) : null;
     const cwd = s.worktree_path || project?.path || null;
-    const file = s.tool === 'codex'
+    const primary = s.tool === 'codex'
       ? await findCodexLog(s)
       : await findClaudeLog(cwd, s, { claimed: otherClaudeTranscripts(sid), allowHeuristic: false, statFile: stat });
+    // Read-only original-history copy. Never feed its stale questions back
+    // into the live observer, or use a past transcript to change lifecycle.
+    const file = primary || await deviceHistory(db,s);
     // Binding/recovery can finish during a filesystem read. Resolve again with the new identity.
-    if (nativeIdentity(s) === nativeIdentity(getSession(sid))) return { s, file };
+    if (nativeIdentity(s) === nativeIdentity(getSession(sid))) return { s, file, recovered:!!file&&!primary };
   }
   const s = getSession(sid);
   return s ? { s, file: null } : null;
@@ -163,14 +167,32 @@ function ownStory(sid,options) {
 }
 
 export async function storyFor(sid, options = {}) {
+  // A recovered file is immutable. Page newer device-local completions first,
+  // then transition into its actual native rounds without hiding later replies.
+  let bridge;
+  if(options.cursor)try{const c=JSON.parse(Buffer.from(options.cursor,'base64url'));if(c?.source==='recovered-bridge')bridge=c;}catch{}
   let result;
-  try { result = await nativeStoryFor(sid, options); }
+  try { result = await nativeStoryFor(sid, bridge?{...options,cursor:null}:options); }
   catch (error) {
     // The volume can disappear between locating the exact transcript and
     // opening its bytes. An old page cursor must never cross that boundary.
     if (options.cursor || nodeForSession(sid) || !getSession(sid) ||
         !['ENOENT','ENOTDIR','ENOTCONN','ENXIO','ESTALE','EIO','ETIMEDOUT'].includes(error.code)) throw error;
     result=ownStory(sid,options);
+  }
+  if(bridge && (!result.meta?.recovered || bridge.sid!==sid || bridge.file!==result.meta.file ||
+      (!bridge.native && typeof bridge.cursor!=='string')))
+    throw Object.assign(Error('Story source changed. Reload the recent conversation.'),{code:'STORY_CURSOR_INVALID'});
+  if(result.meta?.recovered){
+    result={...result,events:result.events.map(e=>e.kind==='ask'&&!e.answered?{...e,historical:true}:e)};
+    if(!options.full && (!options.cursor || bridge && !bridge.native)){
+      const s=getSession(sid), last=Math.max(0,...result.events.map(e=>e.ts||0));
+      const w=fallbackReportWindow(s,{rounds:options.rounds,afterTs:last,cursor:bridge?.cursor});
+      if(w){const events=fallbackStory(sid,w);
+        const cursor=Buffer.from(JSON.stringify({source:'recovered-bridge',sid,file:result.meta.file,...(w.cursor?{cursor:w.cursor}:{native:true})})).toString('base64url');
+        return {sessionId:sid,events,meta:{source:'transcript',file:result.meta.file,recovered:true,count:events.length,trimmed:true,cursor}};
+      }
+    }
   }
   // Do not bake delivery receipts into the file-mtime cache: accepting an input can precede
   // any native transcript append. Remote execution applies this overlay on its owning device.
@@ -225,7 +247,7 @@ async function nativeStoryFor(sid, { rounds = DEFAULT_ROUNDS, full = false, curs
     timings.read = performance.now() - began;
     if (nativeIdentity(source.s) !== nativeIdentity(getSession(sid))) return ownStory(sid);
     const { events } = result;
-    const meta = { ...result.meta, file, mtimeMs: st.mtimeMs, source: 'transcript' };
+    const meta = { ...result.meta, file, mtimeMs: st.mtimeMs, source: 'transcript', ...(source.recovered?{recovered:true}:{}) };
     cache.set(key, { file, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, ino: st.ino, dev: st.dev, events, meta });
     return { sessionId: sid, events, meta };
   }).finally(() => { inFlight.delete(flightKey); });
@@ -273,7 +295,7 @@ route('GET', '/api/session/:id/story', async (req, res, { id: sid }, url) => {
     // Live session status (NOT baked into storyFor's cached meta — status changes far more often than
     // the transcript) so the story view can show a calming "working" animation while the agent runs.
     const s = getSession(sid);
-    if (!cursor && s?.tool === 'codex') {
+    if (!cursor && s?.tool === 'codex' && !r.meta?.recovered) {
       if (r.meta?.source === 'transcript') rememberStoryQuestions(s, r.events);
       // The native Story already includes questions in this page; the background observer keeps
       // durable/out-of-page questions current and emits an invalidation when it finds a new one.
@@ -293,7 +315,7 @@ route('GET', '/api/session/:id/story', async (req, res, { id: sid }, url) => {
     // durable waiting question into Story whenever no unanswered transcript ask already represents it.
     // This field is deliberately outside the cached story: it vanishes as soon as the reply resumes.
     let pendingQuestion = null;
-    const hasTranscriptAsk = r.events.some((event) => event.kind === 'ask' && !event.answered);
+    const hasTranscriptAsk = r.events.some((event) => event.kind === 'ask' && !event.answered && !event.historical);
     if (!cursor && s?.status === 'waiting' && !hasTranscriptAsk) {
       let terminal = null;
       try { terminal = terminalQuestionPrompt(await snapshot(sid, 32)); } catch {}

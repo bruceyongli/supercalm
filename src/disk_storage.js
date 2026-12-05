@@ -63,6 +63,7 @@ export function storageComponents(session, project) {
     { kind: 'artifacts', label: 'Saved outputs', path: paths.artifacts, base: local || join(DATA_DIR, 'session-artifacts') },
     { kind: 'attachments', label: 'Legacy uploads', path: join(base, '.aios', 'attachments', session.id), base, attachment: true },
     { kind: 'attachments', label: 'Device uploads', path: deviceAttachmentDir(session.id), base: join(DATA_DIR, 'device-files'), attachment: true },
+    { kind: 'native', label: 'Recovered native history on this device (retained)', path: join(DATA_DIR,'device-files','recovered-native',session.id), retained:true },
     ...(session.worktree_path ? [{ kind: 'worktree', label: 'Git worktree', path: session.worktree_path, base: worktreeRoot() }] : []),
     ...(session.claude_transcript ? [{ kind: 'native', label: 'Native CLI history (retained)', path: session.claude_transcript, retained: true }] : []),
   ];
@@ -128,6 +129,7 @@ export function createStorageInventory({ projects = store.listProjects, sessions
       session_id: job.sessionId, project_id: sessionById.get(job.sessionId)?.project_id, role: 'session' });
     for (const p of ps) await add({ path: p.path, project_id: p.id, role: 'project' });
     for (const [label, path] of [['AIOS shared data / database', DATA_DIR], ['Unattributed worktrees', worktreeRoot()],
+      ['Recovered project workspaces (retained)', join(DATA_DIR,'device-files','recovered-workspaces')],
       ['Claude CLI history', join(homedir(), '.claude', 'projects')], ['Codex CLI history', join(homedir(), '.codex', 'sessions')],
       ['Disposable local builds', localBuildStorageRoot()]]) await add({ label, path, role: 'shared' });
     const rows = [...targets.values()];
