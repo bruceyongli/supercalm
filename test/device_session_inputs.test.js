@@ -32,12 +32,12 @@ const localLog=${JSON.stringify(join(data,'device-files','terminal',sid+'.log'))
 if(a[0]==='list-panes')console.log('fixture-codex|%42|'+Number(attached)+'|0|1|1');
 if(a[0]==='display-message')console.log(a.at(-1)==='#{pane_pipe}'?Number(attached):a.at(-1).includes('|')?'%42|10|123|codex':'codex');
 if(a[0]==='pipe-pane'&&a.at(-1).includes(localLog)){fs.appendFileSync(localLog,'live output after disconnect'); fs.writeFileSync(k+'.pipe','1');}
-if(a[0]==='capture-pane')console.log((s.busy?'• Working (esc to interrupt)\\n':'')+'\\n› '+(s.draft||'Ask Codex to do anything')+'\\n\\n  '+s.model+' '+s.effort+' · /project');
+if(a[0]==='capture-pane')console.log((s.notice||'')+'\\n'+(s.busy?'• Working (esc to interrupt)\\n':'')+'\\n› '+(s.draft||'Ask Codex to do anything')+'\\n\\n  '+s.model+' '+s.effort+' · /project');
 if(a[0]==='kill-session'||a[0]==='new-session'||a[0]==='send-keys'){
   fs.appendFileSync(k,JSON.stringify(a)+'\\n');
   if(a[0]==='send-keys'){
     if(a.includes('-l'))s.draft=a.at(-1);
-    else if(a.at(-1)==='Enter'){const m=/^\\/model (gpt-[\\w.-]+) --reasoning=(\\w+)$/.exec(s.draft);if(m){s.model=m[1];s.effort=m[2];s.draft='';}}
+    else if(a.at(-1)==='Enter'){const m=/^\\/model (gpt-[\\w.-]+) --reasoning=(\\w+)$/.exec(s.draft);if(m){if(s.reject===m[1])s.notice="■ Model '"+m[1]+"' is unavailable. Use /model to see available models.";else{s.model=m[1];s.effort=m[2];}s.draft='';}}
     fs.writeFileSync(p,JSON.stringify(s));
   }
 }`,{mode:0o700});
@@ -82,6 +82,14 @@ if(a[0]==='kill-session'||a[0]==='new-session'||a[0]==='send-keys'){
   assert.equal(store.eventsFor(sid,100).filter(e=>e.type==='settings').length,1);
   assert.equal((await post('settings',{effort:'medium'})).status,200);
   assert.equal((await keys()).length,2,'an already confirmed selection must not type again');
+  await setPane({...state,busy:false,effort:'medium',reject:'gpt-6.3-astra'});
+  const selection={model:'gpt-6.3-astra',effort:'xhigh'};
+  const rejected=await post('settings',selection); assert.equal(rejected.status,409);
+  assert.equal((await rejected.json()).native_settings.state,'unavailable');
+  const reopen=await post('settings',{...selection,reopenInstalled:true}); assert.equal(reopen.status,409);
+  assert.match((await reopen.json()).error,/original working directory is offline/);
+  assert.equal(store.getSession(sid).model,before.model); assert.equal(store.getSession(sid).codex_uuid,before.codex_uuid);
+  assert.ok(!(await keys()).some(a=>a[0]==='kill-session'));
   const stream=await fetch(base+sid+'/stream');
   // SSE writes its retry header before the asynchronous safe pipe repair finishes.
   for(let i=0;i<100&&!await lstat(calls+'.pipe').then(()=>true,()=>false);i++) await delay(100);

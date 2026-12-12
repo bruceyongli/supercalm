@@ -2737,13 +2737,25 @@ function renderSettings(s, tmeta) {
   if (s.tool === 'codex' && (s.fastCapable || activeModelMeta?.supportsFast)) html += toggle('fast', 'fastMode', !!s.fastMode);
   if ((tmeta.orchestrations || []).length) html += sel('Orchestration', 'orchestration', tmeta.orchestrations.map((v) => ({ v, l: v })), s.orchestration || 'off');
   if (pending) {
-    const description = pending.error || ('Next: '+pending.model+' · '+pending.effort+'. Waiting for the terminal input to be free.');
+    const why = {working:'After the current Codex reply finishes.',draft:'Send or clear the draft in the terminal.',menu:'Close the open Codex menu to apply.',input:'Waiting for terminal input to settle.'};
+    const description = pending.error || ('Next: '+pending.model+' · '+pending.effort+'. '+(why[pending.reason]||'Waiting for Codex to confirm.'));
     html += '<span class="setting" role="status">'+escapeHtml(description)+'</span><button type="button" data-cancel-settings>'+
       (pending.error?'Dismiss':'Cancel change')+'</button>';
+    if (pending.state==='unavailable') html += '<button type="button" data-reopen-codex>Reopen with installed Codex</button>';
     const token = requestScope.capture();
     if (!pending.error) settingsRefreshTimer=setTimeout(()=>{if(requestScope.isCurrent(token)) loadSettings();},4000);
   }
   box.innerHTML = html;
+  const reopen=box.querySelector('[data-reopen-codex]');
+  if(reopen) reopen.onclick=async()=>{
+    const token=requestScope.capture(); reopen.disabled=true;
+    try {
+      const r=await api(`api/session/${token.id}/settings`,{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({reopenInstalled:true,model:pending.model,effort:pending.effort}),signal:token.signal});
+      requestScope.guard(token); renderSettings(r,tmeta);
+    } catch(e) {if (!isSessionAbort(e)&&requestScope.isCurrent(token)) alert(e.message);}
+    finally {reopen.disabled=false;}
+  };
   const cancel=box.querySelector('[data-cancel-settings]');
   if (cancel) cancel.onclick=async()=>{
     const token=requestScope.capture();

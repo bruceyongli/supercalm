@@ -27,6 +27,8 @@ try {
   // An empty fake provider has no selectable models. Supply the installed bundled
   // catalog explicitly, without consulting a real account or making an inference.
   const bundled = JSON.parse((await exec('codex',['debug','models','--bundled'], {maxBuffer:8*1024*1024})).stdout);
+  const desired = process.argv[3] || 'gpt-6.2-astra', omit = process.argv[4] === '--omit-target';
+  if (omit) bundled.models = bundled.models.filter(m=>m.slug !== desired);
   const catalog = join(root,'catalog.json');
   await writeFile(catalog, JSON.stringify(bundled));
   await tmux('new-session','-d','-s','fixture','-x','112','-y','28','-e','CODEX_HOME='+home,'-e','TERM=xterm-256color',
@@ -47,16 +49,16 @@ try {
     throw Error(version+' fixture timeout: '+screen.trim().slice(-2400));
   }
   await until(s=>/› .+/.test(s)&&/gpt-6\.2-sol/i.test(s)&&!/Trust this folder\?/.test(s),20000);
-  const control=async target=>{
+  const control=async (target,expected='confirmed')=>{
     const applied=await applyLiveSettings(target, {screen:capture, unchanged:()=>true, start:()=>{},
       type:text=>tmux('send-keys','-t','fixture','-l','--',text), enter:()=>tmux('send-keys','-t','fixture','Enter')});
-    assert.equal(applied,'confirmed',version+' '+(await capture()).trim().slice(-1500));
+    assert.equal(applied,expected,version+' '+(await capture()).trim().slice(-1500));
   };
   await control({model:'gpt-6.2-sol',effort:'medium'});
   const result = await until(s=>/gpt-6\.2-sol.{0,18}medium/i.test(s),6500);
   console.log(JSON.stringify({version,effortReceipt:result.trim().split('\n').filter(l=>/medium|set model|reasoning/i.test(l)).slice(-5),posts}));
-  await control({model:'gpt-6.2-astra',effort:'high'});
-  const switched=await until(s=>/gpt-6\.2-astra.{0,22}high/i.test(s)&&!/› \/model/.test(s),6500);
+  await control({model:desired,effort:'xhigh'},omit?'unavailable':'confirmed');
+  const switched=await until(s=>s.toLowerCase().includes(omit?"model '"+desired+"' is unavailable":desired+' xhigh')&&!/› \/model/.test(s),6500);
   console.log(JSON.stringify({version,modelReceipt:switched.trim().split('\n').filter(l=>/astra|set model/i.test(l)).slice(-5),posts}));
   assert.equal(posts,0,'a control command must never become a user prompt');
 } finally {

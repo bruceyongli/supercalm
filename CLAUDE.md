@@ -611,6 +611,9 @@ For a running native Codex, change model/effort with the session-only native
 `/model <id> --reasoning=<level>` control; require the effective footer, never a past transcript line.
 Queue only for the original pane while busy or editing a draft. A transport/permissions change
 requiring a restart must not stop a live Codex without verifying its original native conversation.
+The currently running CLI can have an older model inventory than a new launch. Its explicit
+model-unavailable response is terminal, not a busy input. Never silently restart or swap providers;
+only an explicit reopen verifies the installed catalog, original pane, idle input, checkout and exact native history.
 Codex also has a stored **Fast** mode: launch/resume uses
 `-c service_tier=fast`, and live toggles send `/fast` in the TUI. All three stored on the session
 row and shown in the UI.

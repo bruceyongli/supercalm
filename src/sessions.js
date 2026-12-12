@@ -1595,7 +1595,8 @@ export async function launchPreparedSession(sid, { waitForLaunch = false } = {})
 
 // Relaunch a stopped session, continuing the tool's conversation in the same project.
 const settingsForRelaunch = Symbol('validated local settings');
-async function resumeNow(sid, { force = false, waitForInput = false, preserveStatus = null, recoveryReason = 'resume', maintenanceToken = null, [settingsForRelaunch]: settings } = {}) {
+const nativeReopenGuard = Symbol('verified live Codex upgrade');
+async function resumeNow(sid, { force = false, waitForInput = false, preserveStatus = null, recoveryReason = 'resume', maintenanceToken = null, [settingsForRelaunch]: settings, [nativeReopenGuard]: beforeReplace } = {}) {
   const stored = store.getSession(sid);
   if (!stored) throw new Error('no such session');
   const s = settings ? {...stored,...settings} : stored;
@@ -1670,6 +1671,7 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     ? preserveStatus
     : (['working', 'waiting'].includes(s.desired_status) ? s.desired_status : 'working');
   const beginReplacement = async () => {
+    if (beforeReplace) await beforeReplace();
     if (alive) await (settings ? tmux : tmuxOk)('kill-session', '-t', s.tmux);
     checkRecovery();
     store.updateSession(sid, {desired_status:durableStatus,runtime_status:'recovering',
@@ -1743,7 +1745,7 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     }
     if (branchPreserved) store.addEvent(sid, 'storage-maintenance-branch-preserved', { branch: actualBranch,
       launched_branch: manifest.branch, source: maintenance.branchCheckpoint.source });
-    if (!v.ok && !force && !branchPreserved) {
+    if (!v.ok && (!force || beforeReplace) && !branchPreserved) {
       store.addEvent(sid, 'resume-refused', { mismatches: v.mismatches });
       const err = new Error('resume refused — launch-contract mismatch: ' + v.mismatches.join(' ; ') + ' (retry with force to override)');
       err.code = 'manifest-mismatch';
@@ -4794,6 +4796,24 @@ async function changeSessionSettings(req, res, sid) {
   if (b.cancelPending === true) {
     await nativeSettings.cancel(s);
     return json(res,200,{...settingsResponse(s),applied:'none'});
+  }
+  if (b.reopenInstalled === true) {
+    if (s.tool !== 'codex' || s.codex_via_proxy || remoteSession(s)) return json(res,409,{error:'Reopen from the native Codex session on its execution device.'});
+    try {
+      const updated = await nativeSettings.reopen(s,b,async (target,guard)=>{
+        if (EXECUTION_NODE !== 'local' || isContinuation(sid)) throw Error('This session would change transport on restart. Its original terminal was kept.');
+        const originalCwd=s.worktree_path || store.getProject(s.project_id)?.path;
+        if (!originalCwd || !(await stat(originalCwd).catch(()=>null))?.isDirectory())
+          throw Error('The original working directory is offline. Nothing was restarted. Use a new device-local session for this model, or restore the original workspace first.');
+        const {stdout}=await exec('codex',['debug','models','--bundled'],{...X,
+          env:{...process.env,PATH:TOOL_PATH.replaceAll('$HOME',homedir())+':'+process.env.PATH}});
+        if (!JSON.parse(stdout)?.models?.some(m=>m.slug===target.model && m.visibility!=='hide' &&
+          m.supported_reasoning_levels?.some(l=>l.effort===target.effort))) throw Error('The installed Codex does not advertise this model and effort. Nothing was restarted.');
+        if (pendingResumes.has(sid)) throw Error('A session change is already in progress.');
+        return resume(sid,{force:true,[settingsForRelaunch]:target,[nativeReopenGuard]:guard});
+      });
+      return json(res,200,{...settingsResponse(updated),applied:'relaunched'});
+    } catch(e) {return json(res,e.status||409,{error:e.message});}
   }
   const pending = nativeSettings.get(sid);
   const observed = reg.get(sid)?.nativeSettings;

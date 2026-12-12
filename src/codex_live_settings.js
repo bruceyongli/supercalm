@@ -15,11 +15,21 @@ export function settingsFrame(screen) {
   const prompt = lines.findLastIndex(line => /^\s*›(?:\s|$)/.test(line));
   const tail = lines.slice(prompt + 1);
   const match = prompt >= 0 && tail.length <= 6 && tail.map(line => line.match(footer)).find(Boolean);
-  if (!match) return {ready:false};
+  if (!match) return {ready:false, reason: /enter select · esc back/i.test(lines.slice(-3).join(' ')) ? 'menu' : 'unknown'};
   const busy = /(?:esc|ctrl-c) to interrupt|\btab to queue\b/i.test(lines.slice(Math.max(0,prompt-12)).join('\n'));
   const draft = observeComposer(screen,{draftFooterPattern:footer});
   return {model:match[1].toLowerCase(), effort:match[2].toLowerCase(),
-    ready: !busy && draft.kind === 'empty', draft: draft.kind === 'draft' ? draft.text : null};
+    ready: !busy && draft.kind === 'empty', reason: busy ? 'working' : draft.kind === 'draft' ? 'draft' : null,
+    draft: draft.kind === 'draft' ? draft.text : null};
+}
+
+// Match the CLI's own rejection, not a model name mentioned by a user/assistant.
+// Only look above the actual composer, after this specific command was submitted.
+function rejections(screen, model) {
+  const lines = cleanAgentScreen(screen).trimEnd().split('\n'), prompt = lines.findLastIndex(l=>/^\s*›(?:\s|$)/.test(l));
+  const message="■ model '"+model.toLowerCase()+"' is unavailable. use /model to see available models.";
+  const body=prompt<0?[]:lines.slice(0,prompt).map(l=>l.trim().toLowerCase()).filter(Boolean);
+  return {count:body.filter(l=>l===message).length, last:body.at(-1)===message};
 }
 
 export const sameSettings = (frame, target) => frame.model === target.model.toLowerCase() && frame.effort === target.effort;
@@ -33,10 +43,11 @@ export function modelCommand(target) {
 // means unconfirmed, not permission to restart or resend.
 export async function applyLiveSettings(target, io) {
   const command = modelCommand(target), pause = io.pause || sleep;
-  const frame = settingsFrame(await io.screen());
+  const before = await io.screen(), frame = settingsFrame(before);
+  if (frame.reason === 'menu') { io.wait?.('menu'); return 'waiting'; }
   if (!frame.model) return 'unknown-screen';
   if (sameSettings(frame, target)) return 'confirmed';
-  if (!frame.ready || !io.unchanged()) return 'waiting';
+  if (!frame.ready || !io.unchanged()) { io.wait?.(frame.reason || 'input'); return 'waiting'; }
   await io.start();
   await io.type(command);
   for (let i=0; i<12; i++) {
@@ -47,7 +58,10 @@ export async function applyLiveSettings(target, io) {
     await io.enter();
     for (let n=0; n<24; n++) {
       await pause(100);
-      if (sameSettings(settingsFrame(await io.screen()), target)) return 'confirmed';
+      const after = await io.screen();
+      if (sameSettings(settingsFrame(after), target)) return 'confirmed';
+      const rejected=rejections(after,target.model);
+      if (rejected.last && rejected.count>rejections(before,target.model).count) return 'unavailable';
     }
     break;
   }

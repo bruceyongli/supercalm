@@ -30,9 +30,24 @@ assert.deepEqual(commits,[target('xhigh')]);assert.equal(entered,1);assert.equal
 busy=true; await q.request(s,target('medium')); key='%7|2|1|codex';q.tick();
 await until(()=>q.get(s.id)?.state==='failed');assert.equal(entered,1);
 await q.cancel(s);assert.equal(q.get(s.id),null);
+// An explicitly rejected selection is stable across polling/restart. Reopen
+// requires a second user action, the exact selection, idle input and original pane.
+db.prepare('INSERT INTO codex_settings_intents VALUES (?,?,?,?,?,?)').run(s.id,key,'gpt-6.3-astra','xhigh','unavailable','Rejected by this CLI');
+q=make(); q.tick(); await delay(15); assert.equal(entered,1);
+const wanted={model:'gpt-6.3-astra',effort:'xhigh'};
+const no=()=>assert.fail('must not replace the live terminal');
+await assert.rejects(q.reopen(s,target('medium'),no),/selection/);
+await assert.rejects(q.reopen(s,wanted,no),/busy/);
+busy=false; draft='keep my text'; await assert.rejects(q.reopen(s,wanted,no),/draft/);
+draft='';
+await assert.rejects(q.reopen(s,wanted,async(_patch,guard)=>{draft='new draft';await guard();}),/draft/);
+assert.equal(q.get(s.id).state,'unavailable');
+draft='';
+assert.equal(await q.reopen(s,wanted,async(patch,guard)=>{assert.deepEqual(patch,wanted);await guard();return 'ok';}),'ok');
+assert.equal(q.get(s.id),null);
 // Crash after typing, before receiving a native receipt: read only, no replay,
 // even though earlier transcript text contains the exact requested settings.
-await q.request(s,target('medium'));
+busy=true; await q.request(s,target('medium'));
 db.prepare("UPDATE codex_settings_intents SET state='sending' WHERE sid=?").run(s.id);
 q=make();busy=false;q.tick();await until(()=>q.get(s.id)?.state==='failed');
 assert.equal(entered,1);assert.equal(commits.length,1);
