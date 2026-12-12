@@ -8,13 +8,13 @@ import { liveStorageConfig, liveStorageConfigFile, liveStorageStatus } from './l
 
 const run = promisify(execFile);
 const flights = new Map();
-export function reconnectForResume(config = liveStorageConfig()) {
-  if (!config) return Promise.resolve(false);
+export function reconnectForResume(config = liveStorageConfig(), { explicit = false } = {}) {
+  if (!config || (config.mountPolicy === 'manual' && !explicit)) return Promise.resolve(false);
   if (flights.has(config.id)) return flights.get(config.id);
   const attempt = (async () => {
     const since = Date.now();
     const statusFile = config.statusFile || join(dirname(liveStorageConfigFile()), 'mount-status.json');
-    await writeFile(statusFile + '.reconnect', String(since), { mode: 0o600 });
+    await writeFile(statusFile + (explicit ? '.connect' : '.reconnect'), String(since), { mode: 0o600 });
     if (process.platform === 'darwin') {
       const label = /^storage-[\da-f-]+$/.test(config.id) ? 'ai.aios.' + config.id : 'ai.aios.storage-mount';
       const service = 'gui/' + process.getuid() + '/' + label;

@@ -160,7 +160,7 @@ export function createStorageSettings({ data = DATA_DIR, projectParent = homedir
         if (live) await withStorageConfigLock(live, async () => {
           const latest = assertCurrent();
           await durableJson(lockedLiveFile, { ...latest,
-            storageSettingsNewRoots: latest.newRoots?.length ? latest.newRoots : latest.storageSettingsNewRoots || [], newRoots: [] });
+            mountPolicy: 'manual', storageSettingsNewRoots: latest.newRoots?.length ? latest.newRoots : latest.storageSettingsNewRoots || [], newRoots: [] });
         });
       } else {
         const entry = await deviceConfig(id, settings), config = entry.config;
@@ -180,7 +180,7 @@ export function createStorageSettings({ data = DATA_DIR, projectParent = homedir
             if (!newRoots.some(p => p.kind === policy.kind) && !latest.mappings.some(m =>
               policy.sourceParent === m.source || policy.sourceParent.startsWith(m.source + '/'))) newRoots.push(policy);
           }
-          const updated = validateLiveStorage({ ...latest, newRoots });
+          const updated = validateLiveStorage({ ...latest, mountPolicy: 'automatic', newRoots });
           delete updated.storageSettingsNewRoots;
           await durableJson(entry.file, updated);
           if (!entry.existing) await durableJson(join(data, 'live-storage.json'), { configFile: entry.file });
@@ -215,7 +215,7 @@ async function saveStorageCredential(config, password) {
 const xml = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
 async function connectStorageDevice(config, file, { existing, sizeGiB }) {
   if (existing) {
-    if (!await reconnectForResume(config)) throw problem('The storage watcher has not confirmed the volume yet. Check its status before retrying.', 503);
+    if (!await reconnectForResume(config, { explicit: true })) throw problem('The archive did not connect. Check that file sharing is running on the device. Local work has not been moved.', 503);
     return;
   }
   const mounted = async (path, type) => (await run('/sbin/mount', [], 5000)).stdout.split('\n').some(line => line.includes(` on ${path} (${type},`));

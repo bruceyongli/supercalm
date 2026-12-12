@@ -11,6 +11,7 @@ export function validateLiveStorage(config) {
   if (!config || config.version !== 1 || !config.id || !Array.isArray(config.mappings)
       || !config.mount?.startsWith('/') || resolve(config.mount) !== config.mount
       || config.mount.split('/').filter(Boolean).length < 4) throw new Error('Invalid live storage configuration');
+  if (config.mountPolicy != null && !['manual', 'automatic'].includes(config.mountPolicy)) throw Error('Invalid storage mount policy');
   for (const entry of config.mappings) {
     if (!entry.source?.startsWith('/') || resolve(entry.source) !== entry.source
         || entry.source.split('/').filter(Boolean).length < 3 || entry.source === homedir()
@@ -48,7 +49,18 @@ export function liveStorageConfigFile() {
 }
 export function liveStorageConfig() {
   const file = liveStorageConfigFile();
-  return file ? validateLiveStorage(JSON.parse(readFileSync(file, 'utf8'))) : null;
+  return file ? effectiveMountConfig(validateLiveStorage(JSON.parse(readFileSync(file, 'utf8')))) : null;
+}
+// Honor Local on installations that selected it before mountPolicy existed.
+// Never reinterpret a migration or a device still provisioning new remote roots.
+export function effectiveMountConfig(config) {
+  if (!config.mountPolicy && !config.retainDuringMigration && !config.newRoots?.length) {
+    try {
+      const pref = JSON.parse(readFileSync(join(DATA_DIR,'storage-settings.json'),'utf8'));
+      if (pref.version === 1 && pref.defaultDevice === 'local') return { ...config, mountPolicy:'manual' };
+    } catch { /* no local preference: preserve legacy mounting */ }
+  }
+  return config;
 }
 export function expectedStoragePath(path, config = liveStorageConfig()) {
   const logical = resolve(path);
@@ -88,7 +100,8 @@ export function storageMigrationProtected(path, config = liveStorageConfig()) {
   // "Migrate, don't delete" remains durable after migration completes. Future disposable
   // jobs may opt into their own retention policy without erasing the migrated corpus.
   return !!(config?.retainDuringMigration || config?.preserveMigratedData)
-    && config.mappings.some(m => inside(resolve(path), m.source) || inside(resolve(path), m.target));
+    && (config.mappings.some(m => inside(resolve(path), m.source) || inside(resolve(path), m.target))
+      || (config.localProjectArchives || []).some(m => inside(resolve(path), m.target)));
 }
 export async function isManagedStoragePath(path, { allowMissing = false, config = liveStorageConfig() } = {}) {
   const expected = expectedStoragePath(path, config);
@@ -135,7 +148,7 @@ export function liveStorageStatus(config = liveStorageConfig(), now = Date.now()
   const fresh = result.id === config.id && Number.isFinite(result.checkedAt)
     && result.checkedAt <= now && now - result.checkedAt < 60_000;
   return { configured: true, available: fresh && result.available === true,
-    checked_at: result.checkedAt || null, stale: !fresh,
+    standby: fresh && result.standby === true && config.mountPolicy === 'manual', checked_at: result.checkedAt || null, stale: !fresh,
     mount: config.mount, migrated_roots: config.mappings.filter(m => m.active).length,
     planned_roots: config.mappings.length, volume: fresh ? result.volume || null : null,
     backing: fresh ? result.backing || null : null,

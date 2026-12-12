@@ -74,7 +74,7 @@ try {
     assert.equal(await page.locator('[data-resource-group="session:s_running"]').getAttribute('open'), '');
     assert.equal(await page.locator('[data-resource-services]').getAttribute('open'), null);
     assert.match(await page.locator('[data-storage-overview]').innerText(), /11\.0 GiB reusable inside the database, not free disk space/);
-    assert.match(await page.locator('[data-storage-overview]').innerText(), /Spark live storage: 1\.4 TiB[\s\S]*2\.5 TiB on backing disk[\s\S]*0\/12 storage roots migrated/);
+    assert.match(await page.locator('[data-storage-overview]').innerText(), /Archive storage: 1\.4 TiB[\s\S]*2\.5 TiB on backing disk[\s\S]*0\/12 registered roots on archive/);
     assert.equal(await page.locator('[data-storage-session="s_running"]').count(), 0);
     await page.locator('[data-storage-session="s_killed"]').check();
     assert.match(await page.locator('[data-storage-selection]').innerText(), /temp\/logs only: approximately 4\.0 KiB/);

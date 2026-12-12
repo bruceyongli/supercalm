@@ -4614,8 +4614,10 @@ async function resumeOrContinue(sid, allowLocalCopy) {
     catch (error) { if (error.code !== 'storage-unavailable') throw error; }
   }
   if (!allowLocalCopy) {
-    const detail = liveStorageStatus()?.error || '';
-    const message = detail.startsWith('Storage still has open handles')
+    const storage = liveStorageStatus(), detail = storage?.error || '';
+    const message = storage?.standby
+      ? 'Local storage is selected. This original session still needs files from the offline archive. No automatic mount was attempted.'
+      : detail.startsWith('Storage still has open handles')
       ? 'Spark could not remount the session volume because applications still have files open. Close them during a maintenance window, then reconnect Spark in Settings → Storage.'
       : 'The original session is waiting for its Spark volume. Check the connection in Settings → Storage, then retry Resume.';
     throw Object.assign(Error(message), { code: 'storage-unavailable', status: 503, localCopyAvailable: true });

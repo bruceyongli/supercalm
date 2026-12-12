@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { readFile, mkdir, lstat, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { assertUnused, durableJson } from '../src/storage_migration.js';
-import { validateLiveStorage } from '../src/live_storage.js';
+import { effectiveMountConfig, validateLiveStorage } from '../src/live_storage.js';
 const exec = promisify(execFile);
 const file = process.argv[2];
 if (!file) throw new Error('Usage: storage-mount-watch.mjs CONFIG [--once]');
@@ -16,19 +16,27 @@ let delay = 15000, last = '';
 async function publish(state) {
   await durableJson(statusFile, state);
 }
-async function check(reconnect = false) {
-  const config = validateLiveStorage(JSON.parse(await readFile(file, 'utf8')));
+async function check(reconnect = false, explicit = false) {
+  const config = effectiveMountConfig(validateLiveStorage(JSON.parse(await readFile(file, 'utf8'))));
   const state = { checkedAt: Date.now(), id: config.id, mount: config.mount, available: false };
   try {
     let rows = (await exec('/sbin/mount', [], { timeout: 5000 })).stdout;
     const share = config.shareMount || config.mount;
-    if (!rows.split('\n').some(row => row.includes(` on ${share} (smbfs,`))) {
+    const mounted = (path, type) => rows.split('\n').some(row => row.includes(` on ${path} (${type},`));
+    if (config.mountPolicy === 'manual' && !explicit && (!mounted(share, 'smbfs') || (config.image && !mounted(config.mount, 'apfs')))) {
+      state.standby = true;
+      delay = 15000;
+      await publish(state);
+      return state;
+    }
+    if (!mounted(share, 'smbfs')) {
       await mkdir(share, { mode: 0o500 }).catch(e => { if (e.code !== 'EEXIST') throw e; });
       const st = await lstat(share);
       if (!st.isDirectory() || (st.mode & 0o222)) throw new Error('Unmounted mountpoint must be a non-writable directory');
       // macOS may spawn a persistent SMB monitor with the helper's inherited cwd.
       // Never pin an agent worktree or a future migration source from that daemon.
-      await exec(config.helper, ['mount', config.service, config.account, config.url, share], { timeout: 30000, cwd: '/' });
+      try { await exec(config.helper, ['mount', config.service, config.account, config.url, share], { timeout: 30000, cwd: '/' }); }
+      catch { throw Error('File sharing did not connect. Check the remote device and SMB service. No local files were changed.'); }
     }
     if (config.image) {
       if (!config.image.startsWith(share + '/') || !config.image.endsWith('.sparsebundle')) throw new Error('Image must reside on the configured Spark share');
@@ -64,11 +72,11 @@ async function check(reconnect = false) {
     try { probe = await exec(process.execPath, ['-e', script, file], { timeout: 10000, killSignal: 'SIGKILL' }); }
     catch (error) {
       if (error.code !== 74) throw error;
-      if (!reconnect || !config.image) throw Error('I/O error reading storage identity');
+      if (!reconnect || (config.mountPolicy === 'manual' && !explicit) || !config.image) throw Error('I/O error reading storage identity');
       await assertUnused([config.mount]);
       // The image identity was verified above. The OS can still refuse if a new reader arrived.
       await exec('/usr/bin/hdiutil', ['detach', config.mount], { timeout: 30000, cwd: '/' });
-      return check();
+      return check(false, explicit);
     }
     Object.assign(state, JSON.parse(probe.stdout));
     state.available = true; delay = 15000;
@@ -81,11 +89,12 @@ async function check(reconnect = false) {
 }
 do {
   const requested = await unlink(statusFile + '.reconnect').then(() => true, e => { if (e.code !== 'ENOENT') throw e; return false; });
-  const result = await check(requested);
-  if (process.argv.includes('--once')) { process.exitCode = result.available ? 0 : 1; break; }
+  const explicit = await unlink(statusFile + '.connect').then(() => true, e => { if (e.code !== 'ENOENT') throw e; return false; });
+  const result = await check(explicit || requested, explicit);
+  if (process.argv.includes('--once')) { process.exitCode = result.available || result.standby ? 0 : 1; break; }
   const until = Date.now() + delay;
   do {
     await new Promise(resolve => setTimeout(resolve, Math.min(1000, until - Date.now())));
-    if (await lstat(statusFile + '.reconnect').then(() => true, () => false)) break;
+    if ((await Promise.all(['.connect', '.reconnect'].map(s => lstat(statusFile + s).then(() => true, () => false)))).some(Boolean)) break;
   } while (Date.now() < until);
 } while (true);

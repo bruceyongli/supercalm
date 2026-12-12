@@ -176,7 +176,7 @@ export function mountStorageSettings(host, { pollMs = 15000 } = {}) {
       ${(value.devices || []).map(device => `<article class="ss-device${selected(device.id) ? ' is-default' : ''}" data-storage-device="${esc(device.id)}">
         <div class="ss-device-head"><h3>${esc(device.label || device.id)}</h3>${badge(device.id)}
           ${device.current && !selected(device.id) ? '<span class="ss-badge">Existing file location</span>' : ''}
-          <span class="ss-state${device.available ? ' connected' : ''}">${device.available ? 'Connected' : 'Not connected'}</span></div>
+          <span class="ss-state${device.available ? ' connected' : ''}">${device.available ? 'Connected' : device.status?.standby ? 'Archive · connect on demand' : 'Not connected'}</span></div>
         ${capacity(device.status?.volume)}
         ${device.status?.backing?.available_bytes != null ? `<p class="ss-note">${esc(bytes(device.status.backing.available_bytes))} available on the device’s physical disk.</p>` : ''}
         ${device.status?.error ? `<p class="ss-message is-error">${esc(device.status.error)}</p>` : ''}

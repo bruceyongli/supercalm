@@ -209,6 +209,13 @@ argument. (Your own broken tooling you fix directly — that IS system improveme
   Settings → Storage defaults to local on fresh installs and adopts an existing registered destination.
   macOS remote setup uses SMB plus a dedicated APFS image and Keychain credentials; selecting a default
   only provisions future absent roots, never moves existing files. Selection is locked during migration.
+  Local makes the old network volume an on-demand archive: neither watcher ticks nor Resume mount
+  it; Settings → Connect is explicit. Do not substitute an empty checkout. For a registered bb1
+  project with a trusted full offline export, `bin/restore-local-project.mjs` takes the exact
+  original volume ID, archive path, uncompressed tar SHA-256, entry count and byte size. It checks
+  15 GiB headroom, stages the export on the local project disk, and journals the inode before an
+  atomic macOS directory exchange. A retry with the same proof finishes an interrupted exchange.
+  Keep the original archive; restoring a project root does not move or resume its historical sessions.
   Disposable per-session remote scratch cleanup owns only explicitly provisioned session mappings,
   requires mounted/unopened exact roots, and journals partial cleanup; migrated/manual/artifact roots
   remain protected. Never serialize passwords into configs, browser storage, logs or command arguments.

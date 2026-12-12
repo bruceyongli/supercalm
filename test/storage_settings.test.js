@@ -76,11 +76,13 @@ try {
   assert.equal(clean.connections.at(-1).settings.existing, true, 'selected device is never recreated by reconnect');
   snapshot = await clean.manager.select('local');
   assert.equal(snapshot.defaultDevice, 'local'); assert.deepEqual(clean.current().newRoots, []);
+  assert.equal(clean.current().mountPolicy, 'manual');
   assert.deepEqual(clean.current().mappings, live.mappings);
   assert.equal(await readFile(join(mappedSource, 'keep.txt'), 'utf8'), 'keep existing files');
   assert.equal(await realpath(mappedSource), mappedTarget);
   await clean.manager.select(id);
   assert.deepEqual(clean.current().newRoots, live.newRoots, 're-enabling restores the imported destination layout');
+  assert.equal(clean.current().mountPolicy, 'automatic');
   await clean.manager.select('local');
   const other = await clean.manager.add({ ...input, label: 'Other device' }); await clean.manager.connect(other.id);
   await assert.rejects(clean.manager.select(other.id), e => e.status === 409 && /Existing files/.test(e.message));
