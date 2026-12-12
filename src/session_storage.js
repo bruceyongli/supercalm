@@ -17,14 +17,13 @@ function checkedSessionId(sessionId) {
   return value;
 }
 
-export function sessionStoragePaths(sessionId) {
+export function sessionStoragePaths(sessionId, local = continuationRoot(sessionId)) {
   const id = checkedSessionId(sessionId);
-  const local = continuationRoot(id);
   const root = local ? join(local, 'scratch') : join(STORAGE_ROOT, id);
   return {
     root,
     tmp: join(root, 'tmp'),
-    artifacts: sessionArtifactRoot(id),
+    artifacts: local ? join(local, 'artifacts') : sessionArtifactRoot(id),
   };
 }
 
@@ -51,8 +50,8 @@ export async function prepareSessionStorage(sessionId) {
   return paths;
 }
 
-export function sessionStorageEnv(sessionId) {
-  const paths = sessionStoragePaths(sessionId);
+export function sessionStorageEnv(sessionId, local) {
+  const paths = sessionStoragePaths(sessionId, local);
   return {
     AIOS_SESSION_STORAGE: paths.root,
     AIOS_SESSION_TMPDIR: paths.tmp,

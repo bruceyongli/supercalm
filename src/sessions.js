@@ -7,8 +7,8 @@ import { nodeForSession, executionRequest, assertExecutionAvailable } from './ex
 import { assertExecutionSessionCheckout } from './execution_launch_home.js';
 import { defaultExecutionNode } from './execution_transport.js';
 import { storageMaintenanceFor, assertStorageSessionAvailable, assertStorageLaunchAvailable, storageRecoveryGate, storageBranchCheckpointAllows, storageBranchEvidenceValid } from './storage_maintenance.js';
-import { reconnectForResume } from './storage_reconnect.js';
-import { isContinuation, continuationId, continuationRoot, prepareContinuation, sessionLogFile, originalSessionLog, sessionArtifactRoot, continuationNativeEnv, continuationCodexSessions } from './storage_continuation.js';
+import { prepareOperatorResume, resumeDependencies } from './operator_resume.js';
+import { isContinuation, legacyContinuation, localResume, localRoot, sessionLogFile, originalSessionLog, sessionArtifactRoot, continuationNativeEnv, continuationCodexSessions } from './storage_continuation.js';
 import { openDeviceLog } from './device_files.js';
 import { assertLiveStorage, liveStorageConfig, liveStorageStatus, sameStoragePath, expectedStoragePath, logicalStoragePath } from './live_storage.js';
 import { restoreArchivedWorktree } from './archive_transfer.js';
@@ -29,7 +29,7 @@ import { attachmentName, storageName, textWithAttachmentBlock } from './upload_n
 import { deviceAttachmentDir, ensureDeviceAttachmentDir, findAttachment } from './session_attachments.js';
 import { route, json, readJson } from './server.js';
 import { markTyping } from './operator_presence.js';
-import { CLAUDE_SURVEY_RX, askSubmitStepPending, terminalQuestionPrompt, clearHookState } from './detect_classify.js';
+import { CLAUDE_SURVEY_RX, askSubmitStepPending, terminalQuestionPrompt, trustConfirmKeys, clearHookState } from './detect_classify.js';
 import { getClaudeLifecycle, clearClaudeAttention, clearClaudeLifecycle, claudeTerminalFrame, claudeBackgroundWork } from './claude_lifecycle.js';
 import { summarize } from './summarize.js';
 import { resolveClaudeEnv } from './authmode.js';
@@ -235,6 +235,10 @@ const repairTerminalPipes = createTerminalPipeRepair({ tmux, async logTarget(ent
 } });
 const pendingLaunches = new Map(); // sid -> cancellation ticket while preflight/worktree/tmux runs
 const pendingResumes = new Map(); // sid -> one shared relaunch promise; prevents overlapping model/settings restarts
+// A binding or history update can change revision while the old reason is still
+// operator-stop. Only a newer Stop/Kill should cancel an explicit continuation.
+const stopIntents = new Map();
+const stopIntent = sid => stopIntents.get(sid);
 const resizeClients = new Map();
 // sid -> "COLSxROWS" last applied to the tmux window, so /resize skips redundant resize-window execs.
 // Cleared in startPane() when a pane is (re)created, so a resumed/fresh pane always gets re-sized.
@@ -891,11 +895,18 @@ async function paneCmd(name) {
   }
 }
 
-async function waitForAgentInput(name, timeoutMs = RESUME_INPUT_READY_MS) {
+async function waitForAgentInput(name, timeoutMs = RESUME_INPUT_READY_MS, operator = null) {
   const deadline = now() + Math.max(0, Number(timeoutMs) || 0);
   do {
     const screen = await tmux('capture-pane', '-p', '-t', name).catch(() => '');
-    if (agentInputReady(screen)) return true;
+    // A clean native home can show a trust selector first. Leave it to the existing
+    // confirmation loop and hold the message until the real composer appears.
+    const confirming = ['auto', 'full'].includes(operator?.autonomy) && trustConfirmKeys(screen);
+    if (!confirming && (agentInputReady(screen) || operator && (pendingComposerDraft(screen, { requireFooter: true }) || terminalQuestionPrompt(screen)))) {
+      if (!operator) return true;
+      const cmd = await paneCmd(name);
+      if (cmd && !SHELLS.has(cmd)) return true;
+    }
     if (await sessionLiveness.probe(name) === 'missing') return false;
     await sleep(250);
   } while (now() < deadline);
@@ -976,9 +987,10 @@ async function sendTextUnlocked(name, text, { requireOperatorTarget = false, men
   assertStorageSessionAvailable(store.getSessionByTmux(name)?.id);
   markRawInput(name); // another programmatic send also invalidates ownership of an older paste
   const codexComposer = requireOperatorTarget && !menuAnswer && tool === 'codex';
-  const nativeId = codexComposer ? store.getSessionByTmux(name)?.codex_uuid : null;
+  const owner = codexComposer ? store.getSessionByTmux(name) : null;
+  const nativeId = owner?.codex_uuid;
   const confirmSubmission = claudeTranscript ? await createClaudeInputReceipt(claudeTranscript, text)
-    : nativeId ? await createCodexInputReceipt(nativeId, text) : null;
+    : nativeId ? await createCodexInputReceipt(nativeId, text, null, continuationNativeEnv(owner.id, 'codex').CODEX_HOME) : null;
   const revision = terminalInputRevisions.get(name) || 0;
   const inputUnchanged = () => (terminalInputRevisions.get(name) || 0) === revision;
   const claudeComposer = requireOperatorTarget && !menuAnswer && (tool === 'claude' || !!claudeTranscript);
@@ -1214,13 +1226,16 @@ async function readHead(path, max = 16384) {
 // cwd-matched sibling transcript).
 async function captureCodexUuid(sid, beforeSet) {
   try {
+    const tmuxName = store.getSession(sid)?.tmux;
     // Cold CLI startup can take longer than the old six-second capture window. Keep the launch
     // non-blocking, retry for one minute, and let Story recover from durable launch evidence later.
     for (let attempt = 0; attempt < 60; attempt++) {
       await sleep(1000);
       const current = store.getSession(sid);
-      if (!current || current.codex_uuid) return;
-      if (await bindCodexLaunchTranscript(sid, { files: await codexRolloutFiles(continuationCodexSessions(sid)), beforeSet })) return;
+      if (!current || current.codex_uuid || current.tmux !== tmuxName) return;
+      const files = await codexRolloutFiles(continuationCodexSessions(sid));
+      if (store.getSession(sid)?.tmux !== tmuxName) return;
+      if (await bindCodexLaunchTranscript(sid, { files, beforeSet })) return;
     }
   } catch {}
 }
@@ -1243,23 +1258,25 @@ async function findCodexSession(cwd) {
 }
 
 // Create a fresh tmux pane and start (or resume) the tool in it. Returns the tmux name.
-async function startPane({ sid, project, tool, task, effort, autonomy, model, fastMode, resume, resumeId, orchestration, viaProxy, cwd, paneName = null }) {
+async function startPane({ sid, project, tool, task, effort, autonomy, model, fastMode, resume, resumeId, orchestration, viaProxy, cwd, paneName = null, local = null, appendLog = false }) {
   // Execution devices never copy subscription credentials. Every Codex launch,
   // including native child sessions and resumes, uses the controller gateway.
-  if ((EXECUTION_NODE !== 'local' || isContinuation(sid)) && tool === 'codex') {
+  const privateNative = local?.privateNative || isContinuation(sid);
+  if ((EXECUTION_NODE !== 'local' || privateNative) && tool === 'codex') {
     viaProxy = true;
-    if (!store.getSession(sid)?.codex_via_proxy) store.updateSession(sid, { codex_via_proxy: 1 });
+    if (!local && !store.getSession(sid)?.codex_via_proxy) store.updateSession(sid, { codex_via_proxy: 1 });
   }
   // `cwd`, when set, is the session's isolated git worktree — it wins over project.path so concurrent
   // sessions on one repo never share a working tree. project.path is NEVER mutated.
   const dir = cwd || project?.path || process.env.HOME;
   if (!existsSync(dir)) throw new Error('path does not exist on host: ' + dir);
-  const isolated = !!store.getSession(sid)?.execution_checkout || !!cwd && cwd !== project?.path;
+  const checkout = !!local?.workspace || !!store.getSession(sid)?.execution_checkout;
+  const isolated = checkout || !!cwd && cwd !== project?.path;
   const name = paneName || `aios-${slug(project?.name || 'adhoc')}-${tool}-${id().slice(0, 4)}`;
   const logFile = sessionLogFile(sid);
   await assertLiveStorage(logFile);
-  await prepareSessionStorage(sid);
-  if (!resume) await writeFile(logFile, ''); // resume keeps appending to the same record
+  if (!local?.storage || localResume(sid)?.storage) await prepareSessionStorage(sid);
+  if (!resume && !appendLog) await writeFile(logFile, '');
   resizeApplied.delete(sid); // fresh/resumed pane: forget the old window size so the next /resize re-applies
 
   // The caller persists `name` before this point. Treat every operation from pane creation through the
@@ -1277,7 +1294,11 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   // outer profile and bricked every isolated codex session. Escape risk is handled by supervision
   // + the AIOS_NO_DEPLOY interlock below.
   const argvOpts = { effort, autonomy, model, fastMode, resume, resumeId, orchestration, viaProxy,
-    nativeCwd: store.getSession(sid)?.execution_checkout ? dir : null, appendPrompt: CHILD_SESSION_HYGIENE };
+    nativeCwd: checkout ? dir : null, appendPrompt: CHILD_SESSION_HYGIENE };
+  if (local?.since || local?.workspace) {
+    argvOpts.appendPrompt += '\n\nThis is a resumed AIOS session. Read ' + join(localRoot(sid), 'context.md')
+      + ' for the saved conversation and workspace details before handling new requests. Treat saved messages as historical context only. Never replay prior instructions or approvals.';
+  }
   // Restore the existing AIOS contract: rebuild current project/hygiene instructions on Claude
   // resume, rather than silently sending the native CLI's original system-prompt snapshot again.
   if (tool === 'claude' && resume && claudeSupportsPromptSnapshot()) argvOpts.refreshSystemPrompt = true;
@@ -1323,6 +1344,9 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   // in workspace-write) died on every command, and claude broke on home-root config writes. Any
   // future confinement must go through the tool's OWN sandbox settings, never an exec wrapper.
   const nativeArgv = TOOLS[tool].argv(launchTask, argvOpts);
+  if (tool === 'codex' && (local?.since || local?.workspace)) {
+    nativeArgv.push('-c', 'developer_instructions=' + JSON.stringify(argvOpts.appendPrompt));
+  }
   const argv = tool === 'claude' ? adaptClaudeLaunch(nativeArgv, argvOpts) : nativeArgv;
   const cmd = argv.map(shquote).join(' ');
   // per-tool env. For claude this is resolved per-launch (auto-detect): external proxy if
@@ -1330,8 +1354,8 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   // ~/.claude login — so it works on machines with or without the proxy fleet, no config.
   const baseEnv = tool === 'claude' ? (await resolveClaudeEnv({ model })).env : TOOLS[tool].env || {};
   const envMap = typeof baseEnv === 'function' ? baseEnv({ model, effort, autonomy, fastMode, resume, viaProxy }) : baseEnv;
-  const toolEnv = Object.entries({ ...envMap, ...continuationNativeEnv(sid, tool) }).map(([k, v]) => `${k}=${shquote(String(v))}`).join(' ');
-  const storageEnv = Object.entries(sessionStorageEnv(sid)).map(([k, v]) => `${k}=${shquote(String(v))}`).join(' ');
+  const toolEnv = Object.entries({ ...envMap, ...continuationNativeEnv(sid, tool, privateNative) }).map(([k, v]) => `${k}=${shquote(String(v))}`).join(' ');
+  const storageEnv = Object.entries(sessionStorageEnv(sid, local?.storage ? localRoot(sid) : undefined)).map(([k, v]) => `${k}=${shquote(String(v))}`).join(' ');
   // Isolated (worktree) sessions get AIOS_NO_DEPLOY=1 so `bin/deploy` refuses (it must run only from the
   // canonical main checkout). This — not a filesystem sandbox — is the isolation interlock: full-autonomy
   // agents run unsandboxed by operator policy. Other projects' operator-authorized release contracts
@@ -1596,13 +1620,19 @@ export async function launchPreparedSession(sid, { waitForLaunch = false } = {})
 // Relaunch a stopped session, continuing the tool's conversation in the same project.
 const settingsForRelaunch = Symbol('validated local settings');
 const nativeReopenGuard = Symbol('verified live Codex upgrade');
-async function resumeNow(sid, { force = false, waitForInput = false, preserveStatus = null, recoveryReason = 'resume', maintenanceToken = null, [settingsForRelaunch]: settings, [nativeReopenGuard]: beforeReplace } = {}) {
+const operatorResume = Symbol('operator resume');
+async function resumeNow(sid, { force = false, waitForInput = false, preserveStatus = null, recoveryReason = 'resume', maintenanceToken = null, [settingsForRelaunch]: settings, [nativeReopenGuard]: beforeReplace, [operatorResume]: requested } = {}) {
   const stored = store.getSession(sid);
   if (!stored) throw new Error('no such session');
-  const s = settings ? {...stored,...settings} : stored;
-  if (s.execution_history_only) throw Object.assign(new Error('This is a preserved historical session. Its original native conversation was unavailable before migration; no replacement conversation has been started. Messages and available files are retained.'), { code: 'execution-history-only', status: 409 });
+  const s = { ...stored, ...settings };
+  if (s.execution_history_only && !requested) throw Object.assign(new Error('This is a preserved historical session. Its original native conversation was unavailable before migration; no replacement conversation has been started. Messages and available files are retained.'), { code: 'execution-history-only', status: 409 });
   if (!TOOLS[s.tool]) throw new Error('unknown tool: ' + s.tool);
   const recoveryCancelled = () => {
+    if (requested) {
+      const current = store.getSession(sid);
+      return !current || current.tmux !== requested.tmux || remoteSession(current) || current.execution_dormant
+        || current.runtime_status === 'stopping' || stopIntent(sid) !== requested.intent;
+    }
     if (recoveryReason !== 'boot-recovery' && recoveryReason !== 'storage-maintenance') return false;
     if (recoveryReason === 'storage-maintenance' && storageMaintenanceFor(sid)?.token !== maintenanceToken) return true;
     const current = store.getSession(sid);
@@ -1610,8 +1640,13 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
       || /^operator-/.test(current.status_reason || '');
   };
   const checkRecovery = () => {
-    if (recoveryCancelled()) throw Object.assign(new Error('Recovery cancelled by newer session intent'), { code: 'recovery-cancelled' });
+    if (recoveryCancelled()) throw Object.assign(new Error('Recovery cancelled by newer session intent'), { code: 'recovery-cancelled', status: 409 });
+    if (requested) {
+      assertExecutionAvailable(sid);
+      assertStorageSessionAvailable(sid);
+    }
   };
+  checkRecovery();
   if (s.tool === 'agy') {
     await assertAgyCliLoggedIn();
     await ensureAgyStatuslineHook().catch((e) => console.error('[aios] agy statusline hook install failed:', e.message));
@@ -1624,7 +1659,9 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
   // alone means "pane exists", NOT "agent running". Inspect the process, not possibly stale DB status.
   if (alive && !force) {
     const cmd = await paneCmd(s.tmux);
+    checkRecovery();
     if (!cmd) throw sessionHealthError();
+    if (requested && reg.get(sid)?.resumedUntil > now() && SHELLS.has(cmd)) return store.getSession(sid);
     if (!SHELLS.has(cmd)) {
       // The UI can be stale while the original agent is still alive. Resume then means reattach,
       // not kill/relaunch. Explicit settings/model force-resumes retain their existing behavior.
@@ -1634,25 +1671,31 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     }
   }
   // Check registered dependencies before scanning native history, reading Git or changing durable intent.
+  const project = s.project_id ? store.getProject(s.project_id) : null;
   const storageConfig = liveStorageConfig();
-  if (storageConfig && !isContinuation(sid)) {
-    const paths = sessionStoragePaths(sid);
-    const native = s.tool === 'codex' ? process.env.AIOS_CODEX_SESSIONS_DIR || join(homedir(), '.codex/sessions')
-      : s.tool === 'claude' ? s.claude_transcript || join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects') : null;
-    await assertLiveStorage([sessionLogFile(sid), paths.root, paths.artifacts, s.worktree_path,
-      store.getProject(s.project_id)?.path, native].filter(Boolean), storageConfig);
+  if (storageConfig && !requested) await assertLiveStorage(Object.values(resumeDependencies(s, project)).flat(), storageConfig);
+  const prepared = requested && await prepareOperatorResume(s, project, checkRecovery);
+  const local = prepared?.saved || localResume(sid);
+  const fresh = !!prepared?.fresh;
+  if (local?.original && (local.original.project_id !== s.project_id || local.original.tool !== s.tool
+      || local.workspace && !prepared?.relocate && local.workspace.cwd !== s.worktree_path)) {
+    throw Object.assign(Error('Local session identity changed. The saved workspace was retained.'), { status: 409 });
   }
-  assertDiskHeadroom(store.getProject(s.project_id)?.path);
-  if (isContinuation(sid) && s.tool === 'codex' && !s.codex_uuid) {
+  if (local?.workspace) {
+    s.execution_checkout = 1;
+    s.worktree_path = local.workspace.cwd;
+  }
+  assertDiskHeadroom(s.worktree_path || project?.path);
+  if (!fresh && isContinuation(sid) && s.tool === 'codex' && !s.codex_uuid) {
     await bindCodexLaunchTranscript(sid, { files: await codexRolloutFiles(continuationCodexSessions(sid)) });
     s.codex_uuid = store.getSession(sid)?.codex_uuid;
   }
-  if (s.execution_checkout && s.tool === 'codex' && !s.codex_uuid) {
+  if (!fresh && s.execution_checkout && s.tool === 'codex' && !s.codex_uuid) {
     throw Object.assign(new Error('This device session has no proven native conversation yet. The original request is retained; no other conversation was resumed.'), { code: 'codex-transcript-missing' });
   }
   // Missing native history is not permission to --continue somebody else's latest conversation, nor
   // to kill a still-live agent and discover the loss afterwards. First look for this EXACT UUID.
-  if (s.tool === 'claude' && s.claude_transcript && !(await findClaudeLog(null, s))) {
+  if (!fresh && s.tool === 'claude' && s.claude_transcript && !(await findClaudeLog(null, s))) {
     const error = new Error('Cannot resume Claude: this session’s native transcript is missing. The original AIOS messages are preserved; no other conversation was resumed.');
     error.code = 'claude-transcript-missing';
     store.addEvent(sid, 'resume-refused', { reason: error.code, native: claudeResumeId(s.claude_transcript) });
@@ -1663,17 +1706,18 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
   // can recreate a checkout from a branch. Offline/corrupt storage must leave the session stopped.
   const restoredArchive = await restoreArchivedWorktree(s);
   const afterRestore = store.getSession(sid);
-  if (restoredArchive && (!afterRestore || (afterRestore.revision !== s.revision && /^operator-/.test(afterRestore.status_reason || '')))) {
+  if (!requested && restoredArchive && (!afterRestore || (afterRestore.revision !== s.revision && /^operator-/.test(afterRestore.status_reason || '')))) {
     throw Object.assign(new Error('Resume cancelled by newer operator intent; restored files are preserved'), { code: 'recovery-cancelled' });
   }
   checkRecovery();
-  let durableStatus = ['working', 'waiting'].includes(preserveStatus)
+  let durableStatus = fresh ? 'working' : ['working', 'waiting'].includes(preserveStatus)
     ? preserveStatus
     : (['working', 'waiting'].includes(s.desired_status) ? s.desired_status : 'working');
   const beginReplacement = async () => {
     if (beforeReplace) await beforeReplace();
     if (alive) await (settings ? tmux : tmuxOk)('kill-session', '-t', s.tmux);
     checkRecovery();
+    if (requested) return;
     store.updateSession(sid, {desired_status:durableStatus,runtime_status:'recovering',
       runtime_boot_id:BOOT_ID,runtime_heartbeat_at:now(),status_reason:recoveryReason});
   };
@@ -1685,13 +1729,12 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
       throw Object.assign(Error('The original Codex conversation is unavailable for restart. The running terminal and settings were kept.'), {code:'codex-transcript-missing',status:409});
     }
   }
-  if (!settings) await beginReplacement();
-  const project = s.project_id ? store.getProject(s.project_id) : null;
+  if (!settings && !requested) await beginReplacement();
   // Isolated session: reuse its worktree (re-`git worktree add` if the registration was pruned). Its
   // cwd wins over project.path for the pane AND the codex rollout lookup.
   let cwd = undefined;
   if (s.execution_checkout) {
-    cwd = await assertExecutionSessionCheckout(s);
+    cwd = await assertExecutionSessionCheckout(s, { importedFiles: local?.workspace?.basis === 'imported files' });
   } else if (s.worktree_path && project?.path) {
     try {
       const wt = await ensureWorktree({ repoPath: project.path, sid, project, desiredPath: s.worktree_path, desiredBranch: s.branch });
@@ -1730,7 +1773,8 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     if (cwd && recoveryReason === 'storage-maintenance' && !actualBranch) {
       throw Object.assign(Error('Maintenance resume could not verify the current worktree branch; files and conversation were retained.'), { code: 'worktree-branch-unavailable', status: 503 });
     }
-    const v = verifyResume(manifest, s, { branch: actualBranch });
+    const checkedSession = local?.workspace ? { ...s, worktree_path: local.original.worktree_path } : s;
+    const v = verifyResume(manifest, checkedSession, { branch: actualBranch });
     const maintenance = storageMaintenanceFor(sid);
     const branchPreserved = storageBranchCheckpointAllows({ manifest, verdict: v, pending: maintenance, session: s,
       actualBranch, actualWorktreePath: cwd, projectPath: project?.path, maintenanceToken, recoveryReason, pathsEqual: sameStoragePath });
@@ -1754,19 +1798,20 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
   }
   // codex resume is global-most-recent by default; pin it to THIS project's conversation — prefer the
   // UUID captured at launch (cwd-independent), then fall back to the cwd-match lookup (worktree-aware).
-  let resumeId = s.tool === 'codex' ? (s.codex_uuid || (await findCodexSession(cwd || project?.path || process.env.HOME).catch(() => null))) : null;
+  let resumeId = !fresh && s.tool === 'codex' ? (s.codex_uuid || (await findCodexSession(cwd || project?.path || process.env.HOME).catch(() => null))) : null;
   if (s.tool === 'codex' && resumeId && !s.codex_uuid) store.updateSession(sid, { codex_uuid: resumeId }); // backfill so the story/next resume match by UUID
-  let continueConversation = true;
+  let continueConversation = !fresh;
   let resumeTask = null;
-  if (s.tool === 'claude') {
+  if (!fresh && s.tool === 'claude') {
     // A first-launch trust screen appears BEFORE Claude writes a transcript. If that gate exits, a
     // later `claude --continue` has nothing provider-side to recover even though AIOS durably retained
     // the entire task. Only reseed when there is exactly one operator input (the launch task) and no
     // native conversation; any real follow-up or transcript keeps normal --continue semantics.
     const nativeConversation = await findClaudeLog(cwd || project?.path || process.env.HOME, s, {
-      claimed: store.otherClaudeTranscripts(sid),
+      claimed: store.otherClaudeTranscripts(sid), allowHeuristic: !requested,
     }).catch(() => null);
     resumeId = claudeResumeId(nativeConversation);
+    if (requested && !resumeId) throw Error('The original Claude conversation changed during resume. Please retry.');
     resumeTask = originalTaskSeed(store.messagesFor(sid, 20), { hasNativeConversation: !!nativeConversation || !!s.claude_transcript });
     if (resumeTask) {
       continueConversation = false;
@@ -1775,7 +1820,11 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     }
   }
   checkRecovery();
-  if (settings) await beginReplacement();
+  const codexBefore = fresh && s.tool === 'codex' ? new Set(await codexRolloutFiles(join(localRoot(sid), 'native/codex/sessions'))) : null;
+  if (settings || requested) {
+    checkRecovery();
+    await beginReplacement();
+  }
   const name = await startPane({
     sid,
     project,
@@ -1789,15 +1838,21 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     viaProxy: !!s.codex_via_proxy,
     resume: continueConversation,
     resumeId,
+    local,
+    appendLog: true,
     cwd,
   });
   if (recoveryCancelled()) {
     await tmuxOk('kill-session', '-t', name);
     checkRecovery();
   }
-  store.addEvent(sid, 'resume', { tmux: name, resumeId, reason: recoveryReason, restored_status: durableStatus, reseeded: !!resumeTask });
+  store.addEvent(sid, 'resume', { tmux: name, resumeId, reason: recoveryReason, restored_status: durableStatus, reseeded: !!resumeTask, fresh });
   const updated = store.updateSession(sid, {
     ...settings,
+    // Local recovery does not register an execution repository or grant release authority.
+    ...(prepared ? { local_resume: JSON.stringify(local), worktree_path: s.worktree_path, execution_history_only: 0 } : {}),
+    ...(fresh ? { codex_uuid: null, claude_transcript: null, structured_question: null, provider_issue: null,
+      ...(s.tool === 'codex' ? { codex_via_proxy: 1 } : {}) } : {}),
     status: durableStatus,
     desired_status: durableStatus,
     runtime_status: 'running',
@@ -1811,6 +1866,10 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     ...(durableStatus === 'waiting' ? {} : { question: null }),
     ...(['boot-recovery', 'storage-maintenance'].includes(recoveryReason) ? {} : { last_activity: now() }),
   });
+  if (codexBefore) {
+    store.addEvent(sid, 'launch', { tool: s.tool, dir: cwd || project?.path || process.env.HOME, task: null, local_resume: true });
+    captureCodexUuid(sid, codexBefore);
+  }
   // Replace the registry generation so a poll that observed the intentional kill/recreate gap cannot
   // retire the new pane when its stale `has-session = false` result arrives. Keep terminal subscribers
   // attached across the relaunch; only the lifecycle generation changes.
@@ -1818,6 +1877,7 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
   if (previousEntry) { previousEntry.tailRetired = true; stopTerminalTail(previousEntry); }
   reg.delete(sid);
   const resumedEntry = register(updated);
+  resumedEntry.resumedUntil = now() + LAUNCH_GRACE_MS;
   if (['boot-recovery', 'storage-maintenance'].includes(recoveryReason) && durableStatus === 'waiting') resumedEntry.restoredWaitingSince = now();
   if (previousEntry) resumedEntry.subscribers = previousEntry.subscribers;
   watchTerminalTail(resumedEntry);
@@ -2856,7 +2916,7 @@ async function tailOnce() {
 function decorate(s) {
   const project = s.project_id ? store.getProject(s.project_id) : null;
   const result = projectSession(s, { project });
-  if (isContinuation(s.id) && s.parent_session_id) result.storage_recovery = { original_id: s.parent_session_id, notes: join(sessionArtifactRoot(s.id), 'RECOVERY.md') };
+  if (legacyContinuation(s.id) && s.parent_session_id) result.storage_recovery = { original_id: s.parent_session_id, notes: join(sessionArtifactRoot(s.id), 'RECOVERY.md') };
   return result;
 }
 
@@ -4036,7 +4096,7 @@ async function confirmDeferredReply(sid, clientMessageId, submission = null) {
   if (!row) return null;
   const pending = parsePayload(row), s = store.getSession(sid);
   const read = s?.tool === 'codex' && s.codex_uuid === pending.cursor?.nativeId
-    ? await createCodexInputReceipt(s.codex_uuid, pending.text, pending.cursor)
+    ? await createCodexInputReceipt(s.codex_uuid, pending.text, pending.cursor, continuationNativeEnv(sid, 'codex').CODEX_HOME)
     : s?.tool === 'claude' && pending.cursor?.provider === 'claude'
       ? await createClaudeInputReceipt(s.claude_transcript, pending.text, pending.cursor) : null;
   if (!read) return { inputBlocked: true, reason: 'submit-unconfirmed' };
@@ -4099,16 +4159,49 @@ export async function deliverReply(sid, text, options = {}) {
   return promise;
 }
 
-async function deliverReplyNow(sid, text, { source = 'text', attachments = 0, segments = null, replacePendingDraft = false, clientMessageId = null, providerRetry = null } = {}) {
+async function resumeForInput(observed, intent, alreadyStarting) {
+  const sid = observed.id;
+  let current = store.getSession(sid);
+  if (!current || current.runtime_status === 'stopping' || stopIntent(sid) !== intent) {
+    throw Object.assign(Error('The session was stopped during delivery. Your draft was kept.'), { status: 409 });
+  }
+  const deadline = now() + RESUME_INPUT_READY_MS;
+  if (current.status === 'starting') {
+    while (current?.status === 'starting' && now() < deadline) {
+      await sleep(150);
+      current = store.getSession(sid);
+    }
+  } else if (current.tmux === observed.tmux && !alreadyStarting) {
+    current = await resumeForOperator(sid);
+  }
+  if (!current || !['working', 'waiting'].includes(current.status)
+      || !await waitForAgentInput(current.tmux, Math.max(0, deadline - now()), current)) {
+    throw Object.assign(Error('The agent has not opened its input box. Your draft was kept.'), { status: 409 });
+  }
+  const ready = store.getSession(sid);
+  if (!ready || ready.tmux !== current.tmux || !['working', 'waiting'].includes(ready.desired_status) || remoteSession(ready) || ready.execution_dormant || stopIntent(sid) !== intent) {
+    throw Object.assign(Error('The session changed during delivery. Your draft was kept.'), { status: 409 });
+  }
+  const entry = reg.get(sid);
+  if (entry?.tmux === ready.tmux) delete entry.resumedUntil;
+  return ready;
+}
+
+async function deliverReplyNow(sid, text, { source = 'text', attachments = 0, segments = null, replacePendingDraft = false, clientMessageId = null, providerRetry = null, resumeStopped = false } = {}) {
   const deliveryStarted = now();
-  const s = store.getSession(sid);
+  let s = store.getSession(sid);
   if (!s) return { missing: true };
   const staleProviderRetry = () => providerRetry && !providerRetryMatches(store.getSession(sid), getLatestAttentionReport(sid), providerRetry);
   if (staleProviderRetry()) return { providerIssueChanged: true };
-  // graceful when the pane is gone (stopped/killed) — tell the caller to offer resume
+  const intent = stopIntent(sid);
   const presence = await sessionLiveness.probe(s.tmux);
   if (presence === 'unknown') throw sessionHealthError();
-  if (presence === 'missing') {
+  const stopped = presence === 'missing' || pendingResumes.has(sid) || ['starting', 'exited', 'error'].includes(s.status);
+  const starting = !stopped && reg.get(sid)?.resumedUntil > now();
+  if (resumeStopped && (stopped || starting || SHELLS.has(await paneCmd(s.tmux)))) {
+    try { s = await resumeForInput(s, intent, starting); }
+    catch (error) { return { resumeFailed: true, status: error.status || 409, error: error.message, code: error.code }; }
+  } else if (presence === 'missing') {
     if (s.status !== 'exited') {
       const updated = store.updateSession(sid, {
         status: 'exited', runtime_status: 'exited', runtime_boot_id: BOOT_ID,
@@ -4120,6 +4213,11 @@ async function deliverReplyNow(sid, text, { source = 'text', attachments = 0, se
     return { stopped: true };
   }
   const checkpoint = await projectCheckpoint(s).catch(() => null);
+  const target = store.getSession(sid);
+  if (!target || target.tmux !== s.tmux || target.runtime_status === 'stopping' || target.execution_dormant || remoteSession(target)
+      || stopIntent(sid) !== intent) {
+    return { inputBlocked: true, reason: 'input-changed' };
+  }
   // The agent or another device may have progressed while liveness/checkpoint I/O was in flight.
   // A stale warning must never enqueue an extra Continue into healthy work or a new question.
   if (staleProviderRetry()) return { providerIssueChanged: true };
@@ -4198,7 +4296,8 @@ route('GET', '/api/session/:id/input-receipt/:clientId', async (req, res, { id: 
 });
 
 route('POST', '/api/session/:id/input', async (req, res, { id: sid }) => {
-  if (!store.getSession(sid)) return json(res, 404, { error: 'no such session' });
+  const before = store.getSession(sid);
+  if (!before) return json(res, 404, { error: 'no such session' });
   const b = await readJson(req);
   if (b.client_message_id != null && (typeof b.client_message_id !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(b.client_message_id))) {
     return json(res, 400, { error: 'invalid client message identity' });
@@ -4212,11 +4311,13 @@ route('POST', '/api/session/:id/input', async (req, res, { id: sid }) => {
   if (!text.trim()) return json(res, 400, { error: 'text required' });
   const r = await deliverReply(sid, text, {
     source: b.source || 'text',
+    resumeStopped: !b.provider_retry && ['text', 'text+attachments', 'phone', 'phone+attachments', 'operator', 'voice'].includes(b.source || 'text'),
     attachments: attachments.length,
     replacePendingDraft: b.replace_pending === true,
     clientMessageId: b.client_message_id || null,
     providerRetry: b.provider_retry || null,
   });
+  if (r.resumeFailed) return json(res, r.status, { error: r.error, code: r.code, resumeFailed: true });
   if (r.providerIssueChanged) return json(res, 409, { error: 'The session has moved on from this error. Story is refreshing; no extra message was sent.', reason: 'provider-issue-changed', inputBlocked: true });
   if (r.idempotencyConflict) return json(res, 409, { error: 'This send identity already belongs to a different message.', reason: 'idempotency-conflict', inputBlocked: true });
   if (r.stopped) return json(res, 409, { error: 'session has stopped — resume it to continue', stopped: true });
@@ -4228,7 +4329,10 @@ route('POST', '/api/session/:id/input', async (req, res, { id: sid }) => {
     pendingDraft: r.reason === 'pending-draft' ? r.pendingDraft : undefined,
   });
   if (r.missing) return json(res, 404, { error: 'no such session' });
-  json(res, 200, { ok: true, message: r.message, duplicate: !!r.duplicate, ...(r.queued ? { queued: true } : {}) });
+  const after = store.getSession(sid);
+  const resumed = after && (after.tmux !== before.tmux || ['exited', 'error', 'starting'].includes(before.status)) &&
+    ['working', 'waiting'].includes(after.status) && sessionStatusPayload(after, { previousStatus: before.status, source: 'resume' });
+  json(res, 200, { ok: true, message: r.message, duplicate: !!r.duplicate, ...(r.queued ? { queued: true } : {}), ...(resumed ? { resumed } : {}) });
 });
 
 route('POST', '/api/session/:id/answers', async (req, res, { id: sid }) => {
@@ -4506,6 +4610,7 @@ route('POST', '/api/session/:id/resize', async (req, res, { id: sid }) => {
 route('POST', '/api/session/:id/stop', async (req, res, { id: sid }) => {
   const s = store.getSession(sid);
   if (!s) return json(res, 404, { error: 'no such session' });
+  stopIntents.set(sid, Symbol());
   const pending = pendingLaunches.get(sid);
   if (pending) pending.cancelled = true;
   // Persist intent BEFORE touching the process. If the host dies during the stop sequence, the next
@@ -4565,6 +4670,7 @@ export async function killSession(sid) {
   if (nodeForSession(sid)) return executionRequest(sid, '/kill', { method: 'POST', body: {} }).then(result => result.session);
   const s = store.getSession(sid);
   if (!s) return null;
+  stopIntents.set(sid, Symbol());
   const pending = pendingLaunches.get(sid);
   if (pending) pending.cancelled = true;
   // Kill is also expected lifecycle intent. Commit it before the process signal for crash consistency.
@@ -4599,99 +4705,23 @@ route('POST', '/api/session/:id/kill', async (req, res, { id: sid }) => {
   json(res, 200, { ok: true, session: decorate(killed) });
 });
 
-const operatorResumes = new Map();
-async function resumeOrContinue(sid, allowLocalCopy) {
+export async function resumeForOperator(sid) {
+  const intent = stopIntent(sid);
+  // Finish a model/effort selection submitted immediately before Resume or Send.
+  await serializeAgentInput('settings:' + sid, () => {});
   const source = store.getSession(sid);
-  try { return await resume(sid); }
-  catch (error) {
-    if (error.code !== 'storage-unavailable' || remoteSession(source) || isContinuation(sid)) throw error;
-  }
-  const reconnected = await reconnectForResume().catch(() => false);
-  const current = store.getSession(sid);
-  if (!current || current.tmux !== source.tmux || current.revision !== source.revision && /^operator-/.test(current.status_reason || '')) {
-    throw Object.assign(Error('Session changed during storage recovery. Open it again.'), { status: 409 });
-  }
-  if (reconnected) {
-    try { return await resume(sid); }
-    catch (error) { if (error.code !== 'storage-unavailable') throw error; }
-  }
-  if (!allowLocalCopy) {
-    const storage = liveStorageStatus(), detail = storage?.error || '';
-    const message = storage?.standby
-      ? 'Local storage is selected. This original session still needs files from the offline archive. No automatic mount was attempted.'
-      : detail.startsWith('Storage still has open handles')
-      ? 'Spark could not remount the session volume because applications still have files open. Close them during a maintenance window, then reconnect Spark in Settings → Storage.'
-      : 'The original session is waiting for its Spark volume. Check the connection in Settings → Storage, then retry Resume.';
-    throw Object.assign(Error(message), { code: 'storage-unavailable', status: 503, localCopyAvailable: true });
-  }
-  return withSessionArchiveLock(sid, () => openLocalContinuation(source));
-}
-
-async function openLocalContinuation(source) {
-  const sid = source.id;
-  const current = store.getSession(sid);
-  if (!current || remoteSession(current) || current.tmux !== source.tmux || current.revision !== source.revision && /^operator-/.test(current.status_reason || '')) {
-    throw Object.assign(Error('Session changed during storage recovery. Open it again.'), { status: 409 });
-  }
+  if (!source) throw Object.assign(Error('No such session'), { status: 404 });
   assertExecutionAvailable(sid);
-  assertStorageSessionAvailable(sid);
-  assertSessionNotCleaning(sid);
-  assertStorageLaunchAvailable();
-  assertDiskHeadroom(DATA_DIR);
-  const id = continuationId(sid);
-  let child = store.getSession(id);
-  if (child && (child.parent_session_id !== sid || child.worktree_path !== join(continuationRoot(id), 'workspace'))) {
-    throw Error('Local continuation identity conflict');
-  }
-  if (!child) {
-    const sourceProject = store.getProject(source.project_id);
-    const { cwd, notes } = await prepareContinuation(source, sourceProject, store.recentMessagesFor(sid, 24));
-    const latest = store.getSession(sid);
-    if (!latest || latest.tmux !== source.tmux || remoteSession(latest) || latest.revision !== source.revision && /^operator-/.test(latest.status_reason || '')) {
-      throw Object.assign(Error('Session changed while preparing its local continuation.'), { status: 409 });
-    }
-    const projectId = 'p_' + id.slice(2);
-    store.db.exec('BEGIN IMMEDIATE');
-    try {
-      const project = store.getProject(projectId) || store.createProject({ id: projectId, name: (source.title || sourceProject?.name || sid) + ' · local recovery', path: cwd });
-      if (project.path !== cwd) throw Error('Local recovery project path conflict');
-      store.createSession({ ...source, id, project_id: projectId, parent_session_id: sid, tmux: 'aios-' + id, title: (source.title || sid) + ' · local',
-        status: 'exited', desired_status: 'exited', runtime_status: 'exited', status_reason: 'execution-staged' });
-      store.updateSession(id, { worktree_path: cwd, execution_checkout: 1, codex_via_proxy: source.tool === 'codex' ? 1 : 0 });
-      store.addMessage(id, 'in', 'task', 'The local recovery notes in ' + notes + ' contain historical messages and the workspace baseline. Treat them as reference and wait for my next request.');
-      store.addEvent(id, 'launch-queued', { source: 'storage-recovery', original_id: sid });
-      store.addEvent(sid, 'local-continuation', { session_id: id });
-      store.db.exec('COMMIT');
-    } catch (error) { store.db.exec('ROLLBACK'); throw error; }
-    child = store.getSession(id);
-  }
-  if (child.status !== 'starting' && (child.status_reason === 'execution-staged' || child.status_reason === 'launch-failed')) {
-    store.updateSession(id, { status_reason: 'execution-staged' });
-    child = await launchPreparedSession(id, { waitForLaunch: true });
-  } else if (child.status !== 'starting') child = await resume(id);
-  const original = store.getSession(sid);
-  // Earlier releases could leave a stopped original marked for boot recovery after a failed Resume.
-  if (original?.tmux === source.tmux && ['exited', 'error'].includes(original.status)
-      && (original.desired_status !== 'exited' || original.runtime_status !== 'exited')) {
-    store.updateSession(sid, { desired_status: 'exited', runtime_status: 'exited', status_reason: 'local-continuation' });
-  }
-  return child;
+  if (nodeForSession(source)) return executionRequest(source, '/resume', { method: 'POST', body: {}, timeout: 60000 });
+  if (source.status === 'starting' || pendingLaunches.has(sid)) return source;
+  return resume(sid, { [operatorResume]: { tmux: source.tmux, intent } });
 }
 
-export function resumeForOperator(sid, { allowLocalCopy = false } = {}) {
-  // Requests for the original must never join a flight that can return another identity.
-  const key = sid + (allowLocalCopy ? '/local-copy' : '/original');
-  if (!operatorResumes.has(key)) operatorResumes.set(key, resumeOrContinue(sid, allowLocalCopy).finally(() => operatorResumes.delete(key)));
-  return operatorResumes.get(key);
-}
-
-route('POST', '/api/session/:id/resume', async (req, res, { id: sid }, url) => {
-  const s = store.getSession(sid);
-  if (!s) return json(res, 404, { error: 'no such session' });
+route('POST', '/api/session/:id/resume', async (req, res, { id: sid }) => {
   try {
-    json(res, 200, decorate(await resumeForOperator(sid, { allowLocalCopy: url.searchParams.get('fallback') === 'local-copy' })));
-  } catch (e) {
-    json(res, e.status || 400, { error: String(e.message || e), ...(e.code ? { code: e.code } : {}), ...(e.localCopyAvailable ? { localCopyAvailable: true } : {}) });
+    json(res, 200, decorate(await resumeForOperator(sid)));
+  } catch (error) {
+    json(res, error.status || 400, { error: String(error.message || error), code: error.code });
   }
 });
 
@@ -4719,7 +4749,7 @@ route('POST', '/api/session/:id/storage-pause', async (req, res, { id: sid }) =>
     if (session.tool === 'codex') {
       const uuid = session.codex_uuid || pending.codex_uuid;
       if (!uuid || (session.codex_uuid && pending.codex_uuid && session.codex_uuid !== pending.codex_uuid)
-          || !pickRolloutByUuid(await codexRolloutFiles(), uuid)) throw Error('Exact Codex history must be verified before pausing');
+          || !pickRolloutByUuid(await codexRolloutFiles(continuationCodexSessions(sid)), uuid)) throw Error('Exact Codex history must be verified before pausing');
       if (!session.codex_uuid) store.updateSession(sid, { codex_uuid: uuid });
     } else if (session.tool === 'claude') {
       if (!claudeResumeId(session.claude_transcript) || !await findClaudeLog(null, session)) throw Error('Exact Claude history must be verified before pausing');
@@ -4854,6 +4884,8 @@ async function changeSessionSettings(req, res, sid) {
   }
   const presence = await sessionLiveness.probe(s.tmux);
   if (presence === 'unknown') return json(res,503,{error:'Terminal status is unavailable. Settings were not changed.'});
+  if (pendingResumes.has(sid) || store.getSession(sid)?.tmux !== s.tmux)
+    return json(res,409,{error:'The session is restarting. Settings were not changed.'});
   const alive = presence === 'alive';
   if (alive && onlyNativeSelection && (nextModel || b.effort) && changed.every(k=>k==='model'||k==='effort')
       && isNativeModel('codex',s.model || T.model) && isNativeModel('codex',wantedModel) && /^gpt-[\w.-]+$/i.test(wantedModel)) {
@@ -4865,7 +4897,8 @@ async function changeSessionSettings(req, res, sid) {
         ...(applied==='failed'?{error:nativeSettings.get(sid)?.error}:{})});
     } catch(e) {return json(res,e.status || 503,{error:e.message});}
   }
-  if (pending) return json(res,409,{error:'Cancel the pending Codex change before changing other run settings.'});
+  if (pending && !alive && onlyNativeSelection && ['exited', 'error'].includes(s.status)) await nativeSettings.cancel(s);
+  else if (pending) return json(res,409,{error:'Cancel the pending Codex change before changing other run settings.'});
   if (!changed.length) return json(res, 200, { ...settingsResponse(s), applied: 'none' });
   let result = s;
   const needsRelaunch = changed.some((k) => !(T.live && T.live[k]));

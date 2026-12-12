@@ -1,4 +1,4 @@
-import { $, api, escapeHtml, wireMic, registerSW, isInteracting, setSessionBrowserIdentity, renderMarkdown } from './common.js';
+import { $, api, escapeHtml, wireMic, registerSW, isInteracting, setSessionBrowserIdentity, renderMarkdown, randomClientId } from './common.js';
 import { initAgentPanel } from './agents/host.js';
 import { getHome, getLaunchOptions, mountShell, subscribeSessionEvents, upsertSession } from './shell.js';
 import { navigate } from './navigation.js';
@@ -123,7 +123,6 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
           </div>
         </div>
         <div class="message-box footer-composer" id="message-box" aria-label="Message composer">
-          <aside id="storage-recovery" role="status" hidden></aside>
           <div class="attachment-list" id="attachments" hidden></div>
           <textarea id="reply" rows="1" placeholder="Ask anything, paste or attach files/images…"></textarea>
           <div class="composer-notice" id="composer-notice" role="status" aria-live="polite" hidden></div>
@@ -262,11 +261,6 @@ let panelFractions = (() => {
 let activeSideTab = localStorage.getItem('aios_side_tab') || 'map'; // the host confirms via onTabChange(id)
 const panelFractionFor = (tab) => (Number.isFinite(Number(panelFractions[tab])) ? Number(panelFractions[tab]) : defaultPanelFraction);
 let usagePanelFraction = panelFractionFor(activeSideTab);
-
-function randomClientId() {
-  if (crypto?.randomUUID) return crypto.randomUUID();
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-}
 
 function sessionClientId() {
   try {
@@ -1882,12 +1876,6 @@ function titleActionButton(id, html, label, extra = '') {
 function renderHeaderTitle(s) {
   if (!s) return;
   latestSessionInfo = s;
-  const recovery = $('#storage-recovery');
-  if (recovery) {
-    const original = s.storage_recovery?.original_id;
-    recovery.hidden = !original;
-    if (original) recovery.innerHTML = `<b>Local continuation.</b> Read the <a href="api/session/${encodeURIComponent(s.id)}/file?raw=1&amp;path=${encodeURIComponent(s.storage_recovery.notes)}" target="_blank" rel="noopener">recovery notes</a> for the saved messages and workspace details. To recover remote files, reconnect the device in <a href="settings#st-storage">Settings → Storage</a>, then <a href="session?id=${encodeURIComponent(original)}">open the original session</a> and choose Resume. Compare any local edits before copying them back.`;
-  }
   const el = $('#s-title');
   if (!el || titleEditing) return;
   el.innerHTML = `
@@ -1920,7 +1908,14 @@ function applySessionInfo(s) {
     patch = Object.fromEntries(Object.entries(s).filter(([key]) => !lifecycle.has(key)));
   }
   const merged = mergeSessionPatch(latestSessionInfo, patch);
+  const resumed = ['exited', 'error'].includes(latestSessionInfo?.status) && ['working', 'waiting'].includes(merged.status);
   latestSessionInfo = merged;
+  if (resumed) {
+    // The previous SSE connection may still be open on the retired pane.
+    terminalStream?.close();
+    terminalStream = null;
+    if (activeMainView === 'terminal') ensureTerminalData(true);
+  }
   updateJumpLatest();
   if (merged.toolColor && merged.toolLabel) {
     $('#s-badge').innerHTML = `<span class="badge" style="border-color:${merged.toolColor}99;color:${merged.toolColor}">${merged.toolLabel}</span>${merged.execution_node && merged.execution_node !== 'local' ? ` <small title="Execution device">${escapeHtml(merged.execution_node)}</small>` : ''}`;
@@ -1940,8 +1935,7 @@ function applySessionInfo(s) {
   if (resume && merged.status) {
     resume.hidden = !['exited', 'error'].includes(merged.status);
     resume.textContent = merged.status_reason === 'execution-launch-failed' ? 'Retry launch' : 'Resume';
-    resume.disabled = resumePending || !!merged.execution_history_only;
-    resume.title = merged.execution_history_only ? 'Historical session: original native conversation unavailable; messages and files retained' : '';
+    resume.disabled = resumePending;
   }
   const stop = $('#b-stop');
   if (stop && merged.status) stop.hidden = merged.status === 'exited';
@@ -2872,54 +2866,27 @@ async function loadSettings() {
 loadSettings();
 
 // ---- reply composer ---------------------------------------------------------
-// Stopped-session send: an inline bar over the composer offers Resume (no native confirm dialog).
-function showResumeBar() {
-  const existing = $('#resume-bar');
-  if (existing) return existing;
-  const bar = document.createElement('div');
-  bar.id = 'resume-bar';
-  bar.className = 'pm-boundary resume-bar';
-  bar.innerHTML = `<span role="status">Resume this session to send your message.</span>
-    <button class="btn sm" id="resume-bar-go" type="button">Resume</button>
-    <button class="btn ghost sm" id="resume-bar-copy" type="button" hidden>Use a separate local recovery copy</button>
-    <a href="settings#st-storage" hidden>Storage settings</a>
-    <button class="btn ghost sm" id="resume-bar-x" type="button">Dismiss</button>`;
-  const anchorEl = reply.closest('form') || reply.parentElement;
-  anchorEl.parentElement.insertBefore(bar, anchorEl);
-  bar.querySelector('#resume-bar-x').onclick = () => bar.remove();
-  bar.querySelector('#resume-bar-go').onclick = () => resumeSession(false);
-  bar.querySelector('#resume-bar-copy').onclick = () => resumeSession(true);
-  return bar;
-}
-
-async function resumeSession(allowLocalCopy) {
+async function resumeSession() {
   if (resumePending) return;
   const request = requestScope.capture();
-  const bar = showResumeBar();
-  const status = bar.querySelector('[role="status"]');
-  const copy = bar.querySelector('#resume-bar-copy');
-  const buttons = [$('#b-resume'), ...bar.querySelectorAll('button')];
+  const button = $('#b-resume');
   resumePending = true;
-  buttons.forEach(button => { button.disabled = true; });
-  status.textContent = 'Reopening the session…';
+  button.disabled = true;
+  button.textContent = 'Resuming…';
   try {
-    const suffix = allowLocalCopy ? '?fallback=local-copy' : '';
-    const session = await api(`api/session/${request.id}/resume${suffix}`, { method: 'POST', signal: request.signal });
+    const session = await api(`api/session/${request.id}/resume`, { method: 'POST', signal: request.signal });
     requestScope.guard(request);
-    if (session.id !== request.id) {
-      if (!allowLocalCopy || session.parent_session_id !== request.id) throw Error('The server returned a different session. Reopen the original after checking storage.');
-      navigate('session?id=' + encodeURIComponent(session.id));
-      return;
-    }
-    status.textContent = session.status === 'starting' ? 'Starting with your saved request.' : 'Session resumed.';
-    setTimeout(() => { if (requestScope.isCurrent(request)) location.reload(); }, 900);
+    if (session.id !== request.id) throw Error('The session changed. Your draft was kept.');
+    upsertSession(session);
+    applySessionInfo(session);
   } catch (error) {
-    if (!requestScope.isCurrent(request)) return;
-    status.textContent = error.message;
-    copy.hidden = !error.localCopyAvailable && !allowLocalCopy;
-    bar.querySelector('a').hidden = error.code !== 'storage-unavailable';
-    buttons.forEach(button => { button.disabled = false; });
+    if (requestScope.isCurrent(request)) showComposerNotice(error.message);
+  } finally {
     resumePending = false;
+    if (requestScope.isCurrent(request)) {
+      button.disabled = false;
+      button.textContent = latestSessionInfo?.status_reason === 'execution-launch-failed' ? 'Retry launch' : 'Resume';
+    }
   }
 }
 const reply = $('#reply');
@@ -3593,6 +3560,7 @@ async function sendInput() {
   const postInput = async (replacePending = false) => {
     const { response: r, json } = await requestInputJson(`api/session/${requestToken.id}/input`, {
       method: 'POST',
+      timeoutMs: ['starting', 'exited', 'error'].includes(latestSessionInfo?.status) ? 60000 : 15000,
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         text,
@@ -3617,13 +3585,18 @@ async function sendInput() {
       result = await postInput(true);
     }
     const { r, json: j } = result;
+    if (j.resumed?.session === requestToken.id) onSessionStatus(j.resumed);
+    if (j.resumeFailed) {
+      cancelEcho();
+      showComposerNotice(j.error || 'The session could not start. Your draft was kept.');
+      return;
+    }
     if (r.status >= 500 || r.status === 408 || r.status === 429) {
       throw new Error(j.error || `Delivery connection returned HTTP ${r.status}.`);
     }
     if (r.status === 409) {
       cancelEcho();
-      if (j.inputBlocked || j.busy) showComposerNotice(j.error || 'The agent did not accept the message. Your draft was kept.');
-      else showResumeBar(); // in-theme inline bar — native confirm() is unreadable and off-theme
+      showComposerNotice(j.error || 'The agent did not accept the message. Your draft was kept.');
     } else if (!r.ok) {
       cancelEcho();
       alert('Send failed: ' + (j.error || r.status));
@@ -3652,7 +3625,7 @@ async function sendInput() {
     }
   }
 }
-$('#b-resume').onclick = () => resumeSession(false);
+$('#b-resume').onclick = resumeSession;
 sendBtn.onclick = sendInput;
 // ---- "/" command palette (composer) -----------------------------------------
 // Type "/" at the start of the message box to open a small menu (like Claude Code / Codex desktop).

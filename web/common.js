@@ -5,11 +5,15 @@ export { renderLinkedText, renderInline } from './markdown-inline.js';
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
+export function randomClientId() {
+  return globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
 export async function api(path, opts) {
   const r = await fetch(path, opts);
   const ct = r.headers.get('content-type') || '';
   const body = ct.includes('json') ? await r.json().catch(() => ({})) : await r.text();
-  if (!r.ok) throw Object.assign(new Error((body && body.error) || r.status), { status: r.status, code: body?.code, localCopyAvailable: body?.localCopyAvailable === true });
+  if (!r.ok) throw Object.assign(new Error((body && body.error) || r.status), { status: r.status, code: body?.code });
   return body;
 }
 

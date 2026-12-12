@@ -134,14 +134,16 @@ export function terminalTrustPrompt(text) {
   const options = [];
   let footerAt = -1;
   for (let i = promptAt; i < end; i++) {
-    if (/Enter to (?:confirm|select)|press enter to continue|^\s*enter continue\s*·\s*esc quit\s*$/i.test(raw[i])) { footerAt = i; break; }
-    const m = clean(raw[i]).match(/^([❯›>])?\s*(?:\d+[.)]\s*)?((?:Yes\b.*\btrust\b.*)|(?:No\b.*\bexit\b.*)|Trust and continue|Quit)$/i);
+    if (/Enter to (?:confirm|select)|press enter to continue|^\s*enter continue\s*·\s*esc (?:quit|back\s*·\s*⌃c quit)\s*$/i.test(raw[i])) { footerAt = i; break; }
+    const m = clean(raw[i]).match(/^([❯›>])?\s*(?:\d+[.)]\s*)?((?:Yes\b.*\btrust\b.*)|(?:No\b.*\bexit\b.*)|Trust and continue|Quit|Back to Agent Command Center)$/i);
     if (m) options.push({ line: i, label: m[2].replace(/\s+/g, ' ').trim(), selected: !!m[1] });
   }
   // The footer must be the final visible UI. A report can quote this entire menu above its live
   // composer; matching that quote would type navigation keys into an unrelated session (the same
   // failure class as the historical quoted feedback-survey incident).
   if (!options.length || footerAt < 0 || raw.slice(footerAt + 1).map(clean).some(Boolean)) return null;
+  if (/esc back/i.test(raw[footerAt]) && (options.length !== 2 || options[0].label !== 'Trust and continue'
+      || options[1].label !== 'Back to Agent Command Center')) return null;
   const selected = options.findIndex((option) => option.selected);
   const affirmative = options.findIndex((option) => /^trust and continue$/i.test(option.label) || /^yes\b/i.test(option.label) && /\btrust\b/i.test(option.label));
 

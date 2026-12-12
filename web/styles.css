@@ -512,7 +512,6 @@ main { padding: 14px 16px 60px; max-width: 1200px; margin: 0 auto; }
   min-width: 0; padding: 2px 4px; color: var(--yellow);
   font-size: 12px; line-height: 1.35; overflow-wrap: anywhere;
 }
-#storage-recovery { margin: 0 0 6px; font-size: 13px; line-height: 1.45; }
 .composer-notice[hidden] { display: none; }
 .composer-options { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; }
 .composer-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; margin-left: auto; }
@@ -2889,7 +2888,6 @@ body.map-expanded-open { overflow: hidden; }
 .pm-arch-row, .pm-open-row { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 3px 0; min-width: 0; }
 .pm-arch-title { color: var(--ink); flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-arch-outcome { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-.resume-bar { margin: 6px 0; }
 
 /* ---- Story view (design handoff phase 1 — tokens from spec.tokens.json, EXACT) ------------------- */
 .story-toggle { display: inline-flex; align-items: center; gap: 5px; margin-right: 10px; }

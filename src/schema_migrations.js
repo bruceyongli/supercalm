@@ -254,4 +254,9 @@ export const CORE_MIGRATIONS = [
     description: 'Place new sessions locally without moving historical sessions or release authority',
     up(db) { ensureColumn(db, 'projects', 'launch_node', 'TEXT'); },
   },
+  {
+    id: '0014_session_local_resume',
+    description: 'Retain the original workspace and conversation when resuming on local storage',
+    up(db) { ensureColumn(db, 'sessions', 'local_resume', 'TEXT'); },
+  },
 ];

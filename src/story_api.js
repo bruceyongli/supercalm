@@ -9,7 +9,7 @@ import { reconcileStoryInputs } from './story_inputs.js';
 import { findClaudeLog } from './claude_transcripts.js';
 import { readStoryPage, readStoryImage, statStoryFile as stat } from './story_reader.js';
 import { snapshot } from './sessions.js';
-import { continuationCodexSessions } from './storage_continuation.js';
+import { continuationCodexSessions, localResume } from './storage_continuation.js';
 import { pickRolloutByUuid, codexRolloutFiles } from './codex_rollouts.js';
 import { bindCodexLaunchTranscript } from './codex_transcript_binding.js';
 import { spineFromMessages } from './story_spine.js';
@@ -110,7 +110,7 @@ const DEFAULT_ROUNDS = 1; // instant first paint: one COMPLETED round (request â
 async function findCodexLog(s) {
   // Legacy unbound rows lack the queued-launch contract. Do not repeatedly crawl native storage
   // for them, and never fill that evidence gap with a same-cwd conversation.
-  if (!s?.codex_uuid && (!s?.id || !_freshQueuedLaunch.get(s.id))) return null;
+  if (!s?.codex_uuid && (!s?.id || !_freshQueuedLaunch.get(s.id) && !localResume(s.id)?.since)) return null;
   const bound = s?.codex_uuid && rolloutPaths.get(s.codex_uuid);
   if (bound) {
     try { await stat(bound); return bound; } catch { rolloutPaths.delete(s.codex_uuid); }
@@ -166,7 +166,76 @@ function ownStory(sid,options) {
     note: events.length ? 'reconstructed from AIOSâ€™s own message log (native CLI transcript not found)' : 'no messages recorded for this session yet' } };
 }
 
+function invalidPage() {
+  return Object.assign(Error('Story source changed. Reload the recent conversation.'), { code: 'STORY_CURSOR_INVALID' });
+}
+
+function workspaceNote(basis) {
+  if (basis === 'conversation only') return 'Original workspace files are unavailable.';
+  if (basis?.startsWith('saved commit ')) return 'Using the saved commit. Uncommitted edits may be missing.';
+  if (basis === 'saved workspace') return 'Using the saved workspace. More recent edits may be missing.';
+  return '';
+}
+
+// The session outlives the CLI thread. At the start of a new thread, page back
+// into the previous reports and verified snapshot under the same Story identity.
+// The cursor selects a page, never a filesystem path or another conversation.
 export async function storyFor(sid, options = {}) {
+  const session = getSession(sid);
+  const saved = session?.local_resume && !nodeForSession(session) && localResume(sid);
+  if (!saved?.since) {
+    const result = await currentStoryFor(sid, options);
+    const note = workspaceNote(saved?.workspace?.basis);
+    if (!note || options.cursor || !result.events) return result;
+    const events = [...result.events, { kind: 'sys', ts: saved.workspace.since, text: note }].sort((a, b) => a.ts - b.ts);
+    return { ...result, events, meta: { ...result.meta, count: events.length } };
+  }
+  let prior;
+  if (options.cursor) {
+    try {
+      const decoded = JSON.parse(Buffer.from(options.cursor, 'base64url'));
+      if (decoded.source === 'prior-thread') prior = decoded;
+    } catch {}
+  }
+  const result = await currentStoryFor(sid, prior ? { ...options, cursor: null } : options);
+  if (!result.meta || !prior && result.meta.cursor && !options.full) return result;
+  const current = getSession(sid);
+  if (!current || current.local_resume !== session.local_resume) throw invalidPage();
+  const previous = { ...current, ...saved.original };
+  const file = await deviceHistory(db, previous);
+  const identity = JSON.stringify([sid, saved.since, nativeIdentity(current), result.meta.file, file]);
+  if (prior && (prior.identity !== identity || !['native','reports'].includes(prior.page) ||
+      prior.cursor != null && typeof prior.cursor !== 'string' || prior.page === 'native' && !file)) throw invalidPage();
+  const page = (page, cursor) => Buffer.from(JSON.stringify({ source: 'prior-thread', identity, page, cursor })).toString('base64url');
+  const snapshot = file && await readStoryPage({ file, rounds: options.rounds || DEFAULT_ROUNDS,
+    full: !!options.full, cursor: prior?.page === 'native' ? prior.cursor : null });
+  const cutoff = saved.since - 1;
+  const historical = (snapshot?.events || []).filter(e => e.ts <= cutoff)
+    .map(e => e.kind === 'ask' ? { ...e, historical: true } : e);
+  const last = historical.reduce((max, event) => Math.max(max, event.ts || 0), -1);
+  const window = prior?.page !== 'native' && fallbackReportWindow(previous, {
+    rounds: options.rounds, full: options.full, cursor: prior?.cursor, afterTs: last, beforeTs: cutoff,
+  });
+  const records = prior?.page === 'native' ? [] : fallbackStory(sid, window || { after: last, end: cutoff });
+  const events = [];
+  let cursor = null;
+  if (window?.cursor && !options.full) cursor = page('reports', window.cursor);
+  else if (window && file && !options.full) cursor = page('native', null);
+  else {
+    events.push(...historical);
+    if (snapshot?.meta.cursor && !options.full) cursor = page('native', snapshot.meta.cursor);
+  }
+  events.push(...records);
+  if (!prior) {
+    const text = ['Continued from saved conversation history.', workspaceNote(saved.workspace?.basis)].filter(Boolean).join(' ');
+    events.push({ kind: 'sys', ts: saved.since, text });
+    events.push(...result.events.filter(e => e.ts >= saved.since && !(e.kind === 'sys' && e.text === 'Session launched.')));
+  }
+  if (nativeIdentity(current) !== nativeIdentity(getSession(sid))) throw invalidPage();
+  return { ...result, events, meta: { ...result.meta, count: events.length, trimmed: !!cursor, cursor } };
+}
+
+async function currentStoryFor(sid, options) {
   // A recovered file is immutable. Page newer device-local completions first,
   // then transition into its actual native rounds without hiding later replies.
   let bridge;
@@ -200,7 +269,7 @@ export async function storyFor(sid, options = {}) {
     const first = Math.min(...result.events.filter(event => event.ts > 0).map(event => event.ts));
     const lower = result.meta.inputWindowStart ?? first;
     const since = Number.isFinite(lower) ? Math.max(0, lower - 20000) : 0;
-    const inputs = reconcileStoryInputs(result.events, storyInputsFor(sid, since), {
+    const inputs = reconcileStoryInputs(result.events, storyInputsFor(sid, Math.max(since, localResume(sid)?.since || 0)), {
       historical: !!options.cursor, receipts: result.meta.inputReceipts, windowStart: lower,
     });
     const {readInputIds} = inputs;
@@ -265,8 +334,17 @@ const storyUpdates = createStoryUpdates({ bus, statFile: stat, resolve: async si
 route('GET', '/api/session/:id/story/image', async (req, res, { id: sid }, url) => {
   try {
     const source = await storySource(sid);
-    if (!source?.file) return json(res, 404, { error: 'Story image is no longer available.' });
-    const image = await readStoryImage({ file: source.file, ref: url.searchParams.get('ref') });
+    if (!source) return json(res, 404, { error: 'Story image is no longer available.' });
+    const ref = url.searchParams.get('ref');
+    let image = source.file && await readStoryImage({ file: source.file, ref }).catch(error => {
+      if (error.code !== 'STORY_IMAGE_MISSING') throw error;
+    });
+    if (!image) {
+      const saved = localResume(sid);
+      const file = saved?.since && await deviceHistory(db, { ...source.s, ...saved.original });
+      if (!file) return json(res, 404, { error: 'Story image is no longer available.' });
+      image = await readStoryImage({ file, ref });
+    }
     send(res, 200, Buffer.from(image.data), { 'content-type': image.mime,
       'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' });
   } catch (error) {

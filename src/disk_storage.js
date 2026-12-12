@@ -5,9 +5,9 @@ import { lstat, realpath } from 'node:fs/promises';
 import { statSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { join, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
-import { DATA_DIR, LOG_DIR, ROOT, DB_PATH } from './config.js';
+import { DATA_DIR, ROOT, DB_PATH } from './config.js';
 import { worktreeRoot } from './worktrees.js';
 import { sessionStoragePaths } from './session_storage.js';
 import { deviceAttachmentDir } from './session_attachments.js';
@@ -53,9 +53,10 @@ export function storageComponents(session, project) {
   const local = continuationRoot(session.id);
   const base = session.worktree_path || project?.path || ROOT;
   const log = sessionLogFile(session.id), original = originalSessionLog(session.id);
+  const logRoot = dirname(original);
   return [
-    { kind: 'logs', label: 'Terminal log', path: log, base: log===original ? local || LOG_DIR : join(DATA_DIR,'device-files','terminal') },
-    ...(log!==original ? [{kind:'logs',label:'Earlier terminal log (retained)',path:original,base:local || LOG_DIR,retained:true}] : []),
+    { kind: 'logs', label: 'Terminal log', path: log, base: log===original ? logRoot : join(DATA_DIR,'device-files','terminal') },
+    ...(log!==original ? [{kind:'logs',label:'Earlier terminal log (retained)',path:original,base:logRoot,retained:true}] : []),
     { kind: 'scratch', label: 'Temporary files', path: paths.root, base: local || join(DATA_DIR, 'session-storage') },
     { kind: 'browser-cache', label: 'Supervisor browser cache', path: join(DATA_DIR, 'supervisor', session.id, 'profile'), base: join(DATA_DIR, 'supervisor', session.id) },
     { kind: 'screenshots', label: 'Saved review screenshots', path: join(DATA_DIR, 'supervisor', session.id), base: join(DATA_DIR, 'supervisor') },

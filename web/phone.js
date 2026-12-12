@@ -10,7 +10,7 @@
 // POST api/messages/read (read-state syncs server-side so desktop and phone agree),
 // existing input/type/stop/kill/resume + /api/tts + /api/transcribe. Live via /api/events SSE.
 
-import { api, coalesce, createLiveSpeechRecognizer, escapeHtml as esc, preferredSttLangs, registerSW, renderMarkdown } from './common.js';
+import { api, coalesce, createLiveSpeechRecognizer, escapeHtml as esc, preferredSttLangs, registerSW, renderMarkdown, randomClientId } from './common.js';
 import { initAgentPanel } from './agents/host.js';
 import { stopAllPlayback } from './tts-player.js';
 import { isVoiceModeActive, startVoiceMode, stopVoiceMode } from './voicemode.js';
@@ -334,55 +334,53 @@ function cancelRec() {
 }
 
 // ---- actions -----------------------------------------------------------------------------------
+const sendingReplies = new Set();
+const pendingReplies = new Map();
 async function sendReply(text) {
   const t = String(text || '').trim();
-  if (!t || !S.sid) return;
+  const sourceId = S.sid;
+  if (!t || !sourceId || sendingReplies.has(sourceId)) return;
+  if (pendingReplies.get(sourceId)?.text !== t) pendingReplies.set(sourceId, { text: t, client_message_id: randomClientId() });
+  const pending = pendingReplies.get(sourceId);
+  const voice = S.sheet === 'review';
+  sendingReplies.add(sourceId);
   stopSpeech();
   try {
     const post = async (replacePending = false) => {
-      const response = await fetch(`api/session/${S.sid}/input`, {
+      const response = await fetch(`api/session/${sourceId}/input`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text: t, source: 'text', replace_pending: replacePending }),
+        body: JSON.stringify({ ...pending, source: 'text', replace_pending: replacePending }),
       });
       return { response, json: response.ok ? {} : await response.json().catch(() => ({})) };
     };
     let result = await post();
+    if (S.sid !== sourceId) return;
     let preservedTerminalDraft = '';
     if (result.response.status === 409 && result.json.reason === 'pending-draft' && result.json.pendingDraft) {
       preservedTerminalDraft = String(result.json.pendingDraft);
       result = await post(true);
+      if (S.sid !== sourceId) return;
     }
     const { response: r, json: j } = result;
-    if (r.status === 409) {
-      if (j.inputBlocked || j.busy) {
-        toast(j.error || 'The agent did not accept the message — your reply was kept');
-        return;
-      }
-      const sourceId = S.sid;
-      const resumed = await api(`api/session/${sourceId}/resume`, { method: 'POST' });
-      if (S.sid !== sourceId) return;
-      if (resumed.id !== sourceId) {
-        location.href = 'session?id=' + encodeURIComponent(resumed.id) + '&from=phone';
-        return;
-      }
-      toast('Resuming — send again in a moment');
-      return;
-    }
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
     if (preservedTerminalDraft) composerHistoryRemember(S.sid, preservedTerminalDraft);
     composerHistoryRemember(S.sid, t);
-    draftSet(S.sid, '');
-    S.text = '';
-    S.typing = false;
-    S.draft = '';
-    S.sheet = null;
+    pendingReplies.delete(sourceId);
+    if (!voice && S.text === text) {
+      draftSet(S.sid, '');
+      S.text = '';
+      S.typing = false;
+    } else if (voice && S.draft === text) {
+      S.draft = '';
+      if (S.sheet === 'review') S.sheet = null;
+    }
     toast('Sent');
     render();
     loadDetail(S.sid); loadHome();
   } catch (e) {
-    toast('Send failed: ' + (e.message || e));
-  }
+    if (S.sid === sourceId) toast('Send failed: ' + (e.message || e));
+  } finally { sendingReplies.delete(sourceId); }
 }
 const KEYS = [
   { label: 'Enter', data: '\r' }, { label: 'Esc', data: '' }, { label: 'Tab', data: '\t' },

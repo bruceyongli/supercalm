@@ -11,7 +11,7 @@ const webRoot = fileURLToPath(new URL('../web/', import.meta.url));
 const mime = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml' };
 const session = { id: 's_send_fixture', tool: 'codex', toolLabel: 'Codex', status: 'waiting', title: 'Composer fixture',
   autonomy: 'full', effort: 'high', model: 'gpt-6.1-sol', revision: 1, project: { name: 'Fixture', path: '/fixture' }, composer_history: [] };
-let pending = [], deliveries = [], events = [], blocked = false, replaceDraft = false, loseResponse = false;
+let pending = [], deliveries = [], events = [], blocked = false, replaceDraft = false, loseResponse = false, resumes = [];
 const accepted = new Map();
 const unconfirmed = new Map();
 const json = (res, value, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
@@ -48,10 +48,18 @@ const server = createServer(async (req, res) => {
       const message = { id: events.length, ts: events.at(-1).ts };
       accepted.set(body.client_message_id, message);
       unconfirmed.delete(body.client_message_id);
-      json(res, { ok: true, message });
+      const resumed = session.status === 'exited' && { session: session.id, status: 'working', previousStatus: 'exited',
+        revision: session.revision + 1, source: 'resume' };
+      if (resumed) Object.assign(session, { status: resumed.status, revision: resumed.revision });
+      json(res, { ok: true, message, resumed });
     }); return;
   }
   if (path === '/release') { const queued = pending; pending = []; queued.forEach(release => release()); return json(res, { ok: true }); }
+  if (path === '/aios/api/session/s_send_fixture/resume') {
+    resumes.push(req.method + ' ' + req.url);
+    Object.assign(session, { status: 'working', execution_history_only: 0, revision: session.revision + 1 });
+    return json(res, session);
+  }
   if (path === '/aios/api/session/s_send_fixture/story') return json(res, { ok: true, sessionId: session.id, events, status: 'working', meta: { source: 'transcript', file: '/fixture.jsonl' } });
   if (path === '/aios/api/session/s_send_fixture') return json(res, session);
   if (path === '/aios/api/phone/home') return json(res, { sessions: [], counts: {} });
@@ -78,6 +86,8 @@ async function releasePending(page) {
 }
 try {
   for (const width of [1440, 820, 390]) {
+    resumes = [];
+    Object.assign(session, { status: 'waiting', execution_history_only: 0, revision: session.revision + 1 });
     deliveries = []; events = []; blocked = false; replaceDraft = false; accepted.clear(); unconfirmed.clear();
     const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch: width < 1000, isMobile: width < 600, serviceWorkers: 'block' });
     const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -89,7 +99,14 @@ try {
       await route.abort('failed');
     });
     await page.route('https://fonts.**/*', route => route.abort());
-    await page.addInitScript(() => { window.EventSource = class { addEventListener() {} close() {} }; });
+    await page.addInitScript(() => {
+      window.streams = [];
+      window.EventSource = class {
+        constructor(url) { if (url.endsWith('/stream')) window.streams.push(this); }
+        addEventListener() {}
+        close() { this.closed = true; }
+      };
+    });
     await page.goto(base + '/aios/session?id=s_send_fixture&noresize&desktop=1');
     await page.locator('.story-feed').waitFor();
     await page.locator('#reply').fill('One explicit operator send.');
@@ -173,6 +190,39 @@ try {
     await page.evaluate(() => [...document.querySelectorAll('#keys button')].find(b => b.textContent === 'Enter').click());
     await page.waitForFunction(() => !sessionStorage.getItem('aios_pending_send_s_send_fixture'));
     assert.equal(await page.locator('#reply').inputValue(), 'My next message — keep this.');
+    blocked = false;
+    Object.assign(session, { status: 'exited', execution_history_only: 1, revision: session.revision + 1 });
+    await page.reload();
+    await page.locator('.story-feed').waitFor();
+    await page.locator('#reply').fill('Keep this through Resume.');
+    await page.locator('[data-mode="terminal"]').first().click();
+    await page.waitForFunction(() => window.streams.length === 1);
+    await page.evaluate(() => { window.resumePage = true; });
+    const resume = page.locator('#b-resume');
+    await resume.waitFor({ state: 'attached' });
+    await page.waitForFunction(() => !document.querySelector('#b-resume').hidden);
+    assert.equal(await resume.isDisabled(), false);
+    await resume.evaluate(button => { button.click(); button.click(); });
+    await page.waitForFunction(() => document.querySelector('#b-resume').hidden);
+    await page.waitForFunction(() => window.streams.length === 2 && window.streams[0].closed);
+    assert.equal(await page.evaluate(() => window.resumePage), true);
+    assert.equal(await page.locator('#reply').inputValue(), 'Keep this through Resume.');
+    assert.deepEqual(resumes, ['POST /aios/api/session/s_send_fixture/resume']);
+    await page.locator('[data-mode="story"]').first().click();
+    Object.assign(session, { status: 'exited', revision: session.revision + 1 });
+    await page.reload();
+    await page.locator('.story-feed').waitFor();
+    const beforeSend = deliveries.length;
+    await page.locator('#reply').fill('Continue without a separate Resume.');
+    await page.locator('#send').click();
+    await page.locator('#reply').fill('Do not clear this later draft.');
+    await releasePending(page);
+    await page.waitForFunction(() => !document.querySelector('#send').disabled);
+    assert.equal(deliveries.length, beforeSend + 1);
+    assert.equal(resumes.length, 1, 'Send does not run a separate resume flow');
+    assert.equal(await page.locator('#b-resume').evaluate(el => el.hidden), true);
+    assert.equal(await page.locator('#reply').inputValue(), 'Do not clear this later draft.');
+    assert.doesNotMatch(await page.locator('body').innerText(), /Resume this session to send|separate local recovery copy/);
     assert.deepEqual(errors, [], 'actual session mount has no uncaught browser errors');
     console.log(JSON.stringify({ width, scenario: 'tap/keyboard/input re-entry, receipt reconciliation, draft preservation and retry', firstSendRequests: 1, firstSendBubbles: 1 }));
     await page.close();

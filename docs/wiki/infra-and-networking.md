@@ -46,10 +46,15 @@ is **additive**: `tailscale serve --bg --https=443 --set-path=/aios http://127.0
      unclean shutdown the APFS consistency scan over the network takes many minutes; the attach may
      run up to 45 minutes (`AIOS_STORAGE_ATTACH_TIMEOUT_MS`) and is never killed and restarted mid-scan.
   3. *Server.* The local database and UI stay available while a registered log volume is offline.
-     Resume requests a reconnect and retries the original session when storage verifies. If the
-     volume remains unavailable, the original stays open and the operator can choose a separate local workspace with recovery notes,
-     recent stored messages, and the exact local branch snapshot when available. Reconnect the
-     device in Settings → Storage and resume the original to recover uncommitted remote edits.
+     Resume and Send reopen a stopped session in place. With automatic mounting, the server first
+     gives the watcher a chance to reconnect. Manual mode leaves the archive offline.
+     Available workspaces and native conversations stay in use. If a worktree is offline, AIOS
+     looks for that session's exported workspace, then its exact saved branch. With neither
+     available, the session can continue the conversation in an isolated directory without the
+     original files. Story records the limitation. If the native conversation is missing, a new
+     CLI thread gets saved messages and reports as reference. The original IDs, archive aliases
+     and snapshots are retained. Compare local changes with any recovered files before merging.
+     A Send waits for the agent to accept input. A newer Stop cancels a pending restart.
 - **Logs / data:** `~/aios/data/aios.log`; sqlite + per-session raw logs + vapid keys in `~/aios/data/`
   (gitignored).
 - **Health:** `curl 127.0.0.1:8793/healthz` and `/api/state`.

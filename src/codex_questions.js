@@ -3,6 +3,7 @@
 import { open } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { codexRolloutFiles, pickRolloutByUuid } from './codex_rollouts.js';
+import { continuationCodexSessions } from './storage_continuation.js';
 import { codexQuestionCall, storedQuestion, questionEvents } from './codex_question.js';
 import * as store from './store.js';
 import { createAttentionReport, clearAttentionDismissal, attentionUnreadCount, markAttentionReportRead } from './attention_store.js';
@@ -63,7 +64,7 @@ export function overlayCodexQuestions(session, events) {
 // The Story adapter already parsed these exact native calls. Persist the latest pending call
 // before exposing its controls, so a quick answer cannot race a second network-disk scan.
 export function rememberStoryQuestions(session, events) {
-  const pending = events.filter(e => e.kind === 'ask' && e.askMode === 'async' && e.askId && !e.answered);
+  const pending = events.filter(e => e.kind === 'ask' && e.askMode === 'async' && e.askId && !e.answered && !e.historical);
   const latest = pending.reduce((a, e) => !a || e.ts >= a.ts ? e : a, null);
   if (!latest) return;
   const rows = pending.filter(e => e.askId === latest.askId).sort((a, b) => a.questionIndex - b.questionIndex);
@@ -85,11 +86,12 @@ export async function refreshCodexQuestions(session, { file: suppliedFile = null
   reader.busy = true;
   try {
     if (!reader.file) {
-      if (Date.now() - inventoryAt > 30_000) {
+      const local = continuationCodexSessions(session.id);
+      if (!local && Date.now() - inventoryAt > 30_000) {
         inventoryFlight ||= codexRolloutFiles().then(result => { files = result; inventoryAt = Date.now(); }).finally(() => { inventoryFlight = null; });
         await inventoryFlight;
       }
-      reader.file = pickRolloutByUuid(files, session.codex_uuid);
+      reader.file = pickRolloutByUuid(local ? await codexRolloutFiles(local) : files, session.codex_uuid);
       if (!reader.file) return;
     }
     const handle = await open(reader.file, 'r');

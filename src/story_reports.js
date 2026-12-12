@@ -35,11 +35,11 @@ export function storyReportRows(s, from=0, to=Number.MAX_SAFE_INTEGER, limit=100
 }
 // Only load bodies for the requested completed rounds. Tie-break equal
 // millisecond timestamps by ID; a cursor cannot be reused for another thread.
-export function fallbackReportWindow(s,{rounds=1,full=false,cursor=null,afterTs=-1}={}) {
-  let end=Number.MAX_SAFE_INTEGER,id=Number.MAX_SAFE_INTEGER;
+export function fallbackReportWindow(s,{rounds=1,full=false,cursor=null,afterTs=-1,beforeTs=Number.MAX_SAFE_INTEGER}={}) {
+  let end=beforeTs,id=Number.MAX_SAFE_INTEGER;
   if (cursor) {
     let v;try{v=JSON.parse(Buffer.from(cursor,'base64url'));}catch{}
-    if (v?.source!=='codex-reports' || v.sid!==s.id || v.thread!==s.codex_uuid || !Number.isSafeInteger(v.ts)||!Number.isSafeInteger(v.id))
+    if (v?.source!=='codex-reports' || v.sid!==s.id || v.thread!==s.codex_uuid || !Number.isSafeInteger(v.ts)||v.ts>beforeTs||!Number.isSafeInteger(v.id))
       throw Object.assign(Error('Story source changed. Reload the recent conversation.'),{code:'STORY_CURSOR_INVALID'});
     end=v.ts; id=v.id;
   }

@@ -4,9 +4,9 @@ import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 
-export async function createCodexInputReceipt(nativeId, text, cursor = null) {
+export async function createCodexInputReceipt(nativeId, text, cursor = null, nativeHome = null) {
   if (!nativeId) return null;
-  const path = process.env.AIOS_CODEX_HISTORY_FILE || join(homedir(), '.codex', 'history.jsonl');
+  const path = nativeHome ? join(nativeHome, 'history.jsonl') : process.env.AIOS_CODEX_HISTORY_FILE || join(homedir(), '.codex', 'history.jsonl');
   if (cursor && cursor.nativeId !== nativeId) return null;
   let identity = cursor?.identity, offset = cursor?.offset;
   if (!cursor) {

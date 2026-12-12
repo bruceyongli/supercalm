@@ -8,15 +8,17 @@ import { DATA_DIR } from './config.js';
 import { assertDiskHeadroom } from './disk_pressure.js';
 import { assertLiveStorage, isManagedStoragePath, storageMigrationProtected } from './live_storage.js';
 import { localBuildJobs } from './local_build_jobs.js';
+import { continuationRoot, localRoot } from './storage_continuation.js';
 
 const exec = promisify(execFile);
 const recordsRoot = join(DATA_DIR, 'scratch-jobs');
 const JOB = /^j_[a-f0-9-]{36}$/;
 const SID = /^s_[a-zA-Z0-9_-]+$/;
 const failureRetention = 24 * 60 * 60_000;
-function jobPath(sessionId, id) {
+function jobPath(sessionId, id, local = false) {
   if (!SID.test(sessionId || '') || !JOB.test(id || '')) throw new Error('Invalid scratch job ownership');
-  return join(DATA_DIR, 'session-storage', sessionId, 'tmp', 'jobs', id);
+  const root = local ? join(localRoot(sessionId), 'scratch') : join(DATA_DIR, 'session-storage', sessionId);
+  return join(root, 'tmp', 'jobs', id);
 }
 function processExists(pid, group = false) {
   if (!Number.isSafeInteger(pid) || pid < 2) return true; // missing/uncertain identity is protected
@@ -34,7 +36,7 @@ export async function scratchJobs() {
   for (const name of entries.filter(n => JOB.test(n.slice(0, -5)) && n.endsWith('.json'))) {
     const job = JSON.parse(await readFile(join(recordsRoot, name), 'utf8'));
     if (name !== `${job.id}.json`) throw new Error('Scratch job identity does not match its record');
-    if (job.path !== jobPath(job.sessionId, job.id)) throw new Error('Scratch job path does not match ownership');
+    if (job.path !== jobPath(job.sessionId, job.id, job.local)) throw new Error('Scratch job path does not match ownership');
     jobs.push(job);
   }
   return jobs;
@@ -44,7 +46,7 @@ export async function pathIsUnused(path) {
   catch (error) { return error.code === 1 && !error.stdout?.trim() && !error.stderr?.trim(); }
 }
 export async function cleanScratchJob(job, options = {}) {
-  jobPath(job.sessionId, job.id);
+  jobPath(job.sessionId, job.id, job.local);
   const lock = join(recordsRoot, `${job.id}.lock`);
   try { await mkdir(lock); } catch (error) {
     if (error.code === 'EEXIST') return { retained: 'cleanup-in-progress' };
@@ -53,7 +55,7 @@ export async function cleanScratchJob(job, options = {}) {
   try { return await cleanOwnedJob(job, options); } finally { await rmdir(lock); }
 }
 async function cleanOwnedJob(job, { now = Date.now(), alive = processExists, unused = pathIsUnused } = {}) {
-  const expected = jobPath(job.sessionId, job.id);
+  const expected = jobPath(job.sessionId, job.id, job.local);
   if (expected !== job.path) throw new Error('Scratch job path changed');
   if (storageMigrationProtected(expected)) return { retained: 'storage-migration' };
   if (alive(job.pid, true) || (!job.finishedAt && alive(job.ownerPid))) return { retained: 'active-process' };
@@ -99,12 +101,13 @@ export async function sessionHasProtectedJobs(sessionId) {
 export async function runScratchJob(sessionId, command, args = []) {
   if (!command) throw new Error('A command is required');
   assertDiskHeadroom();
-  const id = `j_${randomUUID()}`, path = jobPath(sessionId, id);
+  const local = !!continuationRoot(sessionId);
+  const id = `j_${randomUUID()}`, path = jobPath(sessionId, id, local);
   await assertLiveStorage(path);
   await mkdir(recordsRoot, { recursive: true, mode: 0o700 });
   await mkdir(path, { recursive: true, mode: 0o700 });
   if (!await isManagedStoragePath(path)) throw new Error('Scratch job directory is redirected');
-  let job = { version: 1, id, sessionId, path, ownerPid: process.pid, pid: null, startedAt: Date.now() };
+  let job = { version: 1, id, sessionId, local, path, ownerPid: process.pid, pid: null, startedAt: Date.now() };
   await writeJob(job);
   const child = spawn(command, args, { detached: true, stdio: 'inherit', env: {
     ...process.env, TMPDIR: path + '/', TMP: path, TEMP: path, AIOS_JOB_TMPDIR: path,

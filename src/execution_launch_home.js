@@ -44,8 +44,14 @@ export async function inspectLaunchHome(projectId, revision, branch) {
 
 // Independent imported checkouts still have the old strict contract. Only a
 // worker-created linked worktree in this session's slot may use its project home.
-export async function assertExecutionSessionCheckout(s) {
+export async function assertExecutionSessionCheckout(s, { importedFiles = false } = {}) {
   const cwd = s.worktree_path;
+  if (importedFiles) {
+    if (!s.execution_transfer || !/^s_[A-Za-z0-9_-]+$/.test(s.id) || cwd !== join(workerRoot(), 'workspaces', s.id))
+      throw migrationError('Unexpected imported session directory');
+    await localDirectory(cwd);
+    return cwd;
+  }
   if (!cwd || !(await lstat(join(cwd,'.git'))).isFile()) return assertLocalCheckout(cwd);
   if (!/^s_[A-Za-z0-9_-]+$/.test(s.id) || cwd !== join(workerRoot(),'workspaces',s.id)) throw migrationError('Unexpected local session worktree');
   await localDirectory(cwd);

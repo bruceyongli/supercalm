@@ -47,7 +47,7 @@ export function importExecutionState(data, { cwd, projectPath, transcript, opera
   try {
     if (!getProject(data.project.id)) insertKnownRow('projects', { ...data.project, path: projectPath, execution_node: EXECUTION_NODE, launch_node:null });
     insertKnownRow('sessions', { ...data.session, execution_node: EXECUTION_NODE, execution_checkout: !data.historyOnly || data.git?.head ? 1 : 0,
-      execution_history_only: data.historyOnly ? 1 : 0,
+      execution_history_only: data.historyOnly ? 1 : 0, local_resume: null,
       execution_dormant: 1, execution_transfer: operation, execution_revision: null, worktree_path: cwd,
       branch: data.git?.branch ?? data.session.branch,
       claude_transcript: transcript || null, tmux: `aios-node-${data.session.id}`, status: 'exited',

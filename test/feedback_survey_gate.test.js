@@ -69,6 +69,13 @@ const codexFolderAccess = 'Folder access\n/owned/test/project\nTrust this folder
 assert.deepEqual(classify({session:{id:'s_codex_trust',tool:'codex',autonomy:'full'},snap:codexFolderAccess,idleMs:1000}).confirm,['enter']);
 assert.equal(classify({session:{id:'s_codex_ask',tool:'codex',autonomy:'ask'},snap:codexFolderAccess,idleMs:1000}).confirm,undefined);
 assert.equal(terminalTrustPrompt(codexFolderAccess+'\n› A report quoting the gate\nGPT-6.1 Sol'),null,'quoted Codex trust screens are not actionable');
+const codexCommandCenter = codexFolderAccess.replace('2. Quit', '2. Back to Agent Command Center')
+  .replace('esc quit', 'esc back · ⌃c quit');
+assert.deepEqual(classify({ session: { id: 's_fresh', tool: 'codex', autonomy: 'full' }, snap: codexCommandCenter, idleMs: 1000 }).confirm, ['enter']);
+assert.equal(classify({ session: { id: 's_manual', tool: 'codex', autonomy: 'ask' }, snap: codexCommandCenter, idleMs: 1000 }).confirm, undefined);
+assert.equal(trustConfirmKeys(codexCommandCenter.replace('Back to Agent Command Center', 'Something else')), null);
+assert.equal(trustConfirmKeys(codexCommandCenter.replace('› 1.', '  1.')), null);
+assert.equal(trustConfirmKeys(codexCommandCenter + '\n› Ask Codex to do anything'), null);
 assert.deepEqual(trust.confirm, ['down', 'enter'], 'current Claude trust gate moves off default No before confirming');
 assert.deepEqual(trustConfirmKeys('Do you trust the files in this folder?\n❯ 1. Yes, I trust this folder\nEnter to confirm'), ['enter'],
   'older trust screen already highlighting Yes still confirms in place');

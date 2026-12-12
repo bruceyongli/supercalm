@@ -1,4 +1,4 @@
-import { continuationNativeEnv } from './storage_continuation.js';
+import { continuationNativeEnv, localResume } from './storage_continuation.js';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { route, json, readJson } from './server.js';
@@ -83,6 +83,13 @@ function handle(tool, b, res) {
       if (s.tool !== tool) { json(res, 200, { ok: true, ignored: 'wrong-tool' }); return; }
       const payload = tool === 'claude' ? { ...normalizeClaudeHook({ ...b, event }), tool } : null;
       const bound = tool === 'claude' ? claudeResumeId(s.claude_transcript) : null;
+      const localHome = continuationNativeEnv(sid, tool).CLAUDE_CONFIG_DIR;
+      const projectsRoot = localHome ? join(localHome, 'projects') + '/' : CLAUDE_PROJECTS_ROOT;
+      const tp = String(b.transcript || b.transcript_path || '');
+      if (localHome && localResume(sid)?.since && (!tp.startsWith(projectsRoot) || tp.includes('..') ||
+          !claudeResumeId(tp) || payload.native_session_id && payload.native_session_id !== claudeResumeId(tp))) {
+        return json(res, 200, { ok: true, ignored: 'wrong-native-session' });
+      }
       if (bound && payload.native_session_id && payload.native_session_id !== bound
           && !(event === 'SessionStart' && payload.source === 'clear')) {
         json(res, 200, { ok: true, ignored: 'wrong-native-session' }); return;
@@ -93,9 +100,6 @@ function handle(tool, b, res) {
       // Bind the exact transcript identity: claude pipes transcript_path in every hook payload, and the
       // story view targets THIS file instead of guessing by cwd+size (which bled the biggest transcript
       // into every concurrent same-cwd session's story). Self-heals on every event (resume may move it).
-      const localHome = continuationNativeEnv(sid, tool).CLAUDE_CONFIG_DIR;
-      const projectsRoot = localHome ? join(localHome, 'projects') + '/' : CLAUDE_PROJECTS_ROOT;
-      const tp = String(b.transcript || b.transcript_path || '');
       if (tool === 'claude' && tp && tp !== s.claude_transcript && tp.length < 512
           && tp.endsWith('.jsonl') && tp.startsWith(projectsRoot) && !tp.includes('..')) {
         store.updateSession(sid, { claude_transcript: tp });

@@ -1,4 +1,4 @@
-import { $, $$, api, coalesce, fmtAgo, escapeHtml, wireMic, registerSW, enablePush, pushStatus, isInteracting, setDashboardBrowserIdentity } from './common.js';
+import { $, $$, api, coalesce, fmtAgo, escapeHtml, wireMic, registerSW, enablePush, pushStatus, isInteracting, setDashboardBrowserIdentity, randomClientId } from './common.js';
 import { startVoiceMode } from './voicemode.js';
 import { groupedModelOptions } from './model-select.js';
 import { sessionIndicator } from './session-indicator.js';
@@ -183,26 +183,24 @@ function composer(sessionId) {
   send.textContent = 'Send';
   wrap.append(ta, status, mic, send);
 
+  let pending;
   send.onclick = async () => {
     const text = ta.value.trim();
-    if (!text) return;
+    if (!text || send.disabled) return;
+    if (pending?.text !== text) pending = { text, source: 'text', client_message_id: randomClientId() };
     send.disabled = true;
     try {
       const r = await fetch(`api/session/${sessionId}/input`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text, source: 'text' }),
+        body: JSON.stringify(pending),
       });
-      if (r.status === 409) {
-        if (confirm('This session has stopped. Resume it now? (then Send again in a few seconds)')) {
-          const resumed = await api(`api/session/${sessionId}/resume`, { method: 'POST' });
-          if (resumed.id !== sessionId) location.href = 'session?id=' + encodeURIComponent(resumed.id);
-        }
-      } else if (!r.ok) {
+      if (!r.ok) {
         const j = await r.json().catch(() => ({}));
         alert('Send failed: ' + (j.error || r.status));
       } else {
-        ta.value = '';
+        pending = null;
+        if (ta.value.trim() === text) ta.value = '';
       }
     } catch (e) {
       alert('Send failed: ' + e.message);

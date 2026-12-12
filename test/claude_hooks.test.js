@@ -180,6 +180,17 @@ try {
   await assert.rejects(() => resume(missing, { force: true }), error => error.code === 'claude-transcript-missing');
   assert.equal(store.getSession(missing).status, 'exited', 'missing history never launches or binds another conversation');
   assert.equal(store.db.prepare("SELECT COUNT(*) n FROM messages WHERE session_id=? AND direction='in'").get(missing).n, 2);
+  const oldPath = store.getSession(missing).claude_transcript;
+  store.updateSession(missing, { status: 'working', claude_transcript: null, local_resume: JSON.stringify({
+    since: Date.now(), privateNative: true, original: { claude_transcript: oldPath },
+  }) });
+  const late = await post('claude', { session: missing, event: 'Stop', transcript: oldPath, sent_at: Date.now() });
+  assert.equal(late.ignored, 'wrong-native-session');
+  assert.equal(store.getSession(missing).status, 'working');
+  const privatePath = join(process.env.AIOS_DATA, 'local-continuations', missing, 'native/claude/projects/private',
+    '33333333-1111-4222-8333-555555555555.jsonl');
+  await post('claude', { session: missing, event: 'SessionStart', transcript: privatePath, sent_at: Date.now() });
+  assert.equal(store.getSession(missing).claude_transcript, privatePath);
   const codex = 's_codex_hooks_fixture';
   store.createSession({ id: codex, tool: 'codex', tmux: 'never-a-live-pane-either' });
   await post('codex', { session: codex, event: 'agent-turn-complete', message: 'Original Codex completion.' });

@@ -2,6 +2,7 @@
 // an operator action or a real lifecycle hook may release a restored waiting session.
 import { open } from 'node:fs/promises';
 import { codexRolloutFiles, pickRolloutByUuid } from './codex_rollouts.js';
+import { continuationCodexSessions } from './storage_continuation.js';
 import { findClaudeLog, claudeResumeId } from './claude_transcripts.js';
 import { claudeActivityRecord } from './claude_activity.js';
 
@@ -20,11 +21,12 @@ export function nativeWorkTimestamp(row, session, at = Date.now()) {
 export async function nativeWorkActivity(session, { file = null } = {}) {
   if (!file && session.tool === 'claude' && session.claude_transcript) file = await findClaudeLog(null, session);
   if (!file && session.tool === 'codex' && session.codex_uuid) {
-    if (Date.now() - inventoryAt > 30000) {
+    const local = continuationCodexSessions(session.id);
+    if (!local && Date.now() - inventoryAt > 30000) {
       inventoryFlight ||= codexRolloutFiles().then(files => { inventory = files; inventoryAt = Date.now(); }).finally(() => { inventoryFlight = null; });
       await inventoryFlight;
     }
-    file = pickRolloutByUuid(inventory, session.codex_uuid);
+    file = pickRolloutByUuid(local ? await codexRolloutFiles(local) : inventory, session.codex_uuid);
   }
   if (!file) return { available: false, lastAt: 0 };
   const fh = await open(file, 'r').catch(() => null);

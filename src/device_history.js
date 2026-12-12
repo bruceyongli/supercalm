@@ -12,9 +12,13 @@ export function nativeBinding(s) {
 export function exclusiveBinding(db,s) {
   const id=nativeBinding(s);
   if(!id)return false;
-  const q=s.tool==='codex'?'codex_uuid=?':'claude_transcript LIKE ?';
-  return !db.prepare('SELECT 1 FROM sessions WHERE id<>? AND tool=? AND '+q+' LIMIT 1')
-    .get(s.id,s.tool,s.tool==='codex'?id:'%/'+id+'.jsonl');
+  const codex = s.tool === 'codex';
+  const column = codex ? 'codex_uuid' : 'claude_transcript';
+  const match = codex ? '= ?' : 'LIKE ?';
+  const value = codex ? id : '%/'+id+'.jsonl';
+  return !db.prepare(`SELECT 1 FROM sessions WHERE id<>? AND tool=? AND
+    (${column} ${match} OR json_extract(local_resume,'$.original.${column}') ${match}) LIMIT 1`)
+    .get(s.id,s.tool,value,value);
 }
 export async function deviceHistory(db,s) {
   const id=nativeBinding(s);

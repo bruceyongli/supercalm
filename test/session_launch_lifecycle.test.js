@@ -233,8 +233,6 @@ assert.ok(names().includes(store.getSession(switching.id).tmux), 'replacement pa
 const latestLifecycle = store.eventsFor(switching.id, 10).filter((event) => event.type === 'resume' || event.type === 'exit');
 assert.equal(latestLifecycle[0]?.type, 'resume', 'no exit event may follow the successful resume');
 
-// Only an explicit local-copy request may open an independently writable session, including
-// across duplicate clicks. The original checkout, native identity and messages stay addressable.
 writeFileSync(modeFile, 'ok');
 const remoteWorktree = join(root, 'offline-worktree');
 const mount = join(root, 'mounts', 'remote-volume');
@@ -249,38 +247,46 @@ writeFileSync(cfg, JSON.stringify({ version: 1, id: 'fixture', mount, statusFile
 const check = setInterval(() => {
   if (existsSync(statusFile + '.reconnect')) writeFileSync(statusFile, JSON.stringify({ id: 'fixture', checkedAt: Date.now(), available: false }));
 }, 50);
-const unavailable = e => e.status === 503 && e.code === 'storage-unavailable' && e.localCopyAvailable === true;
-await assert.rejects(resumeForOperator(original.id), unavailable);
-assert.ok(!store.getSession('s_local_legacy'));
+await assert.rejects(resume(original.id), error => error.code === 'storage-unavailable');
+const previous = store.getSession(original.id);
 const delayed = store.createSession({ id: 's_delayed_storage', tool: 'codex', tmux: 'gone-delayed',
   project_id: project.id, status: 'waiting', desired_status: 'waiting' });
 store.updateSession(delayed.id, { worktree_path: remoteWorktree });
 await discover();
 assert.equal(store.getSession(delayed.id).recovery_attempts, 0, 'waiting for storage preserves the boot recovery budget');
 assert.equal(store.getSession(delayed.id).desired_status, 'waiting');
-const copy = () => resumeForOperator(original.id, { allowLocalCopy: true });
-const [first, second] = await Promise.all([copy(), copy(), assert.rejects(resumeForOperator(original.id), unavailable)]);
-assert.equal(first.id, second.id);
-assert.equal(first.parent_session_id, original.id);
+const [first, second] = await Promise.all([resumeForOperator(original.id), resumeForOperator(original.id)]);
+assert.equal(first.id, original.id);
+assert.equal(first.tmux, second.tmux);
+assert.equal(first.parent_session_id, null);
+assert.equal(first.project_id, project.id);
+assert.ok(!store.getSession('s_local_legacy'));
+assert.ok(!store.getProject('p_local_legacy'));
 assert.equal(first.status, 'working');
-assert.notEqual(first.codex_uuid, store.getSession(original.id).codex_uuid);
+assert.equal(first.codex_uuid, null);
+assert.equal(JSON.parse(first.local_resume).original.codex_uuid, previous.codex_uuid);
+assert.equal(JSON.parse(first.local_resume).original.worktree_path, remoteWorktree);
 assert.equal(readlinkSync(remoteWorktree), target);
 assert.equal(existsSync(target), false);
-assert.equal(store.getSession(original.id).status, 'exited');
-const notes = join(data, 'local-continuations', first.id, 'artifacts', 'RECOVERY.md');
+assert.equal(store.messagesFor(original.id).length, 1);
+const notes = join(data, 'local-continuations', first.id, 'context.md');
 assert.match(readFileSync(notes, 'utf8'), /A locally saved message/);
 const launchScript = readFileSync(join(data, 'launch', first.id + '.sh'), 'utf8');
 assert.ok(launchScript.includes('CODEX_HOME=') && launchScript.includes('AIOS_NO_DEPLOY=1'));
-assert.ok(!launchScript.includes(store.getSession(original.id).codex_uuid));
-await assert.rejects(resumeForOperator(original.id), unavailable);
-assert.equal((await copy()).id, first.id);
+assert.ok(!launchScript.includes(previous.codex_uuid));
+assert.ok(launchScript.includes(notes));
+assert.doesNotMatch(launchScript, /--last|A locally saved message/);
+assert.equal((await resumeForOperator(original.id)).tmux, first.tmux);
 clearInterval(check);
 
-// The next successful original resume does not redirect or remove the local workspace.
+await killSession(original.id);
+writeFileSync(join(first.worktree_path, 'local-change'), 'retained');
 rmSync(cfg);
 store.updateSession(delayed.id, { worktree_path: null });
-store.updateSession(original.id, { worktree_path: null });
-assert.equal((await resumeForOperator(original.id)).id, original.id);
+const later = await resumeForOperator(original.id);
+assert.equal(later.id, original.id);
+assert.equal(later.worktree_path, first.worktree_path);
+assert.equal(readFileSync(join(later.worktree_path, 'local-change'), 'utf8'), 'retained');
 assert.ok(existsSync(notes));
 await waitFor(() => names().includes(store.getSession(delayed.id).tmux), 'automatic recovery after storage reconnects', 30000);
 assert.equal(store.getSession(delayed.id).desired_status, 'waiting');

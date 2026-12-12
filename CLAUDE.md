@@ -51,7 +51,10 @@ argument. (Your own broken tooling you fix directly — that IS system improveme
 - **Reboot survival:** launchd agents start at LOGIN, so the host needs automatic login (FileVault off).
   The mount watcher lets a post-crash image attach run to completion (up to 45 min; a 60s kill restarted
   the APFS scan forever), and the controller can serve local SQLite and isolated continuations while registered remote logs are offline.
-  Keep original aliases intact. Resume wakes the watcher and retries the original session. A separate local continuation requires an explicit choice after storage remains unavailable.
+  Keep original aliases intact. Resume and an explicit Send on a stopped session share a single
+  restart on the owning device. Automatic mount policy allows a bounded reconnect. Manual mode
+  leaves the volume offline. Use available local files and saved messages under the same session
+  and project ID. Preserve the original bindings and never replay old tasks or approvals.
   For archive recovery, `bin/import-device-history.mjs SID NATIVE_UUID SHA256` takes the
   full uncompressed JSONL on stdin. It preserves a device-local copy after checking
   disk headroom, source checksum, in-file identity and exclusive session ownership.
