@@ -1012,7 +1012,10 @@ async function terminalGoalConfirmation(owner, suffix = '') {
   const capture = () => tmux('capture-pane', '-p', '-t', owner.tmux).catch(() => '');
   let screen = await capture();
   // An active turn can briefly clear the composer during a repaint.
-  if (!screen.trim()) { await sleep(40); screen = await capture(); }
+  if (!/^\s*›/m.test(screen) && revision === terminalInputRevisions.get(owner.tmux)) {
+    await sleep(40);
+    screen = await capture();
+  }
   if (revision !== terminalInputRevisions.get(owner.tmux)) return null;
   const draft = terminalGoalObjective(screen);
   return goalConfirmation(owner, draft ? draft + suffix : goalObjective(suffix));

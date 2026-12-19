@@ -8,7 +8,10 @@ export function goalObjective(text) {
 }
 
 export function terminalGoalObjective(screen) {
-  return goalObjective(pendingComposerDraft(screen, { requireFooter: true, maxLines: 120,
+  const tail = cleanAgentScreen(screen).trimEnd().split('\n');
+  const lastPrompt = tail.findLastIndex(line => /^\s*›/.test(line));
+  if (!/^\s*›\s+\/goal\s/.test(tail[lastPrompt] || '') || /enter select · esc back/i.test(tail.at(-1))) return '';
+  return goalObjective(pendingComposerDraft(tail.slice(lastPrompt).join('\n'), { requireFooter: true, maxLines: 120,
     footerPattern: /^\s*(?:gpt-[\w.-]+|\d+% context left)/i })?.text);
 }
 
@@ -40,12 +43,13 @@ export function goalReplacementSelected(screen, objective) {
 // and the same input owner right up to Enter. Never navigate or retry a choice.
 export async function confirmGoalReplacement({ objective, readScreen, isCurrent, pressEnter, pause = sleep }) {
   if (!objective) return false;
+  const deadline = Date.now() + 2600;
   let seen = false;
   for (let attempt = 0; attempt < 20; attempt++) {
     await pause(100);
-    if (!isCurrent()) return false;
+    if (Date.now() > deadline || !isCurrent()) return false;
     const screen = await readScreen();
-    if (!isCurrent()) return false;
+    if (Date.now() > deadline || !isCurrent()) return false;
     if (!goalReplacementSelected(screen, objective)) {
       if (/› 2\. Cancel/.test(cleanAgentScreen(screen).split('\n').slice(-6).join('\n'))) return false;
       seen = false;

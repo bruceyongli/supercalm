@@ -24,6 +24,7 @@ assert.equal(goalObjective('/goal  整理目标 第二步'), goal);
 assert.equal(terminalGoalObjective('› /goal 整理目标 第二步\n\n  GPT-6.1-Sol default\n  tab to queue  Pursuing goal (5s)'), goal);
 assert.equal(terminalGoalObjective('› /goal old\n\n› Ask Codex to do anything\n  GPT-6.1-Sol default'), '');
 assert.equal(terminalGoalObjective('› /goal old'), '');
+assert.equal(terminalGoalObjective('› /goal old\n  gpt-6.1 default\n\n'+narrow), '');
 assert.ok(goalReplacementSelected(wide, goal));
 assert.ok(goalReplacementSelected(narrow, goal));
 assert.equal(goalReplacementSelected(wide, '整理目标第二步'), false);
