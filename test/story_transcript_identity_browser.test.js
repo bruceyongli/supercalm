@@ -15,6 +15,14 @@ const assets = new Map([
   ['/tts-player.js', readFileSync(new URL('web/tts-player.js', root))],
 ]);
 let version = 0;
+const videoPath = '/Users/example/Downloads/中文目录-1234/math.mp4';
+const videoReport = [
+  'Episode finished — `out/ep01/final.mp4`.',
+  '视频 ' + videoPath + '。',
+  '[完整录屏](' + encodeURI(videoPath) + ')',
+  '[other](https://elsewhere.test/remote.mp4)',
+  '```', '/tmp/ignored.mp4', '```',
+].join('\n');
 const fixture = `<!doctype html><meta charset="utf-8"><body><div id="story"></div>
 <script type="module">
   const story = await import('/story-view.js');
@@ -35,7 +43,7 @@ const server = createServer((req, res) => {
       ], meta: { source: 'transcript', file: '/rollouts/fresh.jsonl' } }
       : { ok: true, status: 'working', events: [
         { kind: 'you', ts: 1, body: 'OLDER SIBLING SECRET' },
-        { kind: 'report', ts: 1.5, body: 'Episode finished — `out/ep01/final.mp4`.' },
+        { kind: 'report', ts: 1.5, body: videoReport },
       ], meta: { source: 'transcript', file: '/rollouts/older.jsonl' } };
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ...body, sessionId: 's_concurrent' })); return;
   }
@@ -53,6 +61,10 @@ try {
   assert.equal(await video.getAttribute('preload'), 'metadata');
   assert.notEqual(await video.getAttribute('playsinline'), null);
   assert.notEqual(await video.getAttribute('controls'), null);
+  const paths = await page.locator('video[data-story-video]').evaluateAll(videos =>
+    videos.map(v => new URL(v.src).searchParams.get('path')));
+  assert.deepEqual(paths, ['out/ep01/final.mp4', videoPath], 'plain Unicode paths and encoded Markdown links resolve to one full video path');
+  assert.equal(await page.locator('button[data-story-file]').last().getAttribute('data-story-file'), videoPath);
   await page.evaluate(async () => {
     await fetch('/advance');
     await window.__story.refreshStory({ quiet: false });

@@ -57,6 +57,7 @@ import { bindCodexLaunchTranscript } from './codex_transcript_binding.js';
 import { findClaudeLog, claudeResumeId } from './claude_transcripts.js';
 import { createClaudeInputReceipt } from './claude_input_receipt.js';
 import { createCodexInputReceipt } from './codex_input_receipt.js';
+import { goalObjective, terminalGoalObjective, confirmGoalReplacement } from './codex_goal.js';
 import { codexPaste } from './codex_composer.js';
 import { skipCodexUpdate } from './codex_update_prompt.js';
 import { stashClaudeComposer, normalizeClaudeInputScreen, CLAUDE_COMPOSER_FOOTER, claudePaste, claudePasteReady } from './claude_composer.js';
@@ -168,6 +169,9 @@ duplicate operator questions. This naming rule does not grant permission to spaw
 
 All disposable files, QA screenshots, downloads, and test output must go under $AIOS_SESSION_TMPDIR.
 Anything the operator needs to open after the session belongs under $AIOS_SESSION_ARTIFACTS instead.
+Link each deliverable using its full expanded artifact path in the report. If you also export a
+copy to Downloads, keep the Story link pointed at the session artifact. For HTML reports, keep
+relative assets with the page in a dedicated subfolder and link the entry page.
 Never create ad-hoc files or folders directly in $HOME. AIOS provides these dedicated locations and
 sweeps them when a session ends; create permanent projects through AIOS rather than under home yourself.
 Reuse an existing repository through an isolated git worktree instead of cloning the same repo for
@@ -983,7 +987,38 @@ function markRawInput(name) {
   terminalInputRevisions.set(name, (terminalInputRevisions.get(name) || 0) + 1);
 }
 
-async function sendTextUnlocked(name, text, { requireOperatorTarget = false, menuAnswer = false, allowActive = false, replacePendingDraft = false, claudeTranscript = null, tool = null } = {}) {
+// Only arm this for an operator-submitted goal. A new keystroke, another
+// submission, a stop or a session rebind invalidates the pending confirmation.
+function goalConfirmation(owner, objective) {
+  if (!objective || owner?.tool !== 'codex') return null;
+  const { id, tmux: name, codex_uuid } = owner;
+  const revision = terminalInputRevisions.get(name);
+  const isCurrent = () => {
+    const session = store.getSession(id);
+    return terminalInputRevisions.get(name) === revision && session?.tmux === name
+      && session.codex_uuid === codex_uuid && session.runtime_status !== 'stopping'
+      && !remoteSession(session) && !session.execution_dormant;
+  };
+  return () => confirmGoalReplacement({
+    objective, isCurrent,
+    readScreen: () => tmux('capture-pane', '-p', '-t', name),
+    pressEnter: () => exec(TMUX, ['send-keys', '-t', name, 'Enter'], X),
+  }).catch(() => false); // Leave a native choice visible if observation fails.
+}
+
+async function terminalGoalConfirmation(owner, suffix = '') {
+  if (owner?.tool !== 'codex') return null;
+  const revision = terminalInputRevisions.get(owner.tmux);
+  const capture = () => tmux('capture-pane', '-p', '-t', owner.tmux).catch(() => '');
+  let screen = await capture();
+  // An active turn can briefly clear the composer during a repaint.
+  if (!screen.trim()) { await sleep(40); screen = await capture(); }
+  if (revision !== terminalInputRevisions.get(owner.tmux)) return null;
+  const draft = terminalGoalObjective(screen);
+  return goalConfirmation(owner, draft ? draft + suffix : goalObjective(suffix));
+}
+
+async function sendTextUnlocked(name, text, { operatorGoal = false, requireOperatorTarget = false, menuAnswer = false, allowActive = false, replacePendingDraft = false, claudeTranscript = null, tool = null } = {}) {
   assertStorageSessionAvailable(store.getSessionByTmux(name)?.id);
   markRawInput(name); // another programmatic send also invalidates ownership of an older paste
   const codexComposer = requireOperatorTarget && !menuAnswer && tool === 'codex';
@@ -1081,6 +1116,13 @@ async function sendTextUnlocked(name, text, { requireOperatorTarget = false, men
       ...(claudeComposer ? { draftMaxLines, draftFooterPattern, strictComposer: true } : {}) });
     if (!inputTarget.ready) return { accepted: false, reason: inputTarget.reason, pendingDraft: inputTarget.draft || '' };
   }
+  const confirmGoal = operatorGoal && codexComposer && !askMenuTypeDigit(screen)
+    ? goalConfirmation(owner, goalObjective(text)) : null;
+  if (confirmGoal && inputTarget?.target === 'existing-draft') {
+    if (!inputUnchanged()) return { accepted: false, reason: 'input-changed' };
+    await exec(TMUX, ['send-keys', '-t', name, 'Enter'], X);
+    return { accepted: true, submittedExisting: true, goalReplaced: await confirmGoal() };
+  }
   if (inputTarget?.target === 'existing-draft') {
     // A prior attempt reached Claude's composer but its Enter did not land. Do not erase and retype the
     // same text; submit the settled native draft directly. This is delivery, not a duplicate message.
@@ -1117,7 +1159,9 @@ async function sendTextUnlocked(name, text, { requireOperatorTarget = false, men
     if (!receipt.accepted) return { ...retainSubmission(receipt), replacedDraft: inputTarget?.target === 'replace-draft' ? inputTarget.draft : '' };
   } else {
     await sleep(SUBMIT_DELAY_MS);
+    if (confirmGoal && !inputUnchanged()) return { accepted: false, reason: 'input-changed' };
     await exec(TMUX, ['send-keys', '-t', name, 'Enter'], X);
+    if (confirmGoal) receipt.goalReplaced = await confirmGoal();
   }
   // If this answer completed a multi-question ask, the TUI is now parked on its "✔ Submit" step —
   // confirm it so the answers actually reach the agent (see askSubmitStepPending above). One extra
@@ -1142,14 +1186,16 @@ const KEYMAP = {
   space: 'Space', backspace: 'BSpace', delete: 'DC', 'ctrl-c': 'C-c',
   'ctrl-d': 'C-d', 'ctrl-r': 'C-r', 'ctrl-z': 'C-z', 'ctrl-u': 'C-u',
 };
-export async function sendKey(name, key) {
+export async function sendKey(name, key, { operator = false } = {}) {
   const owner = store.getSessionByTmux(name);
   assertExecutionAvailable(owner?.id);
   if (remoteSession(owner)) return executionRequest(owner, '/key', { method: 'POST', body: { key } });
   assertStorageSessionAvailable(store.getSessionByTmux(name)?.id);
   markRawInput(name);
   const k = KEYMAP[String(key).toLowerCase()] || key;
+  const confirmGoal = operator && k === 'Enter' ? await terminalGoalConfirmation(owner) : null;
   await exec(TMUX, ['send-keys', '-t', name, k], X);
+  if (confirmGoal) void confirmGoal();
 }
 
 // Send raw bytes from the interactive terminal straight to the pane PTY. xterm's onData already
@@ -1163,7 +1209,11 @@ export async function sendRaw(name, data) {
   if (remoteSession(owner)) return executionRequest(owner, '/type', { method: 'POST', body: { data } });
   assertStorageSessionAvailable(store.getSessionByTmux(name)?.id);
   markRawInput(name);
+  // The browser may batch the last printable characters with Return.
+  const confirmGoal = /^[^\x00-\x1f\x7f]*\r$/.test(data)
+    ? await terminalGoalConfirmation(owner, data.slice(0, -1)) : null;
   await exec(TMUX, ['send-keys', '-t', name, '-l', '--', data], X);
+  if (confirmGoal) void confirmGoal();
 }
 
 // ---------------------------------------------------------------------------
@@ -4226,6 +4276,7 @@ async function deliverReplyNow(sid, text, { source = 'text', attachments = 0, se
       store.addEvent(sid, 'input-delivery', {
         source, accepted: receipt?.accepted === true, verified: receipt?.verified === true,
         attempts: receipt?.attempts ?? null, reason: receipt?.reason || null,
+        ...(receipt?.goalReplaced ? { goalReplaced: true } : {}),
         receipt: receipt?.receipt || null, queued: !!receipt?.queued,
         phase: receipt?.phase || null, trace: receipt?.trace || [],
         elapsed_ms: now() - deliveryStarted,
@@ -4247,6 +4298,7 @@ async function deliverReplyNow(sid, text, { source = 'text', attachments = 0, se
   } else {
     const delivered = await sendText(s.tmux, text, {
       requireOperatorTarget: true,
+      operatorGoal: !providerRetry && ['text', 'text+attachments', 'phone', 'phone+attachments', 'operator', 'voice'].includes(source),
       allowActive: s.status === 'working',
       tool: s.tool,
       claudeTranscript: s.tool === 'claude' ? s.claude_transcript : null,
@@ -4507,7 +4559,7 @@ route('POST', '/api/session/:id/key', async (req, res, { id: sid }) => {
   if (!s) return json(res, 404, { error: 'no such session' });
   const b = await readJson(req);
   if (!b.key) return json(res, 400, { error: 'key required' });
-  await sendKey(s.tmux, b.key);
+  await sendKey(s.tmux, b.key, { operator: true });
   noteTerminalActivity(sid);
   json(res, 200, { ok: true });
 });

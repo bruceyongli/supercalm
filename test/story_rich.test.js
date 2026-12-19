@@ -344,7 +344,7 @@ const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 const storyView = read('web/story-view.js');
 assert.ok(storyView.includes("rich ? ' md' : ''") && storyView.includes('renderMarkdown(bodyText, { linkHref })'),
   'story view renders report/note bodies through common.js renderMarkdown');
-assert.ok(storyView.includes('storyVideoPreviews(bodyText)')
+assert.ok(storyView.includes('storyVideoPreviews(videoPaths)')
     && storyView.includes('data-story-video=')
     && storyView.includes('controls playsinline preload="metadata"'),
   'story reports turn local video references into responsive, non-autoplaying inline players');
@@ -381,7 +381,8 @@ assert.ok(/story-head[\s\S]{0,300}data-story-latest/.test(storyView)
 {
   const svSrc = read('web/story-view.js');
   assert.ok(/const src = r\.meta\?\.source \|\| 'transcript'/.test(svSrc)
-      && /const identity = `\$\{src\}\|\$\{r\.meta\?\.file \|\| ''\}`/.test(svSrc)
+      && svSrc.includes("const responseStoryIdentity = meta => `${meta?.source || 'transcript'}|${meta?.file || meta?.binding || ''}`")
+      && svSrc.includes('const identity = responseStoryIdentity(r.meta)')
       && /storyIdentity && identity !== storyIdentity/.test(svSrc),
     'story view replaces the feed when source or transcript-file identity changes');
   assert.ok(/storySource = null/.test(svSrc) && /storyIdentity = null/.test(svSrc), 'source identity tracking resets on session switch');

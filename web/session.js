@@ -3238,7 +3238,9 @@ async function openFileViewer(rawPath) {
     const r = await fetch(`api/session/${requestToken.id}/file?path=${encodeURIComponent(rel)}`, { signal: requestToken.signal });
     requestScope.guard(requestToken);
     if (r.ok) meta = await r.json();
-    else errText = r.status === 403 ? 'That file is outside this session’s approved project, worktree, or artifact paths.' : r.status === 404 ? 'File not found (the agent may not have written it yet, or it lives in another repo).' : `Could not open (HTTP ${r.status}).`;
+    else if (r.status === 403) errText = 'This session cannot access that path (HTTP 403). Ask the agent to share a link from its session artifacts.';
+    else if (r.status === 404) errText = 'The session could not find a file at this path (HTTP 404). Check the full path in the report.';
+    else errText = `Could not open (HTTP ${r.status}).`;
   } catch (error) {
     if (isSessionAbort(error)) return;
     errText = 'Could not reach the server.';

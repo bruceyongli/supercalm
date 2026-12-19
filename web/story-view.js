@@ -296,33 +296,8 @@ function writeStoryCache(id, payload) { try { const s = JSON.stringify({ ...payl
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const STORY_VIDEO_EXT_RX = /\.(?:mp4|m4v|mov|webm|ogv)$/i;
 
-function storyVideoReferences(markdown) {
-  let text = String(markdown || '').replace(/```[\s\S]*?```/g, '');
-  const candidates = [];
-  text = text.replace(/`([^`\r\n]+)`/g, (match, code) => {
-    if (!/\s/.test(code)) candidates.push(code);
-    return ' ';
-  });
-  text = text.replace(/\[[^\]]*\]\(([^)\s]+)\)/g, (match, href) => {
-    candidates.push(href);
-    return ' ';
-  });
-  for (const match of text.matchAll(/(?:file:\/\/|https?:\/\/|~\/|\/|\.{1,2}\/)?[\w@.+~-]+(?:\/[\w@.+~-]+)*\.(?:mp4|m4v|mov|webm|ogv)(?:[?#][^\s<>"'`)]+)?/gi)) {
-    candidates.push(match[0]);
-  }
-  const paths = [];
-  for (const candidate of candidates) {
-    const path = localFilePath(candidate);
-    const extensionPath = String(path || '').split(/[?#]/)[0];
-    if (!path || !STORY_VIDEO_EXT_RX.test(extensionPath) || paths.includes(path)) continue;
-    paths.push(path);
-    if (paths.length >= 3) break;
-  }
-  return paths;
-}
-
-function storyVideoPreviews(markdown) {
-  return storyVideoReferences(markdown).map((path) => {
+function storyVideoPreviews(paths) {
+  return [...paths].map((path) => {
     const src = `api/session/${encodeURIComponent(sid)}/file?path=${encodeURIComponent(path)}&raw=1`;
     const name = path.split('/').filter(Boolean).pop() || path;
     return `
@@ -539,7 +514,9 @@ function eventHtml(ev, i, previewVideo = false) {
   const bodyText = ev.body || ev.text || '';
   const shot = ev.shotRef ? `api/session/${encodeURIComponent(sid)}/story/image?ref=${encodeURIComponent(ev.shotRef)}` : ev.shot;
   const rich = ev.kind === 'report' || ev.kind === 'note';
-  const videosHtml = previewVideo ? storyVideoPreviews(bodyText) : '';
+  // Collect the same resolved destinations as the report anchors. A separate
+  // ASCII scan could silently turn a Unicode path into a relative suffix.
+  const videoPaths = previewVideo ? new Set() : null;
   // Attachment previews render INSIDE the operator's bubble — one send, one bubble (operator: the
   // image "should be previewed in the story view with the user request"). Basenames come from the
   // parser; the attachment route serves only this session's own upload dir.
@@ -557,9 +534,14 @@ function eventHtml(ev, i, previewVideo = false) {
     const matches = (ev.attachments || []).filter(a => a.path === path || a.name === path.replace(/^\.\//, ''));
     const upload = matches.length === 1 ? matches[0] : null;
     if (upload) linkedUploads.add(upload.path);
-    return fileHref(upload?.path || path);
+    const destination = upload?.path || path;
+    if (videoPaths && videoPaths.size < 3 && STORY_VIDEO_EXT_RX.test(destination)) {
+      videoPaths.add(destination);
+    }
+    return fileHref(destination);
   };
   const linkedBody = rich ? renderMarkdown(bodyText, { linkHref }) : renderLinkedText(bodyText, { linkHref });
+  const videosHtml = videoPaths ? storyVideoPreviews(videoPaths) : '';
   // Files not already linked in the operator's text remain accessible, including
   // names with spaces. Images retain their existing inline previews.
   const uploads = (ev.attachments || []).filter(a => !linkedUploads.has(a.path)
