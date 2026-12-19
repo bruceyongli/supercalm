@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, readlinkSync, rmSync } from 'node:fs';
+import { realpathSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, readlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const root = mkdtempSync(join(tmpdir(), 'resume-input-'));
+// Use the same physical path as the verified device checkout and native CLI (macOS /tmp is an alias).
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'resume-input-')));
 const data = join(root, 'data'), project = join(root, 'project'), rollouts = join(root, 'rollouts');
 const mount = join(root, 'missing', 'archive'), worktree = join(root, 'offline-tree');
 const stateFile = join(root, 'state.json'), trace = join(root, 'trace'), wrapper = join(root, 'tmux');
