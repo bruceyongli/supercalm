@@ -216,6 +216,8 @@ try {
   console.log('PASS same-session send, offline archive, stopped model selection, duplicate receipts, exact native resume, history and Stop');
 } finally {
   store?.db.close();
-  rmSync(root, { recursive: true, force: true });
+  // An in-flight capture-pane subprocess can append its last trace between
+  // unlink and rmdir. Retry teardown briefly, still fail on persistent errors.
+  rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }
 process.exit(0);
