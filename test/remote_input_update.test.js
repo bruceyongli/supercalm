@@ -56,17 +56,18 @@ try {
   const cases = [
     { id: 's_remote_update', uuid: '11111111-2222-4333-8444-555555555551' },
     { id: 's_remote_skip', uuid: '11111111-2222-4333-8444-555555555552' },
+    { id: 's_remote_paused', uuid: '11111111-2222-4333-8444-555555555553', mode: 'codex-paused' },
   ];
-  for (const { id, uuid } of cases) {
+  for (const { id, uuid, mode = 'codex-update' } of cases) {
     const fixture = fileURLToPath(new URL('./fixtures/submit_agent_tui.mjs', import.meta.url));
     const args = ['new-session', '-d', '-s', id, '-x', '100', '-y', '50', process.execPath,
-      fixture, join(scratch, `${id}.ndjson`), 'codex-update', 'codex', process.env.AIOS_CODEX_HISTORY_FILE, uuid];
+      fixture, join(scratch, `${id}.ndjson`), mode, 'codex', process.env.AIOS_CODEX_HISTORY_FILE, uuid];
     await new Promise((resolve, reject) => {
       const tui = spawn(wrapper, args, { stdio: 'ignore' });
       tui.on('error', reject); tui.on('exit', code => code === 0 ? resolve() : reject(Error(`tmux ${code}`)));
     });
     for (let n = 0; ; n++) {
-      if ((await exec(wrapper, ['capture-pane', '-p', '-t', id])).stdout.includes('esc skip')) break;
+      if ((await exec(wrapper, ['capture-pane', '-p', '-t', id])).stdout.includes(mode === 'codex-paused' ? 'esc back' : 'esc skip')) break;
       assert.ok(n < 60, 'private update modal ready'); await new Promise(resolve => setTimeout(resolve, 50));
     }
     store.createSession({ id, project_id: 'p_remote_release', tool: 'codex', tmux: id });
@@ -198,6 +199,16 @@ try {
     receiptOnOwner: receipt.body.accepted, releaseContractOnOwner: true, registeredRepositories: releaseContext.project_repository_paths.length,
     durableStoryOnOwner: true, nativeConsumptionInStory: true, compactionReports: 0,
     wrongDeviceTmuxCalls: 0, liveSessionsTouched: false }));
+  const next = { text: '检查试卷错题', client_message_id: 'remote-after-paused-goal' };
+  const sendNext = () => request('/api/session/s_remote_paused/input', next);
+  const delivered = await Promise.all([sendNext(), sendNext()]);
+  assert.ok(delivered.every(r => r.status === 200), JSON.stringify(delivered));
+  assert.equal((await sendNext()).body.duplicate, true);
+  const pausedTrace = readFileSync(join(scratch, 's_remote_paused.ndjson'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(pausedTrace.filter(e => e.event === 'update-key').map(e => [e.stage, e.data]), [['prompt', '\x1b']]);
+  assert.deepEqual(pausedTrace.filter(e => e.event === 'paste').map(e => e.text), [next.text]);
+  assert.deepEqual(pausedTrace.filter(e => e.event === 'accepted').map(e => e.text), [next.text]);
+  assert.equal(JSON.parse(store.eventsFor(cases[2].id, 20).find(e => e.type === 'input-delivery').payload).receipt, 'codex-native-history');
   console.log('remote_input_update: passed');
 } catch (error) { console.error(logs); throw error; }
 finally {

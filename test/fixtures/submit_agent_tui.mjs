@@ -7,7 +7,7 @@ let stashed = '';
 let attempts = 0;
 let last = '';
 let pasteNumber = 0;
-let updateStage = mode === 'codex-update' ? 'prompt' : null;
+let updateStage = mode === 'codex-update' || mode === 'codex-paused' ? 'prompt' : null;
 const folded = mode === 'claude-folded-paste' || mode === 'claude-image-paste';
 const foldedDisplay = () => mode === 'claude-image-paste'
   ? `[Image #${pasteNumber * 3 + 11}] [Image #${pasteNumber * 3 + 12}][Pasted text #${pasteNumber * 3 + 13} +4 lines]`
@@ -17,7 +17,11 @@ const hint = mode === 'claude-long-ghost' || mode === 'claude-ghost'
   ? '\x1b[2mkeep iterating, report iteration 15 when it\'s done\x1b[0m'
   : family === 'claude' ? '' : 'Ask Codex to do anything';
 const footer = family === 'claude' ? '⏵⏵ bypass permissions on (shift+tab to cycle)' : 'GPT-6-Astra xhigh · /tmp/delivery-test';
-const render = (display = input) => process.stdout.write(updateStage === 'prompt'
+const render = (display = input) => process.stdout.write(updateStage === 'prompt' && mode === 'codex-paused'
+  ? '\x1b[2J\x1b[1;1H            Resume paused goal?\r\n            Goal: previous goal\r\n› Ask Codex to do anything\r\n'
+    + '  GPT-6-Astra high\r\n          › 1. Resume goal   Mark it active and continue when idle\r\n'
+    + '            2. Leave paused  Keep it paused; use /goal resume later\r\n\r\n            enter select · esc back\r\n'
+  : updateStage === 'prompt'
   ? '\x1b[2J\x1b[1;1H  Update available · 0.164.0 → 0.167.0\r\n  Release notes: https://github.com/openai/codex/releases/latest\r\n\r\n› 1. Update now (runs `npm install -g @openai/codex`)\r\n  2. Skip\r\n  3. Skip until next version\r\n\r\n  enter continue · esc skip\r\n'
   : updateStage === 'loading' ? '\x1b[2J\x1b[1;1HLoading session…\r\n'
   : mode === 'question'

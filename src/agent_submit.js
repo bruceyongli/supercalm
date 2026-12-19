@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { cleanAgentScreen, codexComposerPlaceholder } from './agent_input_ready.js';
+import { cleanAgentScreen, codexComposerPlaceholder, codexInputOverlay } from './agent_input_ready.js';
 import { terminalQuestionPrompt } from './detect_classify.js';
 
 // One owner for clear/paste/submit. Raw terminal input is not queued; its revision invalidates
@@ -63,6 +63,8 @@ export function createAgentSubmission({
       }
       const screen = await readScreen().catch(() => '');
       if (!inputUnchanged()) { transition('interrupted'); return result({ reason: 'input-changed' }); }
+      const overlay = codexInputOverlay(screen);
+      if (overlay) { transition('interrupted'); return result({ reason: overlay }); }
       const view = observeComposer(screen, { draftFooterPattern });
       // Do not select a new permission/recovery prompt which replaced the composer. Quoted choices
       // within a live composer aren't a modal. A native receipt above still wins after manual Enter.

@@ -5,6 +5,15 @@ export function cleanAgentScreen(screen) {
   return String(screen || '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
 }
 
+// A centered Codex popup leaves the composer and model name visible at the edges.
+// Its bottom key hints own Enter even when the background looks ready for input.
+export function codexInputOverlay(screen) {
+  const footer = cleanAgentScreen(screen).trimEnd().split('\n').at(-1);
+  if (/Browsing transcript.*rewind.*esc back/i.test(footer)) return 'codex-transcript';
+  if (/enter select\s*·\s*esc back/i.test(footer)) return 'codex-selection';
+  return null;
+}
+
 export function askMenuTypeDigit(screen) {
   const lines = cleanAgentScreen(screen).split('\n').slice(-32);
   const footer = lines.findLastIndex(line => /Enter to select|to navigate/.test(line));
@@ -112,6 +121,7 @@ export function pendingDraftMatches(pending, requested, wrappedLines = [], { pre
 }
 
 export function agentInputReady(screen, { completeComposer = false, footerPattern = null } = {}) {
+  if (codexInputOverlay(screen)) return false;
   const clean = cleanAgentScreen(screen);
   const tail = clean.split('\n').slice(-24);
   const claudeFooter = footerPattern || /(?:bypass permissions|accept edits|plan mode|shift\+tab|⏸|← for agents)/i;
@@ -145,6 +155,8 @@ export function agentInputReady(screen, { completeComposer = false, footerPatter
 // bytes is not delivery proof: startup/compaction screens and Claude's post-resume modal consume keys
 // without creating a user turn. The operator-input path uses this gate before it reports HTTP success.
 export function operatorInputDisposition(screen, { menuAnswer = false, allowActive = false, draftMaxLines = 24, strictComposer = false, draftFooterPattern = null } = {}) {
+  const overlay = codexInputOverlay(screen);
+  if (overlay) return { ready: false, reason: overlay };
   // A live input target at the bottom (empty composer, choice form, or pending draft) outranks
   // transient words such as "Loading session" that may still be visible in scrollback above it.
   if (agentInputReady(screen, { completeComposer: strictComposer, footerPattern: draftFooterPattern })) return { ready: true, target: 'composer' };
@@ -181,6 +193,10 @@ export function operatorInputPlan(screen, requested, opts = {}) {
 
 export function operatorInputBlockMessage(reason) {
   switch (reason) {
+    case 'codex-selection':
+      return 'Codex is showing a menu. Close it in Terminal and send again. Your draft was kept.';
+    case 'codex-transcript':
+      return 'Codex is browsing the transcript. Press Esc in Terminal to return to the input box and send again. Your draft was kept.';
     case 'submit-unconfirmed':
       return 'The agent has not confirmed submission. Your message is kept here; it was not marked as sent.';
     case 'input-changed':

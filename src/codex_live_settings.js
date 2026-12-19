@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { observeComposer } from './agent_submit.js';
-import { cleanAgentScreen } from './agent_input_ready.js';
+import { cleanAgentScreen, codexInputOverlay } from './agent_input_ready.js';
 
 // New Codex may render "default" briefly before its model catalog is ready.
 // This identifies the composer but is never a receipt for an explicit effort.
@@ -11,6 +11,7 @@ const safeEffort = /^(minimal|low|medium|high|xhigh|max|ultra)$/;
 // Only the status line BELOW the latest input marker is a receipt. Previous
 // commands, tips, user prose and even previous successful changes are not.
 export function settingsFrame(screen) {
+  if (codexInputOverlay(screen)) return {ready:false, reason:'menu'};
   const lines = cleanAgentScreen(screen).trimEnd().split('\n');
   const prompt = lines.findLastIndex(line => /^\s*›(?:\s|$)/.test(line));
   const tail = lines.slice(prompt + 1);

@@ -57,7 +57,7 @@ import { bindCodexLaunchTranscript } from './codex_transcript_binding.js';
 import { findClaudeLog, claudeResumeId } from './claude_transcripts.js';
 import { createClaudeInputReceipt } from './claude_input_receipt.js';
 import { createCodexInputReceipt } from './codex_input_receipt.js';
-import { goalObjective, terminalGoalObjective, confirmGoalReplacement } from './codex_goal.js';
+import { goalObjective, terminalGoalObjective, confirmGoalReplacement, prepareCodexComposer } from './codex_goal.js';
 import { codexPaste } from './codex_composer.js';
 import { skipCodexUpdate } from './codex_update_prompt.js';
 import { stashClaudeComposer, normalizeClaudeInputScreen, CLAUDE_COMPOSER_FOOTER, claudePaste, claudePasteReady } from './claude_composer.js';
@@ -96,7 +96,7 @@ import {
   sessionStoragePaths,
   sweepSessionStorage,
 } from './session_storage.js';
-import { agentInputReady, askMenuTypeDigit, operatorInputBlockMessage, operatorInputPlan, pendingComposerDraft } from './agent_input_ready.js';
+import { agentInputReady, askMenuTypeDigit, codexInputOverlay, operatorInputBlockMessage, operatorInputPlan, pendingComposerDraft } from './agent_input_ready.js';
 import { serializeAgentInput, createAgentSubmission } from './agent_submit.js';
 import { settingsFrame } from './codex_live_settings.js';
 import { createCodexSettingsQueue } from './codex_settings_queue.js';
@@ -906,7 +906,7 @@ async function waitForAgentInput(name, timeoutMs = RESUME_INPUT_READY_MS, operat
     // A clean native home can show a trust selector first. Leave it to the existing
     // confirmation loop and hold the message until the real composer appears.
     const confirming = ['auto', 'full'].includes(operator?.autonomy) && trustConfirmKeys(screen);
-    if (!confirming && (agentInputReady(screen) || operator && (pendingComposerDraft(screen, { requireFooter: true }) || terminalQuestionPrompt(screen)))) {
+    if (!confirming && (agentInputReady(screen) || operator && (codexInputOverlay(screen) || pendingComposerDraft(screen, { requireFooter: true }) || terminalQuestionPrompt(screen)))) {
       if (!operator) return true;
       const cmd = await paneCmd(name);
       if (cmd && !SHELLS.has(cmd)) return true;
@@ -1058,13 +1058,15 @@ async function sendTextUnlocked(name, text, { operatorGoal = false, requireOpera
   try {
     screen = await readInputScreen();
   } catch {}
+  const initialOverlay = codexInputOverlay(screen);
+  if (initialOverlay && !codexComposer) return { accepted: false, reason: initialOverlay };
   // Claude's session-feedback survey ("How is Claude doing…? 1: Bad … 0: Dismiss") swallows
   // keystrokes ahead of the composer — replies typed under it sat unsubmitted for hours. If it's
   // showing in the live tail (bottom lines ONLY — survey wording quoted higher up in a transcript
   // must not trigger; an ambient detect-gate version of this typed 258 stray '0's into the session
   // that quoted it), dismiss it, then re-capture for the menu check below. A false match here
   // self-heals: the identified draft is cleared/stashed before the real text is typed.
-  if (CLAUDE_SURVEY_RX.test(stripAnsi(screen || '').split('\n').slice(-12).join('\n'))) {
+  if (!initialOverlay && CLAUDE_SURVEY_RX.test(stripAnsi(screen || '').split('\n').slice(-12).join('\n'))) {
     await exec(TMUX, ['send-keys', '-t', name, '0'], X);
     await sleep(250);
     try {
@@ -1074,7 +1076,7 @@ async function sendTextUnlocked(name, text, { operatorGoal = false, requireOpera
   // Story renders native trust choices as buttons. When its exact visible label comes back through
   // the shared input route, navigate the live menu relative to the option Claude ACTUALLY highlights
   // instead of trying to paste prose into a raw-mode selector (or blindly pressing its default).
-  const terminalPrompt = terminalQuestionPrompt(screen);
+  const terminalPrompt = codexInputOverlay(screen) ? null : terminalQuestionPrompt(screen);
   const wantedChoice = String(text || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const terminalChoice = terminalPrompt?.options?.find((option) => option.label.toLowerCase() === wantedChoice);
   if (requireOperatorTarget && terminalChoice?.keys?.length) {
@@ -1103,7 +1105,7 @@ async function sendTextUnlocked(name, text, { operatorGoal = false, requireOpera
       pressEscape: () => exec(TMUX, ['send-keys', '-t', name, 'Escape'], X),
       isReady: view => {
         const target = operatorInputPlan(view, text, { allowActive, replacePendingDraft });
-        return target.ready || target.reason === 'pending-draft' || !!terminalQuestionPrompt(view);
+        return target.ready || target.reason === 'pending-draft' || !!codexInputOverlay(view) || !!terminalQuestionPrompt(view);
       },
     });
     screen = prepared.screen;
@@ -1112,6 +1114,12 @@ async function sendTextUnlocked(name, text, { operatorGoal = false, requireOpera
       if (sid) store.addEvent(sid, 'codex-update-skipped', { from: prepared.prompt.from, to: prepared.prompt.to, source: 'operator-send' });
     }
     if (prepared.reason) return { accepted: false, reason: prepared.reason };
+  }
+  if (codexComposer && codexInputOverlay(screen)) {
+    const prepared = await prepareCodexComposer({ screen, readScreen: readInputScreen, inputUnchanged,
+      pressEscape: () => exec(TMUX, ['send-keys', '-t', name, 'Escape'], X) });
+    if (prepared.reason) return { accepted: false, reason: prepared.reason };
+    screen = prepared.screen;
   }
   let inputTarget = null;
   if (requireOperatorTarget) {
@@ -1162,7 +1170,8 @@ async function sendTextUnlocked(name, text, { operatorGoal = false, requireOpera
     if (!receipt.accepted) return { ...retainSubmission(receipt), replacedDraft: inputTarget?.target === 'replace-draft' ? inputTarget.draft : '' };
   } else {
     await sleep(SUBMIT_DELAY_MS);
-    if (confirmGoal && !inputUnchanged()) return { accepted: false, reason: 'input-changed' };
+    const overlay = codexInputOverlay(await readInputScreen());
+    if (overlay || !inputUnchanged()) return { accepted: false, reason: overlay || 'input-changed' };
     await exec(TMUX, ['send-keys', '-t', name, 'Enter'], X);
     if (confirmGoal) receipt.goalReplaced = await confirmGoal();
   }
@@ -4314,7 +4323,10 @@ async function deliverReplyNow(sid, text, { source = 'text', attachments = 0, se
       try { store.addEvent(sid, 'composer-draft-archived', { text: delivered.replacedDraft, displaced_by: source }); } catch {}
     }
     if (delivered?.accepted === false) {
-      if (clientMessageId && delivered.nativeCursor) {
+      // A popup that intercepted the paste before the first Enter cannot have submitted
+      // it. Let a deliberate retry re-check the composer, including an existing draft.
+      const blockedBeforeEnter = delivered.attempts === 0 && ['codex-selection', 'codex-transcript'].includes(delivered.reason);
+      if (clientMessageId && delivered.nativeCursor && !blockedBeforeEnter) {
         store.addEvent(sid, 'input-unconfirmed', { clientMessageId, text, source, cursor: delivered.nativeCursor });
         if (delivered.retrySubmission) {
           pendingSubmissionRetries.set(`${sid}|${clientMessageId}`, delivered.retrySubmission);
