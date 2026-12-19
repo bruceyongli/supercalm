@@ -26,6 +26,8 @@ assert.equal(terminalGoalObjective('› /goal old\n\n› Ask Codex to do anythin
 assert.equal(terminalGoalObjective('› /goal old'), '');
 assert.ok(goalReplacementSelected(wide, goal));
 assert.ok(goalReplacementSelected(narrow, goal));
+assert.equal(goalReplacementSelected(wide, '整理目标第二步'), false);
+assert.equal(goalReplacementSelected(wide.replace('第二步', '…'), goal), false);
 const cancel = narrow.replace('› 1.', '  1.').replace('  2.', '› 2.');
 for (const invalid of [wide.replace('第二步', '其他'), narrow.replace('Replace goal?', 'Resume paused goal?'),
   wide + '\n› Ask Codex to do anything\n  gpt-6.1', cancel, '', narrow.replace('2. Cancel', '2. Approve')]) {

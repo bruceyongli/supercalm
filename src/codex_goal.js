@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { cleanAgentScreen, pendingComposerDraft } from './agent_input_ready.js';
+import { cleanAgentScreen, pendingComposerDraft, pendingDraftMatches } from './agent_input_ready.js';
 
 export function goalObjective(text) {
   const value = /^\/goal\s+([\s\S]+)$/.exec(String(text || '').trim())?.[1].trim();
@@ -28,8 +28,12 @@ export function goalReplacementSelected(screen, objective) {
   if (selected < 2 || !/^2\. Cancel(?:\s+Keep the current goal)?$/.test(panel[selected + 1])) return false;
   if (panel.at(-1) !== 'enter select · esc back' || selected + 2 >= panel.length ||
       panel.slice(selected + 2, -1).some(line => line && line !== '…')) return false;
-  const visible = panel.slice(1, selected).join('').slice('New objective:'.length);
-  return visible.replace(/\s/g, '') === objective.replace(/\s/g, '');
+  const lines = [panel[1].slice('New objective:'.length).trim(), ...panel.slice(2, selected)].filter(Boolean);
+  const visible = lines.join(' ');
+  // Only breaks introduced by wrapping may disappear. A clipped objective
+  // cannot prove ownership, even when the visible prefix matches.
+  if (visible.endsWith('…') && !objective.endsWith('…')) return false;
+  return pendingDraftMatches(visible, objective, lines);
 }
 
 // One bounded observation per operator submission. Require two matching frames
