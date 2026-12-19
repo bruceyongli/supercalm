@@ -74,11 +74,24 @@ export function isFileReference(value, currentHostname = globalThis.location?.ho
   return path.includes('/') || hasKnownFileExtension(path) || /^(?:README|LICENSE|Dockerfile|Makefile|\.env|\.gitignore)$/i.test(path);
 }
 
+// Finder paths in reports often use the localized folder name and arrows.
+// Keep their printed span for xterm, but carry the full path to the file API.
+export function* downloadBreadcrumbs(text) {
+  const rx = /[「『“"`']((?:下载|下載|Downloads)\s*→[^「」『』“”"`'\r\n\x00]{1,1024})[」』”"`']/gu;
+  for (const m of text.matchAll(rx)) {
+    const parts = m[1].split('→').slice(1).map(part => part.trim());
+    if (parts.some(part => !part || part.startsWith('.') || /[\\/:#?%]/.test(part))) continue;
+    if (!hasKnownFileExtension(parts.at(-1))) continue;
+    yield { text: m[1], index: m.index + 1, target: '~/Downloads/' + parts.join('/') };
+  }
+}
+
 // Shared lexical coverage for terminal output and text/Markdown reports. Quoted
 // paths can contain spaces; bare paths stop at whitespace. Keep exact offsets so
 // the terminal provider can map Unicode text back to real screen cells.
 export function fileReferences(value) {
   const text = String(value || ''), found = [];
+  for (const ref of downloadBreadcrumbs(text)) found.push(ref);
   const add = (raw, index, target = null) => {
     const clean = cleanFileReference(raw);
     const destination = target || clean;

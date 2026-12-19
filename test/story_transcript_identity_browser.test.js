@@ -17,6 +17,7 @@ const assets = new Map([
 let version = 0;
 const videoPath = '/Users/example/Downloads/中文目录-1234/math.mp4';
 const videoReport = [
+  '录屏已放到这台 Mac 的「下载 → 小进-讲题与重做-1219 → 打开看前后对比.html」，目前是候选版。',
   'Episode finished — `out/ep01/final.mp4`.',
   '视频 ' + videoPath + '。',
   '[完整录屏](' + encodeURI(videoPath) + ')',
@@ -56,6 +57,10 @@ try {
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.waitForFunction(() => window.__storyReady && document.body.textContent.includes('OLDER SIBLING SECRET'));
+  const link = page.locator('#story a').filter({ hasText: '打开看前后对比.html' });
+  assert.equal(await link.count(), 1);
+  assert.equal(await link.evaluate(a => new URL(a.href).searchParams.get('path')),
+    '~/Downloads/小进-讲题与重做-1219/打开看前后对比.html');
   const video = page.locator('video[data-story-video="out/ep01/final.mp4"]');
   await video.waitFor();
   assert.equal(await video.getAttribute('preload'), 'metadata');

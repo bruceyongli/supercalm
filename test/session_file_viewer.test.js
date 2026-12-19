@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -42,7 +42,7 @@ import { chromium } from 'playwright';
   assert.match(files, /href="~\/project\/report\.md:42"/);
 }
 
-const scratch = await mkdtemp(join(tmpdir(), 'aios-session-files-'));
+const scratch = await realpath(await mkdtemp(join(tmpdir(), 'aios-session-files-')));
 const projectRoot = join(scratch, 'project');
 const artifactRoot = join(scratch, 'artifacts');
 await mkdir(join(process.cwd(), 'test-results'), { recursive: true });
@@ -224,6 +224,34 @@ async function waitForRoutes() {
   const meta = await response.json();
   assert.equal(meta.path, 'report.md');
   assert.equal(meta.contentKind, 'text');
+}
+
+// Story used to send just the last component of a localized Finder path.
+// Only this session's saved export may satisfy it, including after a redirect.
+{
+  const dir = '小进-讲题与重做-1219', leaf = '打开看前后对比.html';
+  const exports = join(managedStorage.artifacts, 'Downloads');
+  const folder = join(exports, dir);
+  await mkdir(folder, { recursive: true });
+  const html = '<!doctype html><video src="验证.mp4"></video>';
+  await writeFile(join(folder, leaf), html);
+  await writeFile(join(folder, '验证.mp4'), 'fixture video');
+  await writeFile(join(folder, '未交付.html'), 'not mentioned');
+  await symlink(join(projectRoot, 'report.md'), join(folder, 'escape.html'));
+  store.addMessage('s_files', 'out', 'reply', '已放到「下载 → ' + dir + ' → ' + leaf + '」。');
+  const alias = '~/Downloads/' + dir + '/' + leaf;
+  const first = await fileRequest(leaf, '&open=1');
+  assert.equal(first.status, 200);
+  assert.equal(await first.text(), html);
+  assert.equal(await (await fetch(new URL('验证.mp4', first.url))).text(), 'fixture video');
+  assert.equal((await fileRequest(alias, '&open=1')).url, first.url);
+  assert.equal(await (await fileRequest(leaf, '&raw=1&download=1')).text(), html);
+  assert.notEqual((await fileRequest('未交付.html')).status, 200);
+  assert.notEqual((await fileRequest('escape.html')).status, 200);
+  await mkdir(join(exports, 'other'));
+  await writeFile(join(exports, 'other', leaf), 'ambiguous');
+  assert.equal((await fileRequest(leaf)).status, 404);
+  assert.equal((await fileRequest(alias, '&open=1')).url, first.url);
 }
 
 // Chinese filenames used to return JSON metadata 200, then a false 404 when Node rejected the raw

@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { stat, open, writeFile, readdir, mkdir, readFile, realpath } from 'node:fs/promises';
+import { stat, open, writeFile, readdir, opendir, mkdir, readFile, realpath } from 'node:fs/promises';
+import { downloadBreadcrumbs } from '../web/file-reference.js';
 import { withSessionArchiveLock } from './archive_lock.js';
 import { remoteSession, EXECUTION_NODE } from './execution_identity.js';
 import { nodeForSession, executionRequest, assertExecutionAvailable } from './execution_routing.js';
@@ -170,7 +171,9 @@ duplicate operator questions. This naming rule does not grant permission to spaw
 All disposable files, QA screenshots, downloads, and test output must go under $AIOS_SESSION_TMPDIR.
 Anything the operator needs to open after the session belongs under $AIOS_SESSION_ARTIFACTS instead.
 Link each deliverable using its full expanded artifact path in the report. If you also export a
-copy to Downloads, keep the Story link pointed at the session artifact. For HTML reports, keep
+copy to Downloads, save the same folder under $AIOS_SESSION_ARTIFACTS/Downloads/ and keep the
+Story link pointed at the session artifact. Include the link in progress updates too, even when
+also describing a Finder path with arrows. For HTML reports, keep
 relative assets with the page in a dedicated subfolder and link the entry page.
 Never create ad-hoc files or folders directly in $HOME. AIOS provides these dedicated locations and
 sweeps them when a session ends; create permanent projects through AIOS rather than under home yourself.
@@ -655,6 +658,43 @@ async function relativeExternalFileMatch(s, requested) {
   return unique.length === 1 ? unique[0] : null;
 }
 
+// Old Story links retained only the leaf of a Finder breadcrumb. Look for a
+// unique copy in this session's dedicated export folder. Never enumerate the
+// operator's Downloads, follow symlinks or guess after a partial scan.
+async function savedDownload(s, requested) {
+  const root = join(sessionArtifactRoot(s.id), 'Downloads');
+  const physical = expectedStoragePath(root);
+  if (await realpath(root).catch(() => '') !== physical) return null;
+  let candidate;
+  if (isAbsolute(requested)) {
+    const rel = relative(join(homedir(), 'Downloads'), requested);
+    if (!rel || rel.split(sep).some(part => part.startsWith('.'))) return null;
+    candidate = join(root, rel);
+  } else {
+    if (basename(requested) !== requested || requested.startsWith('.')) return null;
+    const dirs = [root];
+    let budget = 2048;
+    try {
+      while (dirs.length) {
+        const dir = dirs.pop();
+        for await (const entry of await opendir(dir)) {
+          if (--budget < 0) return null;
+          if (entry.name.startsWith('.')) continue;
+          if (entry.isDirectory()) dirs.push(join(dir, entry.name));
+          if (entry.isFile() && entry.name === requested) {
+            if (candidate) return null;
+            candidate = join(dir, entry.name);
+          }
+        }
+      }
+    } catch { return null; }
+  }
+  if (!candidate) return null;
+  const target = await realpath(candidate).catch(() => '');
+  if (target !== join(physical, relative(root, candidate)) || !await sessionMentionsFile(s, candidate, target)) return null;
+  return { target, displayPath: candidate, scope: 'session-artifact' };
+}
+
 async function sessionMentionsFile(s, requested, target) {
   const key = `${s.id}\0${target}`;
   if ((sessionFileGrants.get(key) || 0) > Date.now()) return true;
@@ -662,15 +702,24 @@ async function sessionMentionsFile(s, requested, target) {
   // rescanning remote history for a previously opened report after a restart;
   // resolveSessionFile still checks today's project/artifact/realpath scope.
   if (hasApprovedRenderedEntry(s.id, target)) return true;
+  const exportsRoot = join(sessionArtifactRoot(s.id), 'Downloads');
+  const logical = logicalStoragePath(target);
+  const download = pathInside(exportsRoot, logical) ? relative(exportsRoot, logical) : '';
   const needles = [...new Set([
     String(requested || ''),
     normalize(String(requested || '')),
     target,
-    logicalStoragePath(target),
+    logical,
+    ...(download ? [join(homedir(), 'Downloads', download), '~/Downloads/' + download] : []),
     target.startsWith('/private/tmp/') ? target.slice('/private'.length) : '',
   ].filter(Boolean))];
   const mentions = (text) => {
     const haystack = String(text || '');
+    if (download && haystack.includes('→')) {
+      for (const ref of downloadBreadcrumbs(haystack)) {
+        if (ref.target === '~/Downloads/' + download) return true;
+      }
+    }
     return needles.some((needle) => {
       let at = haystack.indexOf(needle);
       while (at >= 0) {
@@ -785,6 +834,10 @@ export async function resolveSessionFile(s, rawRequested) {
       const matches = (await Promise.all(uploadRoots.map(async dir => (await readdir(dir).catch(() => []))
         .filter(name => name.replace(/^\d+-u_[a-f0-9]+-/, '') === requested).map(name => join(dir, name))))).flat();
       if (matches.length === 1) return resolveSessionFile(s, matches[0]);
+      if (!matches.length) {
+        const saved = await savedDownload(s, requested);
+        if (saved) return saved;
+      }
     }
     // A report written while operating in a secondary repository may link `research/result.md`
     // instead of its full path. Prefer the assigned project when that file exists; otherwise resolve
@@ -796,6 +849,10 @@ export async function resolveSessionFile(s, rawRequested) {
     return target ? null : { target: candidate, displayPath: requested, scope: 'project' };
   }
 
+  if (pathInside(join(homedir(), 'Downloads'), requested)) {
+    const saved = await savedDownload(s, requested);
+    if (saved) return saved;
+  }
   const projectCandidate = resolveInRoot(root, requested);
   if (!target && projectCandidate) {
     return { target: candidate, displayPath: requested, scope: 'project' };

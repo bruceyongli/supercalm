@@ -43,6 +43,16 @@ for (const reference of ['/tmp/报告.md', '/tmp/report(final).html', 'docs/code
 }
 assert.deepEqual(fileReferences('"/tmp/My report (final).md"').map(r => r.text), ['/tmp/My report (final).md']);
 assert.deepEqual(fileReferences('v0.3.318 completed.')[0], undefined, 'versions are not file links');
+for (const label of ['下载', '下載', 'Downloads']) {
+  const path = label + ' → 小进 讲题 → 试卷 → 打开看前后对比.html';
+  const body = '已放在「' + path + '」。';
+  const target = '~/Downloads/小进 讲题/试卷/打开看前后对比.html';
+  assert.deepEqual(fileReferences(body), [{ index: 4, text: path, target }]);
+  assert.ok(renderMarkdown(body).includes('href="' + target + '"'));
+}
+for (const part of ['..', '.ssh', 'a/b', '%2e%2e', '']) {
+  assert.ok(!fileReferences('「下载 → ' + part + ' → report.html」').some(ref => ref.target));
+}
 
 const examples = [
   ['[Open](/tmp/report.html)', '/tmp/report.html'],
