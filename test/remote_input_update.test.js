@@ -117,6 +117,23 @@ try {
     return { status: response.status, body: await response.json() };
   };
   const sid = cases[0].id, url = `/api/session/${sid}`;
+  // A remote worker builds the CSP, but the browser reads relative media from
+  // the controller. The worker's loopback port must never become the origin.
+  const reportDir = join(root, sid, 'gallery');
+  mkdirSync(reportDir, { recursive: true });
+  writeFileSync(join(reportDir, 'index.html'), '<video src="录屏.mp4"></video>');
+  writeFileSync(join(reportDir, '录屏.mp4'), 'video fixture');
+  const preview = await fetch(base + '/aios' + url + '/file?path=gallery/index.html&open=1',
+    { headers: { 'x-forwarded-host': 'untrusted.example' } });
+  assert.equal(preview.status, 200);
+  const csp = preview.headers.get('content-security-policy');
+  const folder = new URL('.', preview.url).href;
+  assert.ok(folder.startsWith(base + '/aios' + url + '/render/'));
+  for (const directive of ['img-src', 'media-src', 'script-src', 'connect-src']) {
+    assert.ok(csp.split('; ').find(rule => rule.startsWith(directive + ' ')).split(' ').includes(folder), directive);
+  }
+  assert.ok(!csp.includes('untrusted.example') && !csp.includes('127.0.0.1:' + workerPort + '/'));
+  assert.equal(await (await fetch(new URL('录屏.mp4', folder))).text(), 'video fixture');
   const releaseUrl = '/api/project/p_remote_release/release';
   const policy = { source_dir: join(root, 'approved-release'), source_branch: 'release-fixture',
     auto_release: true, release_scripts: [{ cwd: 'web', script: 'deploy' }] };

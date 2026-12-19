@@ -119,6 +119,11 @@ export async function nodeRequest(node, path, { method = 'GET', body, timeout = 
 export function proxyNodeRequest(node, req, res, path) {
   return new Promise(resolve => {
     const headers = { ...req.headers, host: `127.0.0.1:${node.remotePort}`, 'x-aios-node-token': node.token };
+    // Rendered reports scope CSP to their browser host, session and grant path.
+    // Keep the controller's Host for these GETs only. The socket still connects
+    // to the fixed loopback endpoint below, never to a forwarded host.
+    if (req.method === 'GET' && /^\/api\/session\/[^/]+\/render\//.test(path)
+        && /^[a-z0-9.:[\]-]+$/i.test(req.headers.host || '')) headers.host = req.headers.host;
     delete headers.connection;
     delete headers['proxy-authorization'];
     const upstream = http.request({ hostname: '127.0.0.1', port: node.localPort, method: req.method, path, headers }, incoming => {
