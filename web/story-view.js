@@ -285,7 +285,8 @@ function storyToLatest() {
 // v12: explicit owner checks; discard pre-isolation caches and raw Claude paste-wrapper bubbles.
 // v13: durable accepted-input identities replace page-local queue echoes.
 // v14: Codex input identities/floor and native compaction provenance; discard leaked handoffs.
-export const STORY_CACHE_KEY = (id) => `aios_story14_${id}`;
+// v15: discard automatic Codex goal instructions cached as operator messages.
+export const STORY_CACHE_KEY = (id) => `aios_story15_${id}`;
 const STORY_CACHE_MAX = 220_000; // ~200 KB serialized cap per entry
 function readStoryCache(id) {
   try { const cached = JSON.parse(sessionStorage.getItem(STORY_CACHE_KEY(id))); return cached?.sessionId === id ? cached : null; }

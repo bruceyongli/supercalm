@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { codexRolloutFiles, pickRolloutByUuid } from './codex_rollouts.js';
 import { continuationCodexSessions } from './storage_continuation.js';
 import { codexQuestionCall, storedQuestion, questionEvents } from './codex_question.js';
+import { codexUserContent } from './codex_goal_context.js';
 import * as store from './store.js';
 import { createAttentionReport, clearAttentionDismissal, attentionUnreadCount, markAttentionReportRead } from './attention_store.js';
 import { sessionStatusPayload } from './session_projection.js';
@@ -116,7 +117,7 @@ export async function refreshCodexQuestions(session, { file: suppliedFile = null
         else if (item.payload?.type === 'message' && item.payload.role === 'user') {
           const pending = storedQuestion(store.getSession(session.id));
           if (pending && Date.parse(item.timestamp) > pending.ts) {
-            const text = (item.payload.content || []).map(c => c.text || '').join('\n');
+            const { text } = codexUserContent(item.payload);
             if (text.trim() && !/^\s*\[Supervisor\]/i.test(text)) resolveCodexQuestion(session.id, text);
           }
         }

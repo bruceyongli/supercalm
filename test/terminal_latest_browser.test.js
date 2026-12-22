@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { terminalSnapshot } from '../src/terminal_snapshot.js';
 
 // Mount the REAL SPA/session, but deliver all terminal input to an isolated fixture handler.
 // Prove the control survives native alternate-buffer repaints and never submits a composer draft.
@@ -49,6 +50,28 @@ try {
       await page.addInitScript(() => { window.EventSource = class { addEventListener() {} close() {} }; });
       await page.goto(base + '/aios/session?id=s_latest_fixture&debugTerminal&noTerminalHistory&noresize&desktop=1');
       await page.waitForFunction(() => window.__aiosTerminalTestWrite && document.querySelector('#s-title').textContent.includes('Latest fixture'));
+      // Reconnect to a full-height pane, then update only the bottom row as Codex does.
+      const alternate = tool === 'claude';
+      const rows = Array(42).fill('');
+      rows[40] = 'Input';
+      rows[41] = 'Pursuing goal (8h 48m)';
+      const capture = (alternate ? '' : 'Saved history\n') + rows.join('\n') + '\n';
+      const result = await page.evaluate(async snapshot => {
+        const terminal = new Terminal({ cols: 160, rows: 42 });
+        const write = data => new Promise(done => terminal.write(data, done));
+        await write('Previous screen\x1b[5;10r');
+        await write(snapshot);
+        await write('\x1b[42;1H\x1b[2KPursuing goal (12h 40m)');
+        const buffer = terminal.buffer.active;
+        const lines = Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true));
+        terminal.dispose();
+        return { lines, type: buffer.type };
+      }, terminalSnapshot(capture, alternate));
+      assert.equal(result.type, alternate ? 'alternate' : 'normal');
+      assert.deepEqual(result.lines.filter(line => line.includes('Pursuing goal')), ['Pursuing goal (12h 40m)']);
+      assert.equal(result.lines.at(-2), 'Input');
+      if (!alternate) assert.equal(result.lines[0], 'Saved history');
+      assert.ok(terminalSnapshot('a\r\n\r\n', alternate).endsWith('a\r\n'), 'preserve a real blank last row');
       await page.locator('.workspace-tabs [data-mode="terminal"]').click();
       await page.locator('#reply').fill('Keep this unsent draft.');
       await page.evaluate(() => {

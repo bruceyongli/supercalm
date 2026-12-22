@@ -108,6 +108,7 @@ import { confirmTerminalChoice } from './terminal_confirm.js';
 import { sweepLocalBuildJobs } from './local_build_jobs.js';
 import { flushTerminalTail, watchTerminalTail, stopTerminalTail } from './terminal_tail.js';
 import { createTerminalPipeRepair } from './terminal_pipe.js';
+import { terminalSnapshot } from './terminal_snapshot.js';
 import { refreshCodexQuestions, resolveCodexQuestion } from './codex_questions.js';
 import { storedQuestion } from './codex_question.js';
 import { createSessionLiveness, confirmedMissing, sessionHealthError } from './session_liveness.js';
@@ -5075,17 +5076,9 @@ route('GET', '/api/session/:id/stream', async (req, res, { id: sid }) => {
     // tail, so without this the browser stays on the main buffer and every absolute-positioned redraw in
     // the stream tears the UI. On the alt buffer we want exactly the on-screen grid (no scrollback lines),
     // so capture without -S. Off the alt screen (Codex, shells), keep the history-rich snapshot as before.
-    if (await paneAltOn(sid)) {
-      const grid = (await snapshot(sid, 0)).replace(/\r?\n/g, '\r\n');
-      const payload = '\x1b[?1049h\x1b[2J\x1b[H' + grid;
-      res.write(`event: data\ndata: ${Buffer.from(payload, 'utf8').toString('base64')}\n\n`);
-    } else {
-      const snap = await snapshot(sid, TERMINAL_SNAPSHOT_LINES);
-      if (snap) {
-        const normalized = snap.replace(/\r?\n/g, '\r\n');
-        res.write(`event: data\ndata: ${Buffer.from(normalized, 'utf8').toString('base64')}\n\n`);
-      }
-    }
+    const alternate = await paneAltOn(sid);
+    const payload = terminalSnapshot(await snapshot(sid, alternate ? 0 : TERMINAL_SNAPSHOT_LINES), alternate);
+    if (payload) res.write(`event: data\ndata: ${Buffer.from(payload, 'utf8').toString('base64')}\n\n`);
   } catch {}
   const ping = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 25000);
   const done = () => {

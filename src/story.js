@@ -35,6 +35,7 @@
 // kinds: you | sys | work | plan | note | sub | edit | fail | check | ship | web | report | ask | stop | gap
 
 import { codexQuestionCall, questionMirror } from './codex_question.js';
+import { codexGoalContext, codexUserContent } from './codex_goal_context.js';
 import { claudeQueuedUser, claudeSystemInput, unwrapClaudePastedText } from './claude_lifecycle.js';
 import { providerIssueFromError, providerIssueInfo } from './provider_status.js';
 
@@ -191,8 +192,23 @@ function attachImagesToYou(atoms, ts, images, indent, attachments = []) {
   } else atoms.push({ ts, kind: 'you', text: '', images, attachments, indent });
 }
 
+const goalLabels = new Map([
+  ['active', 'Goal active'], ['paused', 'Goal paused'], ['blocked', 'Goal blocked'],
+  ['budget_limited', 'Goal budget reached'], ['complete', 'Goal complete'], ['cleared', 'Goal cleared'],
+]);
+
 function codexAtomReader() {
   const atoms = [];
+  let goalState = '', goalCreated;
+  const goalStatus = (ts, status, created) => {
+    const label = goalLabels.get(status);
+    if (!label) return;
+    if (status !== goalState || (created != null && goalCreated != null && created !== goalCreated)) {
+      atoms.push({ ts, kind: 'sys', text: label });
+    }
+    goalState = status;
+    if (created != null) goalCreated = created;
+  };
   const callCmd = new Map(); // call_id -> cmd (F4)
   const assistantIds = new Map();
   const userIds = new Map();
@@ -282,7 +298,11 @@ function codexAtomReader() {
       }
     } else if (j.type === 'event_msg') {
       const t = p.type;
-      if (t === 'user_message') pushYou(ts, p.message, 'event', p.id, p.turn_id || turnId);
+      if (t === 'user_message') {
+        if (codexGoalContext(p.message)) goalStatus(ts, 'active');
+        else pushYou(ts, p.message, 'event', p.id, p.turn_id || turnId);
+      } else if (t === 'thread_goal_updated') goalStatus(ts, p.goal?.status, p.goal?.createdAt ?? p.goal?.created_at);
+      else if (t === 'thread_goal_cleared') goalStatus(ts, 'cleared');
       else if (t === 'task_started') { turnId = p.turn_id || null; recentAssistant = []; }
       else if (t === 'error' || t === 'stream_error') {
         const text = typeof p.message === 'string' ? p.message : p.error?.message || p.error || '';
@@ -300,8 +320,9 @@ function codexAtomReader() {
       const t = p.type;
       if (t === 'message' && p.role === 'user') {
         // F1: real rollouts log user turns here (content: [{type:"input_text",text}])
-        const raw = (p.content || []).filter((c) => c.type === 'input_text' || c.type === 'text').map((c) => c.text || '').join('\n');
-        pushYou(ts, raw, 'response', p.id, p.internal_chat_message_metadata_passthrough?.turn_id || turnId);
+        const input = codexUserContent(p);
+        if (input.goal) goalStatus(ts, 'active');
+        if (input.text) pushYou(ts, input.text, 'response', p.id, p.internal_chat_message_metadata_passthrough?.turn_id || turnId);
       } else if (t === 'message' && p.role === 'assistant') {
         const text = (p.content || []).filter((c) => ['output_text', 'text', 'Text'].includes(c.type)).map((c) => c.text || '').join('\n');
         pushAssistant(ts, text, p.phase, 'response', p.id, p.internal_chat_message_metadata_passthrough?.turn_id || turnId);
@@ -369,7 +390,7 @@ function codexAtomReader() {
     }
   }
   };
-  return { atoms, append, snapshot: () => ({ atoms, callCmd, assistantIds, userIds, recentUsers, asyncMirrors, recentAssistant, turnId, sawTurnCtx }) };
+  return { atoms, append, snapshot: () => ({ atoms, callCmd, assistantIds, userIds, recentUsers, asyncMirrors, recentAssistant, turnId, sawTurnCtx, goalState, goalCreated }) };
 }
 
 function atomsFromCodex(lines) { const reader = codexAtomReader(); reader.append(lines); return reader.atoms; }

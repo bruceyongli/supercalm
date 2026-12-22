@@ -31,7 +31,7 @@ const server = createServer((req, res) => {
   res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>.story-feed{height:420px;overflow:auto}</style><div id="story"></div>
     <script type="module">import * as story from '/story-view.js';window.story=story;
     // A pre-release cache must not bring internal handoffs back after upgrading.
-    sessionStorage.setItem('aios_story13_s_codex', JSON.stringify({sessionId:'s_codex',events:[{kind:'report',ts:1,body:'OLD INTERNAL HANDOFF'}]}));
+    sessionStorage.setItem('aios_story14_s_codex', JSON.stringify({sessionId:'s_codex',events:[{kind:'you',ts:1,body:'OLD INTERNAL HANDOFF'}]}));
     await story.initStoryView({sessionId:'s_codex',panel:document.querySelector('#story')});window.ready=true;</script>`);
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -85,6 +85,13 @@ try {
       native.push(record(9, 'user', 'Late native mirror'));
       await page.evaluate(() => story.refreshStory());
       assert.equal(await page.locator('[data-kind="you"]').count(), 5, 'an appended identified mirror re-keys the original no-ID bubble');
+      const contextText = '<codex_internal_context source="goal">\nCompletion audit\n</codex_internal_context>';
+      native.push(record(10, 'user', contextText), record(11, 'user', contextText));
+      await page.evaluate(() => story.refreshStory());
+      await page.reload(); await page.waitForFunction(() => window.ready);
+      assert.equal(await page.locator('[data-kind="you"]').count(), 5);
+      assert.equal(await page.locator('[data-kind="sys"]').filter({ hasText: 'Goal active' }).count(), 1);
+      assert.doesNotMatch(await page.locator('#story').innerText(), /Completion audit|codex_internal_context|OLD INTERNAL/);
       assert.deepEqual(errors, []);
       console.log(JSON.stringify({ engine: name, width, midTurnInputs: 2, survivesReload: true,
         independentBrowser: true, nativeReadWithoutDuplicate: true, internalReports: 0, finalReports: 1 }));

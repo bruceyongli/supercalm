@@ -192,6 +192,11 @@ try {
   appendFileSync(nativeFile, partial.slice(-8));
   await refreshCodexQuestions(store.getSession(asyncId));
   assert.equal(JSON.parse(store.getSession(asyncId).structured_question).id, newAsk.call_id, 'the next complete native question reopens attention');
+  appendFileSync(nativeFile, JSON.stringify({ type: 'response_item', timestamp: new Date(Date.now() + 100).toISOString(),
+    payload: { type: 'message', role: 'user', content: [{ type: 'input_text',
+      text: '<codex_internal_context source="goal">Continue working</codex_internal_context>' }] } }) + '\n');
+  await refreshCodexQuestions(store.getSession(asyncId));
+  assert.equal(JSON.parse(store.getSession(asyncId).structured_question).answered, false, 'goal continuation cannot answer a question');
   assert.equal((await sendAnswers(answers)).status, 409, 'the old question cannot answer the new one');
   console.log(JSON.stringify({ handler: 'POST /api/session/:id/answers', nativeTool: ask.name,
     questions: 2, acknowledgementIsAnswer: false, acceptedNativeTurns: 1, persistedReplies: 1,

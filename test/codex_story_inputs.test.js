@@ -34,6 +34,27 @@ assert.deepEqual(mirrors.filter(e => e.kind === 'you').map(e => e.messageId), ['
 assert.equal(parse([user(0, 'Continue'), user(1, 'Continue')]).filter(e => e.kind === 'you').length, 2, 'legacy repeated response-only sends survive');
 assert.equal(parse([user(0, prefix + 'A'), user(1, prefix + 'B')]).filter(e => e.kind === 'you').length, 2, 'same-prefix requests never dedupe');
 const attachment = path => 'Inspect this.\n\nAttached files available locally to this coding CLI:\n1. sample.txt (TXT, text/plain): ' + path;
+const continuation = '<codex_internal_context source="goal">\nContinue working toward the active thread goal.\nCompletion audit\n</codex_internal_context>';
+const goal = (n, status, createdAt = 1) => event(n, { type: 'thread_goal_updated', goal: { status, createdAt } });
+const goalRows = [user(0, '/goal Keep going', 'real'), user(1, continuation, 'automatic'),
+  event(2, { type: 'user_message', message: continuation }), goal(3, 'active'), goal(4, 'paused'),
+  user(5, continuation), goal(6, 'active'), goal(7, 'active', 2), goal(8, 'blocked', 2),
+  goal(9, 'complete', 2), event(10, { type: 'thread_goal_cleared' })];
+const goalParser = createSessionLogParser();
+for (const r of goalRows) goalParser.append(r);
+const goalEvents = parse(goalRows);
+assert.deepEqual(goalParser.events(), goalEvents);
+assert.deepEqual(goalEvents.filter(e => e.kind === 'sys').map(e => e.body),
+  ['Goal active', 'Goal paused', 'Goal active', 'Goal active', 'Goal blocked', 'Goal complete', 'Goal cleared']);
+assert.deepEqual(goalEvents.filter(e => e.kind === 'you').map(e => e.body), ['/goal Keep going']);
+assert.deepEqual(nativeInputEvidence(goalEvents).inputReceipts.map(r => r.messageId), ['real']);
+const quote = 'Explain this text:\n' + continuation;
+assert.equal(parse([user(0, quote)])[0].body, quote);
+const mixed = user(1, continuation);
+mixed.payload.content.push({ type: 'text', text: attachment('/fixture/.aios/attachments/s_test/a-sample.txt') });
+const kept = parse([mixed]).find(e => e.kind === 'you');
+assert.equal(kept.body, 'Inspect this.');
+assert.equal(kept.attachments.length, 1);
 assert.equal(parse([event(0, { type: 'user_message', message: attachment('/fixture/.aios/attachments/s_test/a-sample.txt') }),
   user(1, attachment('/fixture/.aios/attachments/s_test/b-sample.txt'), 'upload-b')]).filter(e => e.kind === 'you').length, 2, 'different uploads are not mirrors');
 
