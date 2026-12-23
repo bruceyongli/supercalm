@@ -146,6 +146,7 @@ const FEATURE_MODULES = [
   './slo_api.js',
   './agents/host.js',
   './execution_nodes.js',
+  './studio_api.js',
 ];
 export const bootState = createBootState();
 
@@ -255,7 +256,7 @@ export function buildState() {
     time: now(),
     version: VERSION,
     commit: COMMIT_SHA,
-    tools: launchTools(),
+    tools: launchTools().filter(tool => tool.id !== 'pi'), // the legacy dashboard lacks explicit Pi consent
     defaults: { autonomy: DEFAULT_AUTONOMY },
     autonomyLevels: AUTONOMY_LEVELS,
     flags: flags(),
@@ -402,7 +403,7 @@ async function serveStatic(req, res, url) {
   if (p === '/') {
     p = url.searchParams.get('classic') === '1' ? '/index.html' : '/app.html';
   }
-  if (/^\/(?:session|records|decisions|usage|health|settings|projects)(?:\.html)?$/.test(p)) p = '/app.html';
+  if (p === '/studio' || /^\/(?:session|records|decisions|usage|health|settings|projects)(?:\.html)?$/.test(p)) p = '/app.html';
   if (p === '/app') p = '/app.html';
   // Standalone pages NOT part of the SPA shell:
   if (p === '/auth') p = '/auth.html';

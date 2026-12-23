@@ -5,7 +5,7 @@ import { downloadBreadcrumbs } from '../web/file-reference.js';
 import { withSessionArchiveLock } from './archive_lock.js';
 import { remoteSession, EXECUTION_NODE } from './execution_identity.js';
 import { nodeForSession, executionRequest, assertExecutionAvailable } from './execution_routing.js';
-import { assertExecutionSessionCheckout } from './execution_launch_home.js';
+import { assertExecutionSessionCheckout, commitId } from './execution_launch_home.js';
 import { defaultExecutionNode } from './execution_transport.js';
 import { storageMaintenanceFor, assertStorageSessionAvailable, assertStorageLaunchAvailable, storageRecoveryGate, storageBranchCheckpointAllows, storageBranchEvidenceValid } from './storage_maintenance.js';
 import { prepareOperatorResume, resumeDependencies } from './operator_resume.js';
@@ -63,6 +63,9 @@ import { codexPaste } from './codex_composer.js';
 import { skipCodexUpdate } from './codex_update_prompt.js';
 import { stashClaudeComposer, normalizeClaudeInputScreen, CLAUDE_COMPOSER_FOOTER, claudePaste, claudePasteReady } from './claude_composer.js';
 import { adaptClaudeLaunch } from './claude_launch.js';
+import { validatePi, preparePi, piEditor, piReceipt, claimPiTurn } from './pi_adapter.js';
+import { exclusiveBinding } from './device_history.js';
+const isStudioSession = sid => !!store.db.prepare("SELECT 1 FROM events WHERE session_id=? AND type='studio-base' LIMIT 1").get(sid);
 import { observeClaudeActivity, claudeAttentionKey } from './claude_activity.js';
 import { claudeDurableActivityAt } from './claude_activity_store.js';
 import { nativeWorkActivity, restoringWaiting } from './session_recovery_activity.js';
@@ -77,7 +80,7 @@ import { deployContract } from './release_monitor.js';
 import { chatJson } from './llm.js';
 import { childSessionTitle, cleanSessionTitle, fallbackSessionTitle, titleContext } from './session_title.js';
 import { gitOut } from './git.js';
-import { ensureWorktree, isolatedWorktreeForLaunch, removeWorktree } from './worktrees.js';
+import { ensureWorktree, isolatedWorktreeForLaunch, removeWorktree, worktreePathFor, branchFor } from './worktrees.js';
 import { isolationResumeBlocked } from './resume_policy.js';
 import {
   attentionUnreadCount,
@@ -963,8 +966,8 @@ async function waitForAgentInput(name, timeoutMs = RESUME_INPUT_READY_MS, operat
     const screen = await tmux('capture-pane', '-p', '-t', name).catch(() => '');
     // A clean native home can show a trust selector first. Leave it to the existing
     // confirmation loop and hold the message until the real composer appears.
-    const confirming = ['auto', 'full'].includes(operator?.autonomy) && trustConfirmKeys(screen);
-    if (!confirming && (agentInputReady(screen) || operator && (codexInputOverlay(screen) || pendingComposerDraft(screen, { requireFooter: true }) || terminalQuestionPrompt(screen)))) {
+    const confirming = operator?.tool !== 'pi' && ['auto', 'full'].includes(operator?.autonomy) && trustConfirmKeys(screen);
+    if (operator?.tool === 'pi' ? piEditor(screen) === '' : !confirming && (agentInputReady(screen) || operator && (codexInputOverlay(screen) || pendingComposerDraft(screen, { requireFooter: true }) || terminalQuestionPrompt(screen)))) {
       if (!operator) return true;
       const cmd = await paneCmd(name);
       if (cmd && !SHELLS.has(cmd)) return true;
@@ -1082,6 +1085,38 @@ async function terminalGoalConfirmation(owner, suffix = '') {
 async function sendTextUnlocked(name, text, { operatorGoal = false, requireOperatorTarget = false, menuAnswer = false, allowActive = false, replacePendingDraft = false, claudeTranscript = null, tool = null } = {}) {
   assertStorageSessionAvailable(store.getSessionByTmux(name)?.id);
   markRawInput(name); // another programmatic send also invalidates ownership of an older paste
+  const piOwner = store.getSessionByTmux(name);
+  if (piOwner?.tool === 'pi') {
+    // Never reinterpret Pi's slash commands, shell shortcuts, or a pending Terminal draft as prose.
+    if (menuAnswer || /^\s*[!/@]/.test(text) || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return { accepted: false, reason: 'pi-terminal' };
+    const revision = terminalInputRevisions.get(name);
+    const inputUnchanged = () => {
+      const current = store.getSession(piOwner.id);
+      return terminalInputRevisions.get(name) === revision && current?.tmux === name && current.tool === 'pi'
+        && current.runtime_status !== 'stopping' && !current.execution_dormant && !remoteSession(current);
+    };
+    const editor = async () => {
+      const cmd = await paneCmd(name);
+      if (!cmd || SHELLS.has(cmd)) return null;
+      return piEditor(await tmux('capture-pane', '-p', '-t', name));
+    };
+    const verify = await piReceipt(DATA_DIR, piOwner.id, projectFileRoot(piOwner), text);
+    if (await editor() !== '' || !inputUnchanged()) return { accepted: false, reason: 'pi-terminal' };
+    await exec(TMUX, ['send-keys', '-t', name, '-l', '--', `\x1b[200~${text}\x1b[201~`], X);
+    let ready = false;
+    const submit = createAgentSubmission({ pasteCompleted: true, initialDelayMs: SUBMIT_DELAY_MS, maxAttempts: 1,
+      inputUnchanged, confirmSubmission: verify,
+      // Pi has a distinct editor dialect; no Codex/Claude cleared-composer heuristic is a receipt.
+      readScreen: async () => { ready = false; ready = !!await editor(); return ''; },
+      pasteReady: () => ready,
+      pressEnter: () => exec(TMUX, ['send-keys', '-t', name, 'Enter'], X),
+    });
+    const result = await submit();
+    if (result.accepted && !claimPiTurn(store.db, piOwner.id, result.nativeTurn, verify.cursor.claimId)) {
+      return { accepted: false, reason: 'submit-unconfirmed', nativeCursor: verify.cursor };
+    }
+    return { ...result, nativeCursor: verify.cursor };
+  }
   const codexComposer = requireOperatorTarget && !menuAnswer && tool === 'codex';
   const owner = codexComposer ? store.getSessionByTmux(name) : null;
   const nativeId = owner?.codex_uuid;
@@ -1390,6 +1425,7 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   // sessions on one repo never share a working tree. project.path is NEVER mutated.
   const dir = cwd || project?.path || process.env.HOME;
   if (!existsSync(dir)) throw new Error('path does not exist on host: ' + dir);
+  const pi = tool === 'pi' ? await preparePi(DATA_DIR, sid, dir, TOOL_PATH, { resume, model, effort, autonomy }) : null;
   const checkout = !!local?.workspace || !!store.getSession(sid)?.execution_checkout;
   const isolated = checkout || !!cwd && cwd !== project?.path;
   const name = paneName || `aios-${slug(project?.name || 'adhoc')}-${tool}-${id().slice(0, 4)}`;
@@ -1413,7 +1449,7 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   // isolated→workspace-write downgrade started an inner seatbelt that cannot coexist with any
   // outer profile and bricked every isolated codex session. Escape risk is handled by supervision
   // + the AIOS_NO_DEPLOY interlock below.
-  const argvOpts = { effort, autonomy, model, fastMode, resume, resumeId, orchestration, viaProxy,
+  const argvOpts = { effort, autonomy, model, fastMode, resume, resumeId, orchestration, viaProxy, pi, studio: isStudioSession(sid),
     nativeCwd: checkout ? dir : null, appendPrompt: CHILD_SESSION_HYGIENE };
   if (local?.since || local?.workspace) {
     argvOpts.appendPrompt += '\n\nThis is a resumed AIOS session. Read ' + join(localRoot(sid), 'context.md')
@@ -1508,18 +1544,22 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   }
 }
 
-function reserveLaunch({ project, tool, task, effort = null, autonomy = null, model = null, fastMode = false, orchestration = null, parentSessionId = null, agentName = null }) {
+function reserveLaunch({ project, tool, task, effort = null, autonomy = null, model = null, fastMode = false, orchestration = null, parentSessionId = null, agentName = null, studio = null }) {
   assertStorageLaunchAvailable();
   if (!TOOLS[tool]) throw new Error('unknown tool: ' + tool);
+  if (tool === 'pi') validatePi({ autonomy, effort, model });
   assertDiskHeadroom(project?.path);
   assertResourceHeadroom(sampleHostResources.peek());
   const activeFastMode = tool === 'codex' && modelSupportsFast(model || TOOLS[tool].model) && !!fastMode;
-  const sid = id('s');
+  const sid = studio?.sid || id('s');
+  if (studio && (!project?.path || !/^s_[a-f0-9]{10}$/.test(studio.sid) || !commitId(studio.base))) {
+    throw new Error('Invalid isolated launch reservation');
+  }
   const ticket = { sid, cancelled: false, startedAt: now() };
   // Allocate the real tmux identity before any async work. Stop/kill and restart recovery can now target
   // the pane even if setup fails or the process dies between new-session and Working publication.
   const paneName = `aios-${slug(project?.name || 'adhoc')}-${tool}-${sid.replace(/^s_/, '').slice(0, 8)}`;
-  const session = store.createSession({
+  const reservation = {
     id: sid,
     project_id: project?.id || null,
     parent_session_id: parentSessionId || null,
@@ -1532,14 +1572,27 @@ function reserveLaunch({ project, tool, task, effort = null, autonomy = null, mo
     model,
     fast_mode: activeFastMode ? 1 : 0,
     orchestration,
-  });
+  };
+  let session;
+  if (studio) {
+    // Publish isolation intent atomically with the session. Even a crash before checkout creation
+    // must not let recovery infer that this was a shared-directory launch.
+    store.db.exec('BEGIN IMMEDIATE');
+    try {
+      store.createSession(reservation);
+      session = store.updateSession(sid, { worktree_path: worktreePathFor(project, sid), branch: branchFor(project, sid) });
+      store.addEvent(sid, 'studio-base', { base: studio.base });
+      if (task) store.addMessage(sid, 'in', 'task', task);
+      store.db.exec('COMMIT');
+    } catch (error) { store.db.exec('ROLLBACK'); throw error; }
+  } else session = store.createSession(reservation);
   // Do not leak an in-memory cancellation ticket if the durable reservation itself failed.
   pendingLaunches.set(sid, ticket);
   store.addEvent(sid, 'launch-queued', { tool, dir: project?.path, autonomy, effort, model, fastMode: activeFastMode, orchestration });
-  if (task) store.addMessage(sid, 'in', 'task', task);
+  if (task && !studio) store.addMessage(sid, 'in', 'task', task);
   emitSessionStatus(session, { previousStatus: null, source: 'launch-queued' });
   bus.emit('event', { type: 'session-created', session: sid, tool, project: project?.name });
-  return { sid, ticket, session, project, tool, task, effort, autonomy, model, activeFastMode, orchestration, paneName };
+  return { sid, ticket, session, project, tool, task, effort, autonomy, model, activeFastMode, orchestration, paneName, studio };
 }
 
 function assertLaunchActive(spec) {
@@ -1622,7 +1675,7 @@ async function completeLaunch(spec) {
   // safety contract: fail CLOSED if the path is not itself a repo or worktree setup fails. An operator
   // can still choose shared-directory behavior explicitly by disabling the helper.
   let wt = spec.preparedWorktree || null;
-  if (!wt && helperEnabled(project?.id, 'isolation') && project?.path) {
+  if (!wt && (spec.studio || helperEnabled(project?.id, 'isolation')) && project?.path) {
     const contract = deployContract(project.id);
     // A project may ship from a durable release branch rather than origin/HEAD. Fork every new
     // isolated session from that declared branch so the agent starts with what production actually
@@ -1631,8 +1684,18 @@ async function completeLaunch(spec) {
       repoPath: project.path,
       sid,
       project,
-      baseBranch: contract?.source_branch || '',
+      baseBranch: spec.studio?.base || contract?.source_branch || '',
     }));
+  }
+  if (spec.studio) {
+    if (!wt || wt.reused || wt.path !== spec.session.worktree_path || wt.branch !== spec.session.branch) {
+      throw new Error('A fresh isolated worktree is required for each parallel session');
+    }
+    const info = await gitOut(wt.path, ['rev-parse', '--verify', 'HEAD^{commit}']);
+    const branch = await gitOut(wt.path, ['symbolic-ref', '--short', 'HEAD']);
+    if (info.error || info.text !== spec.studio.base || branch.error || branch.text !== wt.branch) {
+      throw new Error('Parallel worktree does not match the reserved branch and commit');
+    }
   }
   spec.worktree = wt;
   assertLaunchActive(spec);
@@ -1793,10 +1856,27 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
   // Check registered dependencies before scanning native history, reading Git or changing durable intent.
   const project = s.project_id ? store.getProject(s.project_id) : null;
   const storageConfig = liveStorageConfig();
+  // Studio never resumes a sibling via --last, a cwd heuristic or a reseeded conversation.
+  const studio = isStudioSession(sid);
+  if (studio && ['codex', 'claude'].includes(s.tool)) {
+    if (!s.worktree_path || !exclusiveBinding(store.db, s)) throw Object.assign(Error('Cannot verify this parallel session’s exact conversation. The original was retained.'), { status: 409 });
+    if (s.tool === 'codex') {
+      const file = pickRolloutByUuid(await codexRolloutFiles(continuationCodexSessions(sid)), s.codex_uuid);
+      if (!file || !await assertNativeIdentity(file, 'codex', s.codex_uuid).then(() => true, () => false)) throw Object.assign(Error('The parallel Codex history is unavailable.'), { status: 409 });
+    }
+    checkRecovery();
+  }
+  if (s.tool === 'pi') {
+    if (s.execution_history_only || !s.worktree_path && !project?.path) throw Object.assign(Error('The original Pi workspace is unavailable.'), { status: 409 });
+    // Verify before a settings change or recovery can replace the original live pane.
+    await preparePi(DATA_DIR, sid, projectFileRoot(s), TOOL_PATH, { ...s, resume: true });
+    checkRecovery();
+  }
   if (storageConfig && !requested) await assertLiveStorage(Object.values(resumeDependencies(s, project)).flat(), storageConfig);
   const prepared = requested && await prepareOperatorResume(s, project, checkRecovery);
   const local = prepared?.saved || localResume(sid);
   const fresh = !!prepared?.fresh;
+  if ((studio || s.tool === 'pi') && (fresh || prepared?.relocate)) throw Object.assign(Error('This session requires the original conversation and workspace.'), { status: 409 });
   if (local?.original && (local.original.project_id !== s.project_id || local.original.tool !== s.tool
       || local.workspace && !prepared?.relocate && local.workspace.cwd !== s.worktree_path)) {
     throw Object.assign(Error('Local session identity changed. The saved workspace was retained.'), { status: 409 });
@@ -1931,7 +2011,7 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
       claimed: store.otherClaudeTranscripts(sid), allowHeuristic: !requested,
     }).catch(() => null);
     resumeId = claudeResumeId(nativeConversation);
-    if (requested && !resumeId) throw Error('The original Claude conversation changed during resume. Please retry.');
+    if ((requested || studio) && !resumeId) throw Error('The original Claude conversation changed during resume. Please retry.');
     resumeTask = originalTaskSeed(store.messagesFor(sid, 20), { hasNativeConversation: !!nativeConversation || !!s.claude_transcript });
     if (resumeTask) {
       continueConversation = false;
@@ -2635,7 +2715,7 @@ async function pollOnce() {
         question = r.question ?? null;
         providerIssue = r.providerIssue || null;
         // autonomous session asked us to auto-accept a one-time gate (trust / bypass warning)
-        if (r.confirm && !entry.confirming && now() - (entry.lastConfirm || 0) > 6000) {
+        if (s.tool !== 'pi' && r.confirm && !entry.confirming && now() - (entry.lastConfirm || 0) > 6000) {
           entry.lastConfirm = now();
           store.addEvent(s.id, 'auto-confirm', { autonomy: s.autonomy });
           entry.confirming = true;
@@ -3598,9 +3678,10 @@ async function buildTimeline(s) {
   };
 }
 
-function launchSettings(body, tool, fallback = null) {
+export function launchSettings(body, tool, fallback = null) {
   const T = TOOLS[tool];
   const autonomy = AUTONOMY_LEVELS.includes(body.autonomy) ? body.autonomy : (fallback?.autonomy || DEFAULT_AUTONOMY);
+  if (tool === 'pi' && fallback?.tool !== 'pi') fallback = null;
   const model = cleanModelId(body.model) || fallback?.model || T.model || null;
   const efforts = effortsForModel(tool, model);
   const effort = efforts.length ? (efforts.includes(body.effort) ? body.effort : efforts.includes(fallback?.effort) ? fallback.effort : defaultEffortForModel(tool, model)) : null;
@@ -3617,6 +3698,9 @@ route('POST', '/api/session/:id/child', async (req, res, { id: parentId }) => {
   const b = await readJson(req).catch(() => ({}));
   const tool = TOOLS[b.tool] ? b.tool : parent.tool;
   if (!TOOLS[tool]) return json(res, 400, { error: 'unknown or missing tool' });
+  if (tool === 'pi') {
+    try { validatePi(b); } catch (error) { return json(res, 400, { error: error.message }); }
+  }
   let project = parent.project_id ? store.getProject(parent.project_id) : null;
   let temporaryProject = null;
   if (boolParam(b.temporary_project)) {
@@ -3666,12 +3750,18 @@ route('POST', '/api/session', async (req, res) => {
   const b = await readJson(req);
   const tool = b.tool;
   if (!TOOLS[tool]) return json(res, 400, { error: 'unknown or missing tool' });
+  if (tool === 'pi') {
+    try { validatePi(b); } catch (error) { return json(res, 400, { error: error.message }); }
+  }
   const suppliedParent = String(req.headers['x-aios-parent-session'] || b.parent_session_id || '').split(',')[0].trim();
   const parent = suppliedParent ? store.getSession(suppliedParent) : null;
   if (suppliedParent && !parent) return json(res, 400, { error: 'invalid parent session', code: 'invalid-parent-session' });
   let project = null;
   let createdTemporaryProject = null;
   if (b.project_id) project = store.getProject(b.project_id);
+  if (b.studioProject && (!project || project.lifecycle !== 'persistent' || b.studioProject !== project.id)) {
+    return json(res, 409, { error: 'The selected project is no longer available.' });
+  }
   if (!project && b.path) {
     let prepared;
     try {
@@ -3715,6 +3805,13 @@ route('POST', '/api/session', async (req, res) => {
   try {
     const owner = project.execution_node !== EXECUTION_NODE && project.execution_node;
     const device = (!b.device || b.device === EXECUTION_NODE) ? (project.launch_node || owner || defaultExecutionNode()?.id || EXECUTION_NODE) : b.device;
+    if (b.studioProject && (b.studioProject !== project.id || !b.device || b.device !== device)) {
+      return json(res, 409, { error: 'The launch target changed. Reopen the project in Agent Studio.' });
+    }
+    if (tool === 'pi' && device === EXECUTION_NODE) {
+      const { requireTools } = await import('./studio_capabilities.js');
+      await requireTools(device, ['pi']);
+    }
     if (device !== EXECUTION_NODE) {
       const { queueExecutionLaunch } = await import('./execution_nodes.js');
       const s = await queueExecutionLaunch(device, { project, tool, task: b.task ? String(b.task) : null,
@@ -4218,13 +4315,16 @@ async function confirmDeferredReply(sid, clientMessageId, submission = null) {
   const read = s?.tool === 'codex' && s.codex_uuid === pending.cursor?.nativeId
     ? await createCodexInputReceipt(s.codex_uuid, pending.text, pending.cursor, continuationNativeEnv(sid, 'codex').CODEX_HOME)
     : s?.tool === 'claude' && pending.cursor?.provider === 'claude'
-      ? await createClaudeInputReceipt(s.claude_transcript, pending.text, pending.cursor) : null;
+      ? await createClaudeInputReceipt(s.claude_transcript, pending.text, pending.cursor)
+      : s?.tool === 'pi' && pending.cursor?.provider === 'pi'
+        ? await piReceipt(DATA_DIR, sid, projectFileRoot(s), pending.text, pending.cursor) : null;
   if (!read) return { inputBlocked: true, reason: 'submit-unconfirmed' };
   const native = submission?.accepted ? submission : await read();
   if (!native) return { inputBlocked: true, reason: 'submit-unconfirmed' };
   // A concurrent poll/retry may have committed this same native acknowledgement while we read it.
   const existing = store.inputReceipt(sid, clientMessageId);
   if (existing) return { ok: true, duplicate: true, queued: existing.delivery_state === 'queued', message: { id: existing.id, ts: existing.ts } };
+  if (s.tool === 'pi' && !claimPiTurn(store.db, sid, native.nativeTurn, pending.cursor.claimId)) return { inputBlocked: true, reason: 'submit-unconfirmed' };
   const message = store.addMessage(sid, 'in', pending.source, pending.text, { clientMessageId, deliveryState: native.queued ? 'queued' : 'sent' });
   pendingSubmissionRetries.delete(`${sid}|${clientMessageId}`);
   store.addEvent(sid, 'input-delivery', { source: pending.source, accepted: true, verified: true,
@@ -4447,7 +4547,7 @@ route('POST', '/api/session/:id/input', async (req, res, { id: sid }) => {
   if (r.idempotencyConflict) return json(res, 409, { error: 'This send identity already belongs to a different message.', reason: 'idempotency-conflict', inputBlocked: true });
   if (r.stopped) return json(res, 409, { error: 'session has stopped — resume it to continue', stopped: true });
   if (r.inputBlocked) return json(res, 409, {
-    error: operatorInputBlockMessage(r.reason),
+    error: r.reason === 'pi-terminal' ? 'Use Terminal for Pi commands, or return to an empty Pi editor to send text. Your draft was kept.' : operatorInputBlockMessage(r.reason),
     inputBlocked: true,
     busy: true, // compatibility for already-open pre-v0.3.306 clients; this is NOT session status
     reason: r.reason,
@@ -4948,6 +5048,10 @@ async function changeSessionSettings(req, res, sid) {
   const T = TOOLS[s.tool];
   if (!T) return json(res, 400, { error: 'unknown tool' });
   const b = await readJson(req);
+  if (s.tool === 'pi') {
+    try { validatePi({ ...s, ...b }); } catch (error) { return json(res, 400, { error: error.message }); }
+    return json(res, 409, { error: 'Use Pi’s own terminal to change settings. The current session was not restarted.' });
+  }
   if (b.cancelPending === true) {
     await nativeSettings.cancel(s);
     return json(res,200,{...settingsResponse(s),applied:'none'});

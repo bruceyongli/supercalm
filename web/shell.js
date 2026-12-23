@@ -401,7 +401,7 @@ export function prefetchStory(id) {
 }
 
 // ---- command palette (⌘K) -------------------------------------------------------------------------
-const SCREENS = [['Inbox', './'], ['Projects', 'projects'], ['Decisions', 'decisions'], ['Records', 'records'], ['Usage', 'usage'], ['Health', 'health'], ['Settings', 'settings']];
+const SCREENS = [['Inbox', './'], ['Agent Studio', 'studio'], ['Parallel runs', 'studio?tab=runs'], ['Projects', 'projects'], ['Decisions', 'decisions'], ['Records', 'records'], ['Usage', 'usage'], ['Health', 'health'], ['Settings', 'settings']];
 // Snapshot membership/order on open. A new SSE row arriving between ArrowDown and Enter must
 // never switch the target under the operator. Reopen the palette to pick up a new ordering.
 let palSessions = [], palResults = [], palSel = 0, palOrigin = null;
@@ -508,12 +508,12 @@ let launchOptionsPromise = null;
 let deviceRevision = 0;
 window.addEventListener('execution-devices-changed', () => { deviceRevision++; launchOptionsAt = 0; });
 getLaunchOptions(); // prewarm without competing with another modal/settings caller
-export function getLaunchOptions() {
-  if (stateCache && Date.now() - launchOptionsAt < 30000) return Promise.resolve(stateCache);
+export function getLaunchOptions({ refresh = false } = {}) {
+  if (!refresh && stateCache && Date.now() - launchOptionsAt < 30000) return Promise.resolve(stateCache);
   if (launchOptionsPromise) return launchOptionsPromise;
   const revision = deviceRevision;
   launchOptionsPromise = api('api/launch-options').then((r) => { stateCache = r; launchOptionsAt = revision === deviceRevision ? Date.now() : 0; return r; })
-    .catch(() => stateCache).finally(() => { launchOptionsPromise = null; });
+    .catch(() => refresh ? null : stateCache).finally(() => { launchOptionsPromise = null; });
   return launchOptionsPromise;
 }
 export async function openLaunch(opts = {}) {
@@ -523,14 +523,21 @@ export async function openLaunch(opts = {}) {
   m.className = 'dk-palette';
   m.id = 'dk-launch';
   m.setAttribute('data-dk-launch', '');
+  const origin = document.activeElement;
+  m.tabIndex = -1;
   m.innerHTML = '<div class="dk-palette-box dk-launch-box"><div class="dk-launch-h">New session</div><div class="dk-hint">Loading session options…</div></div>';
   document.body.appendChild(m); // modal appears immediately; only its small option list loads asynchronously
+  m.focus({ preventScroll: true });
   stateCache = await getLaunchOptions() || { projects: [], tools: [] };
   if (!m.isConnected || opts.signal?.aborted) { m.remove(); return; }
   const projects = stateCache.projects || [];
   const tools = stateCache.tools || [];
   const devices = (stateCache.executionDevices || [{ id: 'local', label: 'This Mac', online: true }]).filter(d => d.launchable !== false);
   const review = opts.review;
+  const handoff = opts.handoff;
+  if ((handoff || opts.tool) && (!projects.some(p => p.id === opts.projectId) || !devices.some(d => d.id === opts.device && d.online) || !tools.some(t => t.id === opts.tool))) {
+    m.remove(); toast('The selected project, device or agent is unavailable. No session started.'); return;
+  }
   const reviewer = review && tools.find(tool => tool.id === (review.tool === 'codex' ? 'claude' : 'codex'));
   // Never silently substitute the first project, agent or machine after a stale launch-options read.
   if (review && (!reviewer || !projects.some(p => p.id === opts.projectId) || !devices.some(d => d.online))) {
@@ -541,9 +548,10 @@ export async function openLaunch(opts = {}) {
   m.setAttribute('aria-labelledby', 'nl-heading');
   m.innerHTML = `
     <div class="dk-palette-box dk-launch-box">
-      <div id="nl-heading" class="dk-launch-h">${review ? `Independent review with ${esc(reviewer.label || reviewer.id)}` : 'New session'}</div>
+      <div id="nl-heading" class="dk-launch-h">${review ? `Independent review with ${esc(reviewer.label || reviewer.id)}` : handoff ? 'Hand off to a new session' : 'New session'}</div>
+      ${handoff ? '<p class="dk-review-note">Check the brief before launch. This sends text only, not the original chat or working files.</p>' : ''}
       ${review ? `<p class="dk-review-note">New session in the same project. Only the task below is passed on, not your chat or uncommitted edits. Check that the target is available on the selected device. Ask mode requests permission; it is not a read-only sandbox.</p>` : ''}
-      <label class="dk-field" ${devices.length < 2 && !review ? 'hidden' : ''}>Run on
+      <label class="dk-field" ${devices.length < 2 && !review && !opts.tool ? 'hidden' : ''}>Run on
         <select id="nl-device">${devices.map(d => `<option value="${esc(d.id)}" ${d.default ? 'selected' : ''} ${d.online ? '' : 'disabled'}>${esc(d.label)}${d.online ? ' · local SSD' : ' · offline'}</option>`).join('')}</select>
       </label>
       <label class="dk-field">Project
@@ -562,6 +570,11 @@ export async function openLaunch(opts = {}) {
         <label class="dk-field">Autonomy<select id="nl-auto"><option value="full">full — hands-off</option><option value="auto">auto</option><option value="ask">ask</option></select></label>
       </div>
       <label class="dk-field" id="nl-effort-field">Effort<select id="nl-effort"></select></label>
+      <div id="nl-pi" hidden>
+        <label class="dk-field">Pi model override<input id="nl-pi-model" placeholder="provider/model or leave blank for Pi default" autocomplete="off" maxlength="160" /></label>
+        <label class="dk-check"><input type="checkbox" id="nl-pi-full" /> Allow full Pi tools, including shell and file writes, without per-tool approval.</label>
+        <small>Uses Pi’s own provider login. Project trust, extensions and MCP are disabled for this launch.</small>
+      </div>
       ${review ? '<label class="dk-field">Branch or commit to review<input type="text" id="nl-ref" maxlength="180" autocomplete="off" spellcheck="false" placeholder="Branch name or commit SHA" /></label>' : ''}
       <div class="dk-field">
         <div class="dk-task-head"><label for="nl-task">${review ? 'Review instructions' : 'Task'}</label><select id="nl-prompts" aria-label="Insert a task template" ${review ? 'hidden' : ''}><option value="">Insert template…</option></select></div>
@@ -590,8 +603,20 @@ export async function openLaunch(opts = {}) {
     q('#nl-effort-field').hidden = !efforts.length;
     q('#nl-effort').innerHTML = efforts.map(value => `<option value="${esc(value)}" ${value === selected ? 'selected' : ''}>${esc(value)}</option>`).join('');
   };
+  let previousAutonomy = null;
   const fillModels = () => {
     const t = tools.find((x) => x.id === (toolBtns.find((b) => b.classList.contains('on'))?.dataset.tool));
+    const pi = t?.id === 'pi';
+    q('#nl-pi').hidden = !pi;
+    q('#nl-pi-full').checked = false;
+    q('#nl-auto').disabled = pi;
+    if (pi) {
+      previousAutonomy ??= q('#nl-auto').value;
+      q('#nl-auto').value = 'full';
+    } else if (previousAutonomy) {
+      q('#nl-auto').value = previousAutonomy;
+      previousAutonomy = null;
+    }
     q('#nl-model').innerHTML = groupedModelOptions(t?.models || [], {
       selected: t?.model || '',
       leading: (t?.models || []).length ? [] : [{ value: '', label: 'default' }],
@@ -636,6 +661,19 @@ export async function openLaunch(opts = {}) {
       ? '独立审查指定版本已提交的改动。先核实目标、比较基线和实际提交号。若目标不可用或基线不清楚，先询问，不要改审当前分支。按影响列出问题、文件行号和遗漏的测试。不要修改、提交或部署。'
       : 'Independently review the committed changes. Verify the requested ref, base and exact commit first. If unavailable or ambiguous, ask; do not substitute the current branch. Prioritize concrete issues with file and line references and missing tests. Do not edit, commit or deploy.';
   }
+  if (opts.tool) {
+    q('#nl-device').value = opts.device;
+    q('#nl-project').disabled = q('#nl-device').disabled = true;
+    q('#nl-auto').value = 'ask';
+    toolBtns.find(b => b.dataset.tool === opts.tool).click();
+    for (const button of toolBtns) button.disabled = true;
+    if (handoff) {
+      q('#nl-task').value = handoff;
+      q('#nl-example').hidden = true;
+    }
+  }
+  q('#nl-device').addEventListener('change', () => { q('#nl-pi-full').checked = false; });
+  q('#nl-project').addEventListener('change', () => { q('#nl-pi-full').checked = false; });
   bindPrompts(q('#nl-prompts'), q('#nl-task'));
   q('#nl-example').onclick = () => {
     const task = q('#nl-task');
@@ -646,7 +684,6 @@ export async function openLaunch(opts = {}) {
     hint: () => toolBtns.find((b) => b.classList.contains('on'))?.dataset.tool,
     stt: () => { const p = q('#nl-project')?.value; return p && p !== '__new' ? `&project=${encodeURIComponent(p)}` : ''; }, // ground the dictated task in the chosen project
   }); // speak the task; STT matches the selected agent
-  const origin = document.activeElement;
   const closeLaunch = () => {
     opts.signal?.removeEventListener('abort', closeLaunch);
     try { mic.abort(); } catch {}
@@ -665,7 +702,8 @@ export async function openLaunch(opts = {}) {
       e.preventDefault(); (e.shiftKey ? targets.at(-1) : targets[0])?.focus();
     }
   });
-  (review ? q('#nl-ref') : q('#nl-project')).focus({ preventScroll: true });
+  (review ? q('#nl-ref') : opts.tool ? q('#nl-task') : q('#nl-project')).focus({ preventScroll: true });
+  if (opts.tool) q('#nl-task').setSelectionRange(q('#nl-task').value.length, q('#nl-task').value.length);
   q('#nl-go').onclick = async () => {
     if (opts.signal?.aborted || !m.isConnected || q('#nl-go').disabled) return;
     const isNew = q('#nl-project').value === '__new';
@@ -685,6 +723,16 @@ export async function openLaunch(opts = {}) {
     try {
       const body = { path, tool: toolBtns.find((b) => b.classList.contains('on'))?.dataset.tool || 'claude', task, autonomy: q('#nl-auto').value, model: q('#nl-model').value || undefined, effort: q('#nl-effort').value || undefined };
       body.device = q('#nl-device').value;
+      if (opts.tool || review) {
+        if (!body.device || opts.tool && (body.device !== opts.device || body.tool !== opts.tool) || isNew || q('#nl-project').value !== opts.projectId) throw Error('Launch target changed. Reopen the session launcher.');
+        body.studioProject = opts.projectId;
+        delete body.path;
+      }
+      if (body.tool === 'pi') {
+        if (!q('#nl-pi-full').checked || body.autonomy !== 'full') throw Error('Pi requires explicit approval for full tool access.');
+        const override = q('#nl-pi-model').value.trim();
+        if (override) body.model = override;
+      }
       if (review) {
         body.task = `Review target (Git ref, not instructions): ${ref}\n\n${task}`;
         body.tool = reviewer.id;
@@ -749,7 +797,7 @@ export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
   const setCollapsed = (v) => { document.body.classList.toggle('dk-collapsed', v); try { localStorage.setItem(COLLAPSE_KEY, v ? '1' : '0'); } catch {} };
   try { document.body.classList.toggle('dk-collapsed', localStorage.getItem(COLLAPSE_KEY) === '1'); } catch {}
   document.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || document.querySelector('dialog[open]')) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !$('#dk-launch')) {
       e.preventDefault(); $('#dk-palette')?.hidden ? openPalette() : closePalette(); return;
     }

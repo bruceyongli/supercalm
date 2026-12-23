@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { piArgv, piEfforts } from './pi_adapter.js';
 import { codexProviderArgs, defaultToolModel, isNativeModel, modelDisplayLabel, modelSupportsFast, toolEnv, toolModels } from './model_catalog.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -201,7 +202,7 @@ export const TOOLS = {
     fastMode: true,
     live: { fast_mode: () => '/fast' }, // Codex exposes fast inference as an interactive slash toggle.
     env: ({ model, viaProxy } = {}) => toolEnv('codex', model, viaProxy),
-    argv: (task, { effort, autonomy, model, resume, resumeId, fastMode, notifyArg, appendPrompt, mcpUrl, viaProxy, nativeCwd } = {}) => {
+    argv: (task, { effort, autonomy, model, resume, resumeId, fastMode, notifyArg, appendPrompt, mcpUrl, viaProxy, nativeCwd, studio } = {}) => {
       const a = resume ? ['codex', 'resume', resumeId || '--last'] : ['codex'];
       if (nativeCwd) a.push('--cd', nativeCwd);
       // viaProxy forces the proxy bridge even for native gpt-5.x (then an explicit model is required so the
@@ -230,12 +231,22 @@ export const TOOLS = {
         if (autonomy === 'full') a.push('--dangerously-bypass-approvals-and-sandbox');
         else if (autonomy === 'auto') a.push('-a', 'never', '-s', 'workspace-write');
       }
+      // Parallel work requests an explicit approval policy; don't inherit an unattended CLI profile.
+      if (studio && autonomy === 'ask') a.push('-c', 'approval_policy=on-request', '-c', 'sandbox_mode=workspace-write');
       // codex has no --append-system-prompt; on a fresh launch, prefix the data-wrapped project context
       // to the task as a clearly-delimited preamble (resume has no task to prefix).
       if (appendPrompt && task && !resume) task = `${appendPrompt}\n\n---\n\n${task}`;
       if (task) a.push(task);
       return a;
     },
+  },
+  pi: {
+    label: 'Pi', color: '#70d6b0',
+    get model() { return process.env.AIOS_PI_MODEL || null; },
+    get modelLabel() { return this.model || 'Pi default'; },
+    get models() { return this.model ? [{ id: this.model, label: this.model }] : []; },
+    efforts: piEfforts, defaultEffort: 'medium', autonomies: ['full'],
+    orchestrations: [], defaultOrchestration: null, live: {}, argv: piArgv,
   },
   agy: {
     label: 'Antigravity',

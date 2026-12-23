@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, appendFile, rm, symlink, rename } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { piArgv, piFlagsSupported, preparePi, piEditor, piStoryFile, piStory, piReceipt, claimPiTurn } from '../src/pi_adapter.js';
+
+const root = await mkdtemp(join(tmpdir(), 'supercalm-pi-test-'));
+const cwd = join(root, 'workspace A');
+const sid = 's_pi123';
+const options = { autonomy: 'full', model: 'local/fixture', effort: 'medium' };
+const help = '--no-approve --no-extensions --no-mcp --offline --session --session-dir --session-id --model --thinking --append-system-prompt';
+const line = row => JSON.stringify(row) + '\n';
+const message = (id, parentId, role, content, stopReason = 'stop') => line({ id, parentId, type: 'message', message: { role, content, timestamp: Date.now(), stopReason } });
+const header = line({ type: 'session', version: 3, id: sid, cwd });
+try {
+  await mkdir(cwd);
+  assert(piFlagsSupported(help));
+  assert(!piFlagsSupported(help.replace(' --session ', ' ')), '--session-id is not --session');
+  await assert.rejects(preparePi(root, sid, cwd, root, options), /not installed/);
+  await writeFile(join(root, 'pi'), '#!/bin/sh\necho --bad\n', { mode: 0o700 });
+  await assert.rejects(preparePi(root, sid, cwd, root, options), /does not support/);
+  await writeFile(join(root, 'pi'), `#!/bin/sh\necho '${help}'\n`);
+  const pi = await preparePi(root, sid, cwd, root, options);
+  for (const autonomy of [undefined, 'ask', 'auto']) assert.throws(() => piArgv('Hi', { ...options, autonomy, pi }), /Full/);
+  assert.throws(() => piArgv('Hi', { ...options, model: '--shell', pi }), /provider/);
+  for (const task of ['@file', '!pwd', '/help', '--resume', 'do it\n--flag']) {
+    const args = piArgv(task, { ...options, pi });
+    assert.equal(args.at(-2), '--');
+    assert(!/^[@!/]/.test(args.at(-1)));
+    assert.equal(args[args.indexOf('--session-id') + 1], sid);
+    assert(!args.includes('--continue'));
+  }
+  const resume = () => preparePi(root, sid, cwd, root, { ...options, resume: true });
+  await assert.rejects(resume(), /missing/);
+  const file = join(pi.dir, '2026-01-01_' + sid + '.jsonl');
+  const other = join(root, 'other.jsonl');
+  await writeFile(other, header); await symlink(other, file);
+  await assert.rejects(resume()); await rm(file);
+  await writeFile(file, header.replace(sid, 's_other'));
+  await assert.rejects(resume(), /identity/);
+  await writeFile(file, header + message('a', null, 'user', 'first') + message('b', 'a', 'assistant', 'abandoned') +
+    message('c', 'a', 'assistant', [{ type:'thinking', thinking:'internal' }, { type:'text', text:'Visible response' }]) +
+    message('d', 'c', 'toolResult', 'private output') + message('e', 'd', 'system', 'private system'));
+  await assert.rejects(preparePi(root, sid, cwd, root, options), /cannot be reused/);
+  await assert.rejects(preparePi(root, sid, root, root, { ...options, resume: true }), /identity/);
+  const resumed = await resume();
+  const args = piArgv('Never replay', { ...options, pi: resumed, resume: true });
+  assert.equal(args[args.indexOf('--session') + 1], file);
+  assert(!args.includes('--session-id') && !args.includes('--continue') && !args.includes('Never replay'));
+  assert.equal(await piStoryFile(root, sid, cwd), file);
+  const story = await piStory(file, sid, cwd);
+  assert.deepEqual(story.events.map(e => [e.kind,e.body]), [['you','first'], ['report','Visible response']]);
+  const verify = await piReceipt(root, sid, cwd, 'first');
+  assert.equal(await verify(), null, 'old receipt must not confirm a repeated message');
+  await appendFile(file, message('f', 'e', 'user', 'first new'));
+  assert.equal(await verify(), null, 'prefix mismatch');
+  await appendFile(file, message('g', 'f', 'user', 'first').trimEnd());
+  assert.equal(await verify(), null, 'partial record');
+  await appendFile(file, '\n');
+  const native = await verify();
+  assert.equal(native.receipt, 'pi-user-turn');
+  const db = new DatabaseSync(':memory:');
+  assert(claimPiTurn(db, sid, native.nativeTurn, 'first'));
+  assert(claimPiTurn(db, sid, native.nativeTurn, 'first'));
+  assert(!claimPiTurn(db, sid, native.nativeTurn, 'second'));
+  assert(!claimPiTurn(db, 's_other', native.nativeTurn, 'first'));
+  db.close();
+  await appendFile(file, message('h', 'g', 'user', 'first'));
+  assert.equal(await verify(), null, 'do not guess when two identical native turns qualify');
+  await rename(file, other); await writeFile(file, header);
+  await assert.rejects(verify(), /identity/);
+  await writeFile(join(pi.dir, 'other.jsonl'), header);
+  await assert.rejects(resume(), /directory/);
+  const frame = draft => `────────────────\n${draft}\n────────────────\n~/project\n4.3%/32k (auto)  fixture`;
+  assert.equal(piEditor(frame('')), '');
+  assert.equal(piEditor(frame('draft')), 'draft');
+  assert.equal(piEditor('›\n5% context left'), null);
+  console.log('Pi: compatibility, launch identity, native branch, receipts, resume and draft guards passed');
+} finally { await rm(root, { recursive: true, force: true }); }

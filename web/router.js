@@ -15,6 +15,7 @@ const ROUTES = [
   { re: /^\/(?:index\.html)?$/, load: () => import('./views/dashboard.js'), nav: 'inbox' },
   { re: /^\/session(?:\.html)?$/, load: () => import('./views/session-view.js'), nav: '' },
   { re: /^\/projects(?:\.html)?$/, load: () => import('./views/projects.js'), nav: 'projects' },
+  { re: /^\/studio$/, load: () => import('./views/studio.js'), nav: 'studio' },
   { re: /^\/decisions(?:\.html)?$/, load: () => import('./views/decisions.js'), nav: 'decisions' },
   { re: /^\/records(?:\.html)?$/, load: () => import('./views/records.js'), nav: 'records' },
   { re: /^\/usage(?:\.html)?$/, load: () => import('./views/usage.js'), nav: 'usage' },
