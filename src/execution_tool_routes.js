@@ -1,5 +1,5 @@
 import { route, readBody } from './server.js';
-import { db } from './store.js';
+import { listLiveSessions } from './store.js';
 import { TMUX, TOOL_PATH } from './config.js';
 import { executionDeviceList } from './execution_routing.js';
 import { executionNode, nodeRequest } from './execution_transport.js';
@@ -18,16 +18,13 @@ async function input(req) {
   if (!body || Object.keys(body).length!==2 || typeof body.tool!=='string' || !Object.hasOwn(packages,body.tool)) throw invalid();
   return body;
 }
-function running() {
-  return runningTools(db.prepare("SELECT id,tool,tmux FROM sessions WHERE execution_node=? AND tool IN ('codex','claude') AND status IN ('working','waiting') AND execution_dormant=0").all(EXECUTION_NODE),TMUX);
-}
 
 export function registerToolRoutes({handle,workerOnly}) {
   if (EXECUTION_NODE!=='local') {
     const runtime=workerTools({root:workerRoot(),path:TOOL_PATH,node:process.execPath});
     let scan;
     route('GET',inventoryPath,workerOnly(async ()=>{
-      scan ||= Promise.all([running(),...Object.keys(packages).map(async tool=>[tool,await runtime.current(tool).catch(()=>null)])])
+      scan ||= Promise.all([runningTools(listLiveSessions(),TMUX),...Object.keys(packages).map(async tool=>[tool,await runtime.current(tool).catch(()=>null)])])
         .then(([sessions,...pairs])=>({device:EXECUTION_NODE,sessions,installed:Object.fromEntries(pairs)}))
         .finally(()=>{scan=null;});
       return scan;

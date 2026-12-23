@@ -6,7 +6,7 @@ import { join, dirname } from 'node:path';
 import { lstat, stat, statfs, realpath, readlink, readFile, symlink, rename, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { withFileLease } from './archive_lock.js';
-import { migrationError } from './execution_identity.js';
+import { migrationError, remoteSession } from './execution_identity.js';
 
 const exec = promisify(execFile);
 export const packages = Object.freeze({ codex: '@openai/codex', claude: '@anthropic-ai/claude-code' });
@@ -109,7 +109,11 @@ export async function binaryVersion(file, inode, tool) {
   return manifest.version?.match(/^(\d+\.\d+\.\d+)(?:-darwin-arm64)?$/)?.[1] || null;
 }
 export async function runningTools(sessions, tmux) {
-  const rows = sessions.map(({id,tool,tmux:name}) => ({ id, tool, name, version:null }));
+  // Adopted local panes may predate execution_node. Use the same ownership
+  // rule as worker state sync and never count another device's mirror.
+  const rows = sessions.filter(s => !remoteSession(s) && !s.execution_dormant &&
+    Object.hasOwn(packages,s.tool) && ['working','waiting'].includes(s.status))
+    .map(({id,tool,tmux:name}) => ({ id, tool, name, version:null }));
   const run = async (cmd,...args) => (await exec(cmd,args,{timeout:5000,maxBuffer:4194304})).stdout.trim().split('\n');
   try {
     if (rows.length) {

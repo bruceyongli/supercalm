@@ -37,6 +37,10 @@ if(process.argv[2]!=='--fixture-mac'){
     assert.ok(!command.includes(spec.token) && spec.token===(await readFile(join(root,'control-token'),'utf8')).trim());
     assert.equal(spec.sha,cp.execFileSync('/usr/bin/git',['-C',join(root,'app'),'rev-parse','HEAD'],{encoding:'utf8'}).trim());
     assert.equal(spec.root,root);
+    if(process.env.AIOS_PAIR_FIXTURE_BASE) {
+      const header=(await readFile(spec.bundle)).subarray(0,256).toString();
+      assert.ok(header.includes('\n-'+process.env.AIOS_PAIR_FIXTURE_BASE+' '),'existing checkout receives an incremental bundle');
+    }
     await writeFile(join(home,'verified.json'),JSON.stringify({id:spec.id,sha:spec.sha,remotePort:spec.remotePort,callbackPort:spec.callbackPort}));
   }else{
     // The publisher's own fixed bundle receiver / checkout and runtime.json reader,

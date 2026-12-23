@@ -33,5 +33,15 @@ export async function exercisePairingCLI(dir){
     const row=JSON.parse(await readFile(join(data,'execution-pairings','test-mac.json'),'utf8'));
     assert.ok(!result.stdout.includes(row.token) && !result.stderr.includes(row.token));
     await assert.rejects(readFile(join(data,'registry.json')),{code:'ENOENT'}); // no registration before Settings confirmation
+    const root=join(home,'.local/share/supercalm-executor');
+    await writeFile(join(data,'registry.json'),JSON.stringify({version:1,nodes:[{
+      id:'test-mac',host:'pair-fixture.invalid',root,token:row.token,localPort:18893,remotePort:8794,callbackPort:18793,
+    }]}));
+    await writeFile(join(repo,'next.txt'),'Next worker release');
+    await git('add','next.txt');
+    await git('-c','user.name=Fixture','-c','user.email=fixture@localhost','-c','commit.gpgsign=false','commit','-qm','Worker update');
+    await exec(process.execPath,['--import',new URL('./execution-pair-ssh.mjs',import.meta.url).href,'bin/execution-node.mjs','deploy','test-mac'],{
+      cwd:repo,env:{...process.env,AIOS_DATA:data,AIOS_EXECUTION_NODES_FILE:join(data,'registry.json'),AIOS_PAIR_FIXTURE_HOME:home,AIOS_PAIR_FIXTURE_BASE:sha},timeout:30000});
+    assert.equal(await readFile(join(root,'app/next.txt'),'utf8'),'Next worker release');
   }finally{await new Promise(r=>server.close(r));}
 }

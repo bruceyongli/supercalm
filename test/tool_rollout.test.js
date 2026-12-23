@@ -3,10 +3,14 @@ import { mkdtemp, mkdir, readlink, realpath, rm, symlink, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bootstrapPins, createRollout, readRollout } from '../src/tool_rollout.js';
-import { workerTools, readVersion, validateTarget } from '../src/execution_tools.js';
+import { workerTools, runningTools, readVersion, validateTarget } from '../src/execution_tools.js';
 
 const root = await realpath(await mkdtemp(join(tmpdir(),'tool-rollout-')));
 try {
+  const legacy = { id:'s_adopted',tool:'claude',tmux:'old-pane',execution_node:null,status:'waiting' };
+  assert.deepEqual(await runningTools([legacy,{...legacy,execution_node:'remote-fixture'},
+    {...legacy,execution_dormant:1},{...legacy,status:'exited'}],'/usr/bin/false'),
+    [{id:'s_adopted',tool:'claude',version:null}], 'include legacy local sessions even when the version is unknown');
   const nodes=[{id:'alpha',online:true},{id:'beta',online:false},{id:'gamma',online:true}];
   const file=join(root,'queue.json'), calls=[];
   let active=0, peak=0, fail=true;
