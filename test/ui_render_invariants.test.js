@@ -113,7 +113,10 @@ const read = (p) => readFileSync(new URL('../web/' + p, import.meta.url), 'utf8'
   const shell = read('shell.js');
   const ol = shell.indexOf('export async function openLaunch');
   assert.ok(ol > 0, 'openLaunch exists');
-  const body = shell.slice(ol, ol + 6000);
+  // The review form can grow independently of the new-project controls. Check the full function.
+  const end = shell.indexOf('\n}', ol);
+  assert.ok(end > ol, 'openLaunch has a top-level closing brace');
+  const body = shell.slice(ol, end);
   assert.ok(/const syncNewProj = /.test(body), 'openLaunch defines the newproj visibility sync');
   assert.ok(/onchange = syncNewProj/.test(body), 'the sync is the onchange handler');
   assert.ok(/\n\s*syncNewProj\(\);/.test(body), 'the sync ALSO runs at open — zero-projects installs start on "+ new project…" with no change event');
