@@ -80,16 +80,23 @@
 <body>
   <div id="shell" class="dk-shell">
     <aside class="dk-side" id="dk-side" data-dk-sidebar>
-      <div class="dk-brand"><span class="dk-wordmark">Supercalm</span><span class="dk-sub">agent OS</span><button class="dk-collapse" data-dk-collapse type="button" title="Collapse sidebar" aria-label="Collapse sidebar">‹ collapse</button></div>
+      <div class="dk-brand">
+        <svg class="dk-signal" viewBox="0 0 26 24" width="26" height="24" fill="none" aria-hidden="true"><path d="M2 12h4l3-8 4 16 4-12 2 4h5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="dk-wordmark">Supercalm</span><span class="dk-sub">agent OS</span>
+        <button class="dk-collapse" data-dk-collapse type="button" title="Collapse sidebar" aria-label="Collapse sidebar"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2.5"/><path d="M8 3v14m6-9-2 2 2 2"/></svg></button>
+      </div>
       <nav class="dk-counters" id="dk-counters" data-dk-counters aria-label="Filter sessions by status"></nav>
-      <button class="dk-cmdk" id="dk-cmdk-row"><span>⌘K</span> jump to…</button>
+      <button class="dk-cmdk" id="dk-cmdk-row" type="button" aria-haspopup="dialog" aria-controls="dk-palette">
+        <svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.7" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="m12 12 5.5 5.5"/></svg>
+        Jump to… <kbd>⌘ K</kbd>
+      </button>
       <nav class="dk-nav">
-        <a class="dk-nav-item" data-nav="inbox" href="./">Sessions <span class="dk-badge warn" id="dk-inbox-badge" hidden></span><span class="dk-nav-plus" id="dk-sess-plus" title="New session" role="button" tabindex="0">+</span></a>
-        <a class="dk-nav-item" data-nav="projects" href="projects">Projects <span class="dk-nav-plus" id="dk-proj-plus" title="Add project">+</span></a>
+        <div class="dk-nav-line"><a class="dk-nav-item" data-nav="inbox" href="./">Sessions <span class="dk-badge warn" id="dk-inbox-badge" hidden></span></a><button class="dk-nav-plus" id="dk-sess-plus" type="button" title="New session" aria-label="New session">+</button></div>
+        <div class="dk-nav-line"><a class="dk-nav-item" data-nav="projects" href="projects">Projects</a><button class="dk-nav-plus" id="dk-proj-plus" type="button" title="Add project" aria-label="Add project">+</button></div>
       </nav>
-      <div class="dk-sec dk-sessions-heading">SESSIONS <span id="dk-live-count" title="Live sessions">0</span></div>
+      <div class="dk-sec dk-sessions-heading">Live sessions <span id="dk-live-count" title="Live sessions">0</span></div>
       <div class="dk-sessions" id="dk-sessions" data-dk-sessions></div>
-      <div class="dk-sec">SYSTEM</div>
+      <div class="dk-sec">System</div>
       <nav class="dk-nav">
         <a class="dk-nav-item" href="decisions" data-nav="decisions">Decisions</a>
         <a class="dk-nav-item" href="records" data-nav="records">Records</a>
@@ -103,13 +110,16 @@
     </aside>
     <main class="dk-view" id="view"></main>
   </div>
-  <div id="dk-palette" class="dk-palette" data-dk-palette hidden>
+  <div id="dk-palette" class="dk-palette" data-dk-palette role="dialog" aria-modal="true" aria-label="Jump to a session or command" hidden>
     <div class="dk-palette-box">
-      <input id="dk-palette-q" placeholder="Jump to a screen, session, or action…" autocomplete="off" />
+      <input id="dk-palette-q" role="combobox" aria-label="Find sessions and commands" aria-expanded="true" aria-controls="dk-options" aria-autocomplete="list" placeholder="Search sessions, projects, agents or actions…" autocomplete="off" spellcheck="false" />
+      <div class="dk-palette-scopes" role="group" aria-label="Search shortcuts">
+        <button type="button" data-scope="is:needs">Needs you</button><button type="button" data-scope="is:pinned">Pinned</button><button type="button" data-scope="@codex">Codex</button><button type="button" data-scope="@claude">Claude</button><button type="button" data-scope="is:stopped">Stopped</button>
+      </div>
       <div id="dk-palette-list"></div>
     </div>
   </div>
-  <div id="dk-toast" class="dk-toast" hidden></div>
+  <div id="dk-toast" class="dk-toast" role="status" hidden></div>
   <script type="module" src="router.js"></script>
   <script type="module" src="version-badge.js"></script>
 </body>

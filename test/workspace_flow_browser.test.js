@@ -1,0 +1,200 @@
+// Exercise the actual SPA with fixture transports. No controller, native agent or provider is used.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { sessionMatch, jumpOrder } from '../web/workspace-actions.js';
+
+const root = fileURLToPath(new URL('../web/', import.meta.url));
+const now = Date.now();
+const tools = [
+  { id: 'codex', label: 'Codex', model: 'codex-model', defaultEffort: 'xhigh', efforts: ['high','xhigh'], models: [{ id: 'codex-model', label: 'Codex / reasoning' }] },
+  { id: 'claude', label: 'Claude Code', model: 'claude-model', defaultEffort: 'high', efforts: ['medium','high'], models: [{ id: 'claude-model', label: 'Claude / reasoning' }] },
+];
+const sessions = [
+  { id: 's_main', title: 'Reconnect the event stream', project: 'aios', tool: 'codex', status: 'working', last_activity: now - 8000, summary: 'Verifying reconnection after sleep.' },
+  { id: 's_child', parent_session_id: 's_main', title: 'Check the retry policy', project: 'aios', tool: 'claude', status: 'working', pending_input: true, category: 'decision', unread: 1, question: '重连时要保留多少条本地记录？', summary: '已测试离线恢复。两个方案都会保留未发送的草稿。', last_activity: now - 60000 },
+  { id: 's_build', title: 'Keep drafts across devices', project: 'studio', tool: 'codex', status: 'waiting', category: 'review', unread: 1, question: '新的设备切换流程已通过回归测试。', summary: '新的设备切换流程已通过回归测试。', last_activity: now - 300000 },
+  { id: 's_auth', title: 'Check the batch export', project: 'studio', tool: 'claude', status: 'waiting', category: 'action', unread: 1, provider_issue: { code: 'capacity', phase: 'blocked' }, last_activity: now - 720000 },
+  { id: 's_old', title: 'Old report', project: 'studio', tool: 'codex', status: 'waiting', category: 'review', unread: 1, last_activity: now - 200000000 },
+  { id: 's_read', title: 'Already read', project: 'studio', tool: 'claude', status: 'waiting', category: 'action', unread: 0, last_activity: now - 250000000 },
+  { id: 's_done', title: 'Previous build', project: 'studio', tool: 'codex', status: 'exited', last_activity: now - 300000000 },
+];
+assert(sessionMatch(sessions[1], 'is:needs @claude #aios 重连'));
+assert(!sessionMatch(sessions[1], '#aio'));
+assert(!sessionMatch(sessions[3], 'is:waiting'));
+assert(!sessionMatch(sessions[5], 'is:needs'));
+assert.equal(jumpOrder(sessions, new Set(['s_main']))[0].id, 's_child');
+assert.equal(sessions[0].id, 's_main');
+const events = [
+  { kind: 'you', body: '检查电脑休眠后丢失的会话更新，保留正在编辑的草稿。', delivery: 'read' },
+  { kind: 'note', body: '复现了问题：连接已经重建，但页面没有补回断开时漏掉的事件。' },
+  { kind: 'edit', title: 'Resume from the last event', chips: ['story-live.js', 'story-live.test.js'], body: '恢复连接后，按最后一条已确认事件的编号补齐记录。' },
+  { kind: 'check', title: 'Reconnect tests passed', meta: '3 checks', body: '模拟断网、重新连接和重复消息，三个场景均通过。' },
+  { kind: 'report', title: 'Ready for review', body: '### 重新连接后不再丢失更新\n\n已补回遗漏的两条事件。重新连接不会覆盖输入框里的草稿，也不会重复提交请求。\n\n- 已验证：短暂断网与恢复\n- 待验证：不同设备之间的切换' },
+].map((event, i) => ({ ...event, ts: now - (5 - i) * 63000 }));
+const terminal = [
+  '\u001b[36m~/aios  feature/reconnect\u001b[0m', '', '$ node --test test/story-live.test.js', '',
+  '  \u001b[32m✔\u001b[0m reconnect from the last event', '  \u001b[32m✔\u001b[0m retain draft across a reconnect', '  \u001b[32m✔\u001b[0m ignore duplicate events', '',
+  '  tests    3', '  pass     3', '  fail     0', '', '$ git diff --stat', '',
+  ' web/story-live.js          | 18 \u001b[32m++++++++++++++\u001b[31m----\u001b[0m', ' test/story-live.test.js    | 23 \u001b[32m+++++++++++++++++++++++\u001b[0m',
+  ' 2 files changed, 37 insertions(+), 4 deletions(-)', '', '  \u001b[36m›\u001b[0m Ready for the next check',
+].join('\n');
+const browser = await chromium.launch();
+try {
+  for (const width of [1440, 1024, 820, 390]) {
+    const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : 900 }, locale: 'zh-CN', hasTouch: width <= 820, serviceWorkers: 'block' });
+    page.setDefaultTimeout(7000);
+    const errors = [], launches = [], logs = [], inputs = [], stories = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.streams = [];
+      window.EventSource = class { constructor(url) { window.streams.push(url); } addEventListener() {} close() {} };
+    });
+    await page.route('**/*', async route => {
+      const req = route.request(), url = new URL(req.url());
+      if (url.origin !== 'http://localhost' || !url.pathname.startsWith('/aios/')) return route.abort();
+      const path = url.pathname.slice(6);
+      const json = data => route.fulfill({ json: data });
+      if (path === 'api/phone/home') return json({ sessions, counts: {} });
+      if (path === 'api/version') return json({ version: 'fixture' });
+      if (path === 'api/auth/status') return json({ mode: 'cli' });
+      if (path === 'api/launch-options') return json({ tools, projects: ['studio', 'aios'].map(name => ({ id: 'p_' + name, name, path: '/example/' + name })), executionDevices: [{ id: 'dev', label: 'Development Mac', online: true, default: true }] });
+      if (path === 'api/product/resources/sessions') return json({ sessions: sessions.map((s, i) => ({ id: s.id, cpu_percent: [24, 3, 0, 0][i] || 0, memory_bytes: (212 + i * 69) * 1024 ** 2, disk_bytes: (36 + i * 53) * 1024 ** 2, checked_at: now, disk_checked_at: now })) });
+      if (path === 'api/session' && req.method() === 'POST') { launches.push(req.postDataJSON()); return json({ error: 'Captured by test; no agent started.' }); }
+      const session = sessions.find(s => s.id === path.split('/')[2]);
+      if (path.endsWith('/story')) { stories.push(session.id); return json({ sessionId: session.id, status: session.status, events, meta: { source: 'transcript' } }); }
+      if (path.endsWith('/log')) { logs.push(session.id); return json({ text: terminal }); }
+      if (path.endsWith('/agents')) return json({ agents: ['map', 'knowledge', 'usage', 'council'].map(id => ({ id, active: true, name: id === 'map' ? 'Graph' : id[0].toUpperCase() + id.slice(1) })) });
+      if (/^api\/session\/[^/]+$/.test(path) && session) return json({ ...session, project: { id: 'p_' + session.project, name: session.project }, toolLabel: session.tool === 'codex' ? 'Codex' : 'Claude Code', toolColor: '#85c9e8', execution_node: session.id === 's_child' ? null : 'dev', branch: 'feature/reconnect', model: session.tool + '-model', autonomy: 'ask', effort: 'high' });
+      if (/\/(input|type|answers|key)$/.test(path)) { inputs.push(path); return json({ ok: true }); }
+      if (path.startsWith('api/')) return json({});
+      const file = resolve(root, extname(path) ? path : 'app.html');
+      if (!file.startsWith(root + (root.endsWith(sep) ? '' : sep))) return route.abort();
+      try { const body = await readFile(file); return route.fulfill({ body, contentType: ({ '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml' })[extname(file)] || 'application/octet-stream' }); }
+      catch { return route.fulfill({ status: 404, body: '' }); }
+    });
+    const shot = async name => {
+      if (process.env.AIOS_TEST_SCREENSHOTS && width === 1440) {
+        await page.mouse.move(0, 0);
+        await page.locator('#dk-toast').waitFor({ state: 'hidden' });
+        await page.screenshot({ path: resolve(process.env.AIOS_TEST_SCREENSHOTS, name + '.png'), animations: 'disabled' });
+      }
+    };
+    const visible = async () => assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await page.goto('http://localhost/aios/?desktop=1');
+    await page.locator('[data-dk-card][data-sid=s_child]').waitFor();
+    assert.equal(await page.locator('#dk-needs-count').innerText(), '3 in 24h');
+    assert.equal(await page.locator('#dk-older-needs-count').textContent(), '1');
+    await visible();
+    if (width === 1440) await page.waitForFunction(() => document.querySelector('.dk-res-value').textContent === '24%');
+    await shot('inbox');
+    const card = page.locator('[data-dk-card][data-sid=s_child]');
+    await card.locator('[data-dk-reply]').click();
+    await card.locator('textarea').fill('保留草稿');
+    await page.evaluate(async () => {
+      const { upsertSession } = await import('/aios/shell.js');
+      upsertSession({ id: 's_child', question: '新的问题，不能沿用旧选项。', last_key: { id: 87 } });
+    });
+    assert(await card.locator('[data-dk-send]').isDisabled());
+    assert(await card.locator('[data-dk-dismiss]').isDisabled());
+    await card.locator('textarea').press('Control+Enter');
+    assert.deepEqual(inputs, []);
+    await card.locator('[data-latest-report]').click();
+    assert.match(await card.innerText(), /新的问题/);
+    assert(await card.locator('[data-dk-send]').isEnabled());
+    await page.locator('[data-queue-filter=review]').click();
+    assert.equal(await card.isVisible(), false);
+    assert.equal(await page.locator('[data-dk-card]:visible').count(), 1);
+    await page.locator('#dk-filter-q').fill('does-not-exist');
+    await page.locator('#dk-filter-empty button').click();
+    assert.equal(await card.locator('textarea').inputValue(), '保留草稿');
+    assert(!stories.includes('s_old'));
+    await page.keyboard.press('Control+k');
+    const query = page.locator('#dk-palette-q');
+    await query.fill('is:stopped');
+    assert.match(await page.locator('.dk-pal-item.sel').innerText(), /Previous build/);
+    await query.fill('@claude #aios 重连');
+    assert.equal(await page.locator('.dk-pal-item').count(), 0, 'superseded prompt is no longer searchable');
+    await query.fill('@claude #aios 新的问题');
+    assert.equal(await page.locator('.dk-pal-item').count(), 1);
+    await query.fill('');
+    await shot('jump');
+    await page.keyboard.press('Escape');
+    if (width < 721) await page.locator('#dk-menu-btn').click();
+    await page.locator('#dk-sessions [data-helper-needs]').click();
+    await page.waitForURL('**/session?id=s_child');
+    await page.locator('#session-title-value').waitFor();
+    await page.locator('#workspace-add').click(); await page.locator('#peer-review').click();
+    assert.match(await page.locator('#nl-heading').innerText(), /Codex/);
+    assert.equal(await page.locator('#nl-device').inputValue(), '', 'unknown source must not preselect another device');
+    await page.locator('#nl-go').click();
+    assert.deepEqual(launches, []);
+    assert.match(await page.locator('#nl-gate').innerText(), /device/);
+    await page.locator('#nl-cancel').click();
+    await page.keyboard.press('Control+k');
+    await query.fill('@codex #aios reconnect');
+    await page.evaluate(async () => {
+      const { upsertSession } = await import('/aios/shell.js');
+      upsertSession({ id: 's_incoming', tool: 'codex', project: 'aios', title: 'Reconnect now', status: 'waiting', unread: 1, category: 'decision', last_activity: Date.now() });
+    });
+    await query.press('Enter');
+    await page.waitForURL('**/session?id=s_main');
+    await page.locator('#story-panel .story-body').first().waitFor();
+    await page.locator('#session-title-value').waitFor();
+    assert.deepEqual(logs, []);
+    await page.locator('#session-more').click(); await page.locator('#session-pin').click();
+    assert.equal(await page.locator('#dk-sessions [data-pinned][data-sid=s_main]').count(), 1);
+    await page.locator('.story-find-toggle').click();
+    await page.locator('.story-find input').fill('草稿');
+    assert.equal(await page.locator('.story-find [role=status]').textContent(), '2/2');
+    await page.locator('.story-find input').press('Shift+Enter');
+    assert.equal(await page.locator('.story-match').getAttribute('data-kind'), 'you');
+    await page.locator('.story-find input').fill('');
+    await page.locator('.story-find select').selectOption('evidence');
+    assert.equal(await page.locator('.story-find [role=status]').textContent(), '2/2');
+    await page.locator('.story-find input').press('Escape');
+    await visible();
+    const split = page.locator('#workspace-split');
+    if (width >= 880) {
+      await split.click();
+      await page.waitForFunction(() => window.streams.includes('api/session/s_main/stream'));
+      assert.deepEqual(logs, ['s_main']);
+      const bounds = await page.evaluate(() => ['#story-panel', '#term', '#message-box'].map(s => document.querySelector(s).getBoundingClientRect().toJSON()));
+      assert(bounds[0].right <= bounds[1].left + 1 && bounds[0].width > 400 && bounds[1].width > 400);
+      assert(bounds[2].width > bounds[0].width * 1.8 && bounds[2].bottom <= 961);
+      await page.waitForTimeout(300);
+      await shot('split');
+      await page.setViewportSize({ width: 810, height: 900 });
+      await split.waitFor({ state: 'hidden' });
+      assert(await page.locator('#term').isHidden());
+      await page.setViewportSize({ width, height: width === 1440 ? 960 : 900 });
+    } else assert(await split.isHidden());
+    await page.locator('#reply').fill('只检查重连逻辑');
+    if (!await page.locator('#composer-prompts').isVisible()) await page.locator('#composer-settings-toggle').click();
+    await page.locator('#composer-prompts').selectOption({ label: 'Verify' });
+    assert.match(await page.locator('#reply').inputValue(), /^只检查重连逻辑[\s\S]*独立验证/);
+    await page.locator('#workspace-add').click(); await page.locator('#peer-review').click();
+    await page.locator('#nl-ref').waitFor();
+    assert.equal(await page.locator('#nl-project').inputValue(), 'p_aios');
+    assert.equal(await page.locator('#nl-ref').inputValue(), 'feature/reconnect');
+    assert.equal(await page.locator('#nl-auto').inputValue(), 'ask');
+    assert.equal(await page.locator('#nl-model').inputValue(), 'claude-model');
+    await visible(); await shot('review');
+    await page.locator('#nl-ref').fill('HEAD'); await page.locator('#nl-go').click();
+    assert.deepEqual(launches, []);
+    await page.locator('#nl-ref').fill('feature/reconnect'); await page.locator('#nl-go').click();
+    await page.waitForFunction(() => document.querySelector('#nl-gate').textContent.includes('Captured'));
+    assert.equal(launches.length, 1);
+    assert.equal(launches[0].project_id, 'p_aios'); assert.equal(launches[0].tool, 'claude'); assert.equal(launches[0].autonomy, 'ask');
+    assert.match(launches[0].task, /feature\/reconnect/);
+    assert.doesNotMatch(launches[0].task, /只检查重连逻辑|检查电脑休眠/);
+    await page.locator('#nl-cancel').click();
+    assert.match(await page.locator('#reply').inputValue(), /只检查重连逻辑/);
+    assert.deepEqual(inputs, [], 'navigation and templates must not send text or keys to the CLI');
+    assert.deepEqual(errors, []);
+    await page.close();
+    console.log(`workspace flow passed at ${width}: inbox, search, pin, Story, split, templates, review draft`);
+  }
+} finally { await browser.close(); }

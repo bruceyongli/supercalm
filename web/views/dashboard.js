@@ -7,11 +7,13 @@ const fullTitle = (s) => (String(s.title || '').trim() || s.project || s.id || '
 import { api, escapeHtml as esc, fmtAgo, setupVerdict, isInteracting, setDashboardBrowserIdentity } from '../common.js';
 import { startVoiceMode } from '../voicemode.js';
 import { setVoiceUpdateStyle, subscribeOnTheGo, toggleOnTheGo } from '../on-the-go.js';
-import { answersPayload, attentionReportKey, ensureOptionQuestions, getOptionQuestions } from '../attention-options.js';
+import { answersPayload, ensureOptionQuestions, getOptionQuestions } from '../attention-options.js';
 import { splitSessionRecency } from '../session-recency.js';
 import { sessionIndicator, sessionsByStatus } from '../session-indicator.js';
 import { renderGroupedSessionList, parentContextHtml } from '../session-groups.js';
 import { relatedSessionOrder } from '../session-family.js';
+import { reportKind, sessionMatch } from '../workspace-actions.js';
+import { sameAttentionMessage } from '../attention-preview.js';
 
 // The empty-inbox hero's setup line is HONEST: "setup complete" only when the onboarding gates
 // (a CLI installed + a credential) actually pass; otherwise it points at the wizard. Checked once
@@ -49,6 +51,34 @@ const STATUS_LABELS = { blocked: 'Blocked', waiting: 'Waiting', working: 'Workin
 const choiceSelections = new Map(); // sid -> { reportKey, questions: Map<questionIndex, Set<optionIndex>> }
 
 const $ = (s) => host?.querySelector(s);
+let reportFilter = 'all';
+// Filter the presentation only. Keep live cards mounted so typing, choice selections and pending
+// requests survive a search. Never open/fetch older reports just because a search matched them.
+function filterReports(recent, older) {
+  const query = $('#dk-filter-q').value.trim();
+  const matches = s => !query || sessionMatch(s, query);
+  const within = s => reportFilter === 'all' || reportKind(s) === reportFilter;
+  const fresh = recent.filter(matches);
+  for (const button of host.querySelectorAll('[data-queue-filter]')) {
+    const kind = button.dataset.queueFilter;
+    const count = kind === 'all' ? fresh.length : fresh.filter(s => reportKind(s) === kind).length;
+    button.setAttribute('aria-pressed', String(reportFilter === kind));
+    button.querySelector('span').textContent = count;
+  }
+  const matchingOld = older.filter(s => within(s) && matches(s));
+  const visible = new Set([...fresh.filter(within), ...matchingOld].map(s => s.id));
+  for (const card of host.querySelectorAll('[data-dk-card]')) card.hidden = !visible.has(card.dataset.sid);
+  const clear = $('[data-dk-allclear]');
+  if (clear) clear.hidden = !!query || reportFilter !== 'all';
+  $('#dk-older-needs').hidden = !matchingOld.length;
+  $('#dk-older-needs-count').textContent = matchingOld.length;
+  const empty = $('#dk-filter-empty');
+  empty.hidden = (!recent.length && !older.length && !query && reportFilter === 'all') || visible.size > matchingOld.length;
+  empty.querySelector('span').textContent = matchingOld.length ? 'No recent reports. Check the older reports below.' : 'No matching reports.';
+  empty.querySelector('button').hidden = !query && reportFilter === 'all';
+  $('#dk-filters').hidden = !recent.length && !older.length && !query && reportFilter === 'all';
+  return visible;
+}
 
 function optionsOf(s) {
   const q = String(s.question || s.summary || '');
@@ -64,8 +94,13 @@ function optionQuestions(s) {
   return fallback.length ? [{ id: `fallback:${s.id}`, header: '', question: String(s.question || s.summary || ''), multiSelect: false, options: fallback }] : [];
 }
 
-function selectionsFor(s) {
-  const reportKey = attentionReportKey(s);
+// A focused reply can deliberately keep an older card connected during a live update. Never map
+// its visible option indices, reply or dismissal onto a new prompt, even if the session ID matches.
+function promptIdentity(s, questions) {
+  return JSON.stringify([s.last_key?.id || null, s.category, s.question, s.summary, s.provider_issue, questions]);
+}
+function selectionsFor(s, questions) {
+  const reportKey = promptIdentity(s, questions);
   let state = choiceSelections.get(s.id);
   if (!state || state.reportKey !== reportKey) {
     state = { reportKey, questions: new Map() };
@@ -80,7 +115,7 @@ function choicesComplete(questions, selections) {
 
 function choicesHtml(s, questions) {
   if (!questions.length) return '';
-  const selections = selectionsFor(s);
+  const selections = selectionsFor(s, questions);
   const hasMulti = questions.some((question) => question.multiSelect);
   return `<div class="dk-card-questions" data-dk-questions>
     ${questions.map((question, questionIndex) => `
@@ -112,8 +147,12 @@ function reconcile(container, specs) {
   for (const [key, el] of existing) if (!wanted.has(key)) el.remove();
   specs.forEach((spec, i) => {
     let el = existing.get(spec.key);
-    if (!el || (el.dataset.render !== spec.html && !isInteracting(el))) {
+    const changedPrompt = el && spec.prompt && spec.prompt !== el._prompt;
+    const holdingDraft = changedPrompt && el.querySelector('.dk-reply textarea')?.value;
+    const canReplace = !el || el._refreshPrompt || (!holdingDraft && !isInteracting(el) && !el.classList.contains('submitting'));
+    if (!el || el._refreshPrompt || (canReplace && (el.dataset.render !== spec.html || changedPrompt))) {
       const fresh = keyedNode(spec.html, spec.key);
+      fresh._prompt = spec.prompt;
       const draft = el?.querySelector('.dk-reply textarea');
       if (draft?.value && fresh.querySelector('.dk-reply textarea')) {
         fresh.querySelector('.dk-reply textarea').value = draft.value;
@@ -149,16 +188,21 @@ function renderInbox(home) {
   const cards = relatedSessionOrder(needsYou(), home.sessions || []);
   const { recent: recentCards, older: olderCards } = splitSessionRecency(cards);
   const nc = $('#dk-needs-count');
-  if (nc) { nc.hidden = !cards.length; nc.textContent = cards.length; }
+  if (nc) {
+    nc.hidden = !cards.length;
+    nc.textContent = `${recentCards.length} in 24h`;
+    nc.title = `${cards.length} total reports, including ${olderCards.length} older than 24 hours`;
+  }
   const cardsEl = $('#dk-cards');
   const cardSpec = (s) => {
     const [blabel, bcolor] = sessionIndicator(s).blocked ? ['BLOCKED', '#f85149'] : BADGE[s.category] || BADGE.review;
     const questions = optionQuestions(s);
     const preview = sessionAttentionPreview(s, { optionCount: questions.length });
-    const handledReview = s.category === 'review' && preview.actionSource === 'default';
+    const handledReview = reportKind(s) === 'review' && preview.actionSource === 'default';
+    const showOutcome = preview.outcome && !sameAttentionMessage(preview.request || fullTitle(s), preview.outcome);
     const showNext = preview.need && !handledReview && !questions.length;
     const outcomeMark = s.category === 'review' ? '✓' : s.category === 'decision' ? '◆' : '!';
-    return { key: `card:${s.id}`, html: `
+    return { key: `card:${s.id}`, prompt: promptIdentity(s, questions), html: `
     <div class="dk-card" data-dk-card data-sid="${esc(s.id)}" style="--strip:${bcolor}">
       <div class="dk-card-top">
         <span class="dk-card-kind" style="color:${bcolor}">${blabel}</span>
@@ -167,13 +211,13 @@ function renderInbox(home) {
       </div>
       ${parentContextHtml(s, home.sessions || [])}
       <a class="dk-card-title" href="session?id=${esc(s.id)}">${esc(preview.request || fullTitle(s))}</a>
-      ${preview.outcome ? `<p class="dk-card-outcome"><span aria-hidden="true">${outcomeMark}</span>${esc(preview.outcome)}</p>` : ''}
+      ${showOutcome ? `<p class="dk-card-outcome"><span aria-hidden="true">${outcomeMark}</span>${esc(preview.outcome)}</p>` : ''}
       ${showNext ? `<div class="dk-card-next"><span aria-hidden="true">→</span><b>${esc(preview.need)}</b></div>` : ''}
       ${choicesHtml(s, questions)}
       <div class="dk-card-actions">${handledReview
         ? `<a class="dk-inspect-btn" href="session?id=${esc(s.id)}">Review result</a><button class="dk-reply-btn" data-dk-reply>Request changes</button>`
         : `<button class="dk-reply-btn" data-dk-reply>Reply</button><a class="dk-inspect-btn" href="session?id=${esc(s.id)}">Open session</a>`}<button class="dk-dismiss-btn" data-dk-dismiss title="Remove this report from Needs you">Dismiss</button></div>
-      <div class="dk-reply" hidden><textarea rows="2" placeholder="Reply to the agent…"></textarea><button class="dk-send" data-dk-send>➤</button></div>
+      <div class="dk-reply" hidden><textarea rows="2" placeholder="Reply to ${esc(s.tool || 'agent')}…" aria-label="Reply to ${esc(fullTitle(s))}"></textarea><button class="dk-send" data-dk-send aria-label="Send reply" title="Send reply (⌘ / Ctrl + Enter)">➤</button></div>
     </div>` };
   };
   const cardSpecs = recentCards.map(cardSpec);
@@ -240,7 +284,10 @@ function renderInbox(home) {
   renderGroupedSessionList(rowsEl, all, { rowSpec: s => ({ html: row(s) }), mode: 'dashboard', stoppedExpanded,
     onStoppedToggle: () => { stoppedExpanded = !stoppedExpanded; renderInbox(getHome()); } });
   wireCards();
-  for (const session of [...recentCards, ...(olderNeedsExpanded ? olderCards : [])]) ensureOptionQuestions(session, () => renderInbox(getHome()));
+  const visible = filterReports(recentCards, olderCards);
+  for (const session of [...recentCards, ...(olderNeedsExpanded ? olderCards : [])]) {
+    if (visible.has(session.id)) ensureOptionQuestions(session, () => renderInbox(getHome()));
+  }
 }
 
 async function answer(card, text) {
@@ -317,7 +364,7 @@ function paintChoices(card, questions, selections) {
 }
 
 async function submitChoices(card, session, questions) {
-  const selections = selectionsFor(session);
+  const selections = selectionsFor(session, questions);
   if (!choicesComplete(questions, selections) || card.classList.contains('submitting')) return;
   card.classList.add('submitting');
   for (const button of card.querySelectorAll('button')) button.disabled = true;
@@ -358,7 +405,23 @@ function wireCards() {
   for (const card of host.querySelectorAll('[data-dk-card]')) {
     const session = getHome().sessions?.find((s) => s.id === card.dataset.sid);
     const questions = session ? optionQuestions(session) : [];
-    const selections = session ? selectionsFor(session) : new Map();
+    if (!session) continue;
+    const stale = card._prompt !== promptIdentity(session, questions);
+    if (stale || card.querySelector('[data-latest-report]')) {
+      if (!card.querySelector('[data-latest-report]')) {
+        card.insertAdjacentHTML('beforeend', '<div class="dk-report-change" role="status">Report changed. Your draft is kept. <button type="button" data-latest-report>Review latest</button></div>');
+      }
+      for (const control of card.querySelectorAll('[data-dk-choice], [data-dk-choice-submit], [data-dk-send], [data-dk-dismiss]')) control.disabled = true;
+      card.querySelector('[data-latest-report]').onclick = () => {
+        card._refreshPrompt = true;
+        const sid = card.dataset.sid;
+        renderInbox(getHome());
+        const fresh = [...host.querySelectorAll('[data-dk-card]')].find(el => el.dataset.sid === sid);
+        fresh?.querySelector('.dk-card-title')?.focus();
+      };
+      continue;
+    }
+    const selections = selectionsFor(session, questions);
     for (const button of card.querySelectorAll('[data-dk-choice]')) button.onclick = () => {
       const questionIndex = Number(button.dataset.question);
       const optionIndex = Number(button.dataset.option);
@@ -381,9 +444,26 @@ function wireCards() {
     if (dismissBtn) dismissBtn.onclick = () => dismiss(card);
     const replyBtn = card.querySelector('[data-dk-reply]');
     const reply = card.querySelector('.dk-reply');
-    if (replyBtn && reply) replyBtn.onclick = () => { reply.hidden = !reply.hidden; reply.querySelector('textarea')?.focus(); };
+    const field = reply?.querySelector('textarea');
     const send = card.querySelector('[data-dk-send]');
-    if (send) send.onclick = () => { const t = card.querySelector('.dk-reply textarea').value.trim(); if (t) answer(card, t); };
+    if (!replyBtn || !field || !send) continue;
+    replyBtn.setAttribute('aria-expanded', String(!reply.hidden));
+    replyBtn.onclick = () => {
+      reply.hidden = !reply.hidden;
+      replyBtn.setAttribute('aria-expanded', String(!reply.hidden));
+      if (!reply.hidden) field.focus();
+    };
+    field.onkeydown = e => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send.click(); }
+      if (e.key === 'Escape') { e.preventDefault(); replyBtn.click(); replyBtn.focus(); }
+    };
+    send.onclick = async () => {
+      const text = field.value.trim();
+      if (!text || send.disabled) return;
+      send.disabled = true;
+      try { await answer(card, text); } finally { send.disabled = false; }
+    };
   }
 }
 
@@ -416,9 +496,19 @@ export function init(el, params = {}) {
             </div>
           </div>
         </div>
+        <div class="dk-filters" id="dk-filters" hidden>
+          <div role="group" aria-label="Filter reports. Counts cover the last 24 hours.">
+            <button type="button" data-queue-filter="all">All <span></span></button>
+            <button type="button" data-queue-filter="reply">Reply <span></span></button>
+            <button type="button" data-queue-filter="review">Review <span></span></button>
+            <button type="button" data-queue-filter="blocked">Blocked <span></span></button>
+          </div>
+          <input type="search" id="dk-filter-q" placeholder="Filter reports…" aria-label="Search reports by agent, project or text" autocomplete="off" />
+        </div>
+        <div id="dk-filter-empty" hidden role="status"><span></span> <button type="button">Clear filters</button></div>
         <div id="dk-cards" data-dk-cards></div>
         <details class="dk-older" id="dk-older-needs" hidden>
-          <summary>Older sessions <span id="dk-older-needs-count">0</span></summary>
+          <summary>Older reports <span id="dk-older-needs-count">0</span></summary>
           <div id="dk-older-cards"></div>
         </details>
         <section class="dk-dismissed" id="dk-dismissed-section" hidden>
@@ -431,6 +521,19 @@ export function init(el, params = {}) {
         <div id="dk-rows"></div>
       </section>
     </div>`;
+  reportFilter = 'all';
+  const query = $('#dk-filter-q');
+  const filter = kind => {
+    reportFilter = kind;
+    const { recent, older } = splitSessionRecency(needsYou());
+    const visible = filterReports(recent, older);
+    for (const session of [...recent, ...(olderNeedsExpanded ? older : [])]) {
+      if (visible.has(session.id)) ensureOptionQuestions(session, () => renderInbox(getHome()));
+    }
+  };
+  query.oninput = () => filter(reportFilter);
+  for (const button of host.querySelectorAll('[data-queue-filter]')) button.onclick = () => filter(button.dataset.queueFilter);
+  $('#dk-filter-empty button').onclick = () => { query.value = ''; filter('all'); query.focus(); };
   const voice = $('#dk-voice');
   const olderNeeds = $('#dk-older-needs');
   if (olderNeeds) olderNeeds.open = olderNeedsExpanded;

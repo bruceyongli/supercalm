@@ -654,6 +654,57 @@ function feedList() {
   return (pend.length || liveAsk.length) ? [...base, ...pend, ...liveAsk].sort((a, b) => (a.ts || 0) - (b.ts || 0)) : base;
 }
 
+// Search the loaded, rendered events, without filtering rows out of the scroll anchor, loading
+// history, or re-parsing agent Markdown. The same key stays selected across live row replacements.
+function installStoryFind(panel, feed) {
+  const bar = panel.querySelector('.story-find');
+  const toggle = panel.querySelector('.story-find-toggle');
+  const input = bar.querySelector('input'), kind = bar.querySelector('select');
+  let selectedKey = null;
+  const refresh = (step = 0, reveal = false) => {
+    if (bar.hidden) return;
+    const query = input.value.trim().toLowerCase();
+    const matches = [];
+    for (const row of feed.querySelectorAll('[data-story-key]')) {
+      row.classList.remove('story-match');
+      if (!query && !kind.value) continue;
+      if (kind.value === 'evidence' ? !['edit', 'check', 'fail', 'ship'].includes(row.dataset.kind)
+          : kind.value && row.dataset.kind !== kind.value) continue;
+      if (!query || row.textContent.toLowerCase().includes(query)) matches.push(row);
+    }
+    let index = matches.findIndex(row => row.dataset.storyKey === selectedKey);
+    if (index < 0) index = matches.length - 1;
+    else if (step) index = (index + step + matches.length) % matches.length;
+    const row = matches[index];
+    selectedKey = row?.dataset.storyKey ?? null;
+    bar.querySelector('[role="status"]').textContent = row ? `${index + 1}/${matches.length}` : query || kind.value ? '0 results' : '';
+    for (const button of bar.querySelectorAll('[data-move]')) button.disabled = !row;
+    if (!row) return;
+    row.classList.add('story-match');
+    if (reveal && visibleFeed(feed)) {
+      feed.scrollTop += row.getBoundingClientRect().top - feed.getBoundingClientRect().top - 12;
+      rememberFeedScroll(feed); // record synchronously: a Find jump must not trigger infinite paging
+    }
+  };
+  function setOpen(open) {
+    bar.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    restoreFeedScroll();
+    if (open) { input.focus(); input.select(); refresh(0, true); }
+    else { feed.querySelector('.story-match')?.classList.remove('story-match'); toggle.focus(); }
+  }
+  toggle.onclick = () => setOpen(bar.hidden);
+  bar.querySelector('[data-close-find]').onclick = () => setOpen(false);
+  bar.onkeydown = event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape') { event.preventDefault(); setOpen(false); }
+    if (event.key === 'Enter' && event.target === input) { event.preventDefault(); refresh(event.shiftKey ? -1 : 1, true); }
+  };
+  kind.onchange = input.oninput = () => { selectedKey = null; refresh(0, true); };
+  for (const button of bar.querySelectorAll('[data-move]')) button.onclick = () => refresh(Number(button.dataset.move), true);
+  return refresh;
+}
+
 function render() {
   if (!panelEl) return;
   const currentFeed = panelEl.querySelector('.story-feed');
@@ -667,13 +718,23 @@ function render() {
   if (!feed) {
     panelEl.innerHTML = `
     <div class="story-head">
-      <span class="story-head-title">What happened, in plain language</span>
       <span class="story-rollup" data-story-rollup></span>
       <button class="story-latest-btn" data-story-latest hidden>↓ Latest</button>
+      <button class="story-find-toggle" type="button" aria-expanded="false" aria-controls="story-find" title="Find in loaded conversation">
+        <svg width="15" height="15" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.7" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="m12 12 5.5 5.5"/></svg>Find
+      </button>
+    </div>
+    <div class="story-find" id="story-find" role="search" aria-label="Find in loaded conversation" hidden>
+      <select aria-label="Event type"><option value="">All events</option><option value="you">My requests</option><option value="ask">Questions</option><option value="report">Reports</option><option value="evidence">Changes & checks</option><option value="fail">Failures</option></select>
+      <input type="search" placeholder="Search loaded events…" aria-label="Search loaded events" autocomplete="off" />
+      <span role="status"></span>
+      <button type="button" data-move="-1" aria-label="Previous match">↑</button><button type="button" data-move="1" aria-label="Next match">↓</button>
+      <button type="button" data-close-find aria-label="Close search">×</button>
     </div>
     <div class="story-feed"><div class="story-loadbar" hidden><button class="story-earlier" data-story-prev>Earlier conversation</button></div></div>
     <div data-story-status-slot></div>`;
     feed = panelEl.querySelector('.story-feed');
+    feed.refreshMatches = installStoryFind(panelEl, feed);
     feed.addEventListener('scroll', () => {
       if (!visibleFeed(feed) || feed !== panelEl?.querySelector('.story-feed')) return;
       // Our own restoration generates a scroll event too. It must not change reading intent or page
@@ -721,6 +782,7 @@ function render() {
   if (!feedEvents.length) feed.insertAdjacentHTML('beforeend', '<div class="story-empty">Nothing to tell yet — the story appears as the agent works.</div>');
   updateWorkingStatus();
   wire();
+  feed.refreshMatches?.();
   restoreStoryVideoState();
   if (feed) {
     // One content anchor covers live merges, gap catch-up, manual prepends and delayed media layout.

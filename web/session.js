@@ -1,6 +1,7 @@
 import { $, api, escapeHtml, wireMic, registerSW, isInteracting, setSessionBrowserIdentity, renderMarkdown, randomClientId } from './common.js';
 import { initAgentPanel } from './agents/host.js';
-import { getHome, getLaunchOptions, mountShell, subscribeSessionEvents, upsertSession } from './shell.js';
+import { getHome, getLaunchOptions, mountShell, openLaunch, pinLabel, togglePin, subscribeSessionEvents, upsertSession } from './shell.js';
+import { bindPrompts } from './workspace-actions.js';
 import { navigate } from './navigation.js';
 import { stopAllPlayback as stopStoryVoice } from './tts-player.js'; // stop report narration on leave/switch (module-singleton audio)
 import { isStaleSessionPatch, mergeSessionPatch } from './session-state.js';
@@ -32,7 +33,7 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
 
       <main class="session-main">
         <div class="session-toolbar" id="session-toolbar">
-          <div class="story-toggle workspace-tabs" data-story-toggle role="tablist" aria-label="Session workspace">
+          <div class="story-toggle workspace-tabs" data-story-toggle role="group" aria-label="Session workspace">
             <button data-mode="story" type="button" title="Plain-language story of the session">Story</button>
             <button data-mode="terminal" type="button" title="Raw terminal">Terminal</button>
             <button data-mode="files" data-optional-workspace type="button" title="Files changed or referenced by this session" hidden>Files</button>
@@ -43,15 +44,20 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
                 <button type="button" data-workspace-add="files" role="menuitem"><b>Files</b><span>Browse the session worktree</span></button>
                 <button type="button" data-workspace-add="preview" role="menuitem"><b>Preview</b><span>See images, markdown, and HTML</span></button>
                 <button type="button" data-workspace-agent="review" role="menuitem"><b>Review</b><span>Ask Council, then decide what to send</span></button>
+                <button type="button" id="peer-review" role="menuitem" hidden><b>Independent review</b><span>Draft a review for the other CLI</span></button>
                 <button type="button" data-workspace-agent="inspector" role="menuitem"><b>Evidence</b><span>Inspect a failed check on demand</span></button>
               </span>
             </span>
           </div>
           <div class="spacer"></div>
+          <button type="button" id="workspace-split" title="Compare Story and the live terminal" aria-pressed="false" hidden>
+            <svg width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M10 3v14"/></svg>Split
+          </button>
           <button class="btn sm" id="b-resume" title="Resume this stopped session" hidden>Resume</button>
           <span class="session-actions">
             <button class="btn ghost sm session-more" id="session-more" type="button" title="Session actions" aria-label="Session actions" aria-expanded="false">•••</button>
             <span class="session-actions-menu" id="session-actions-menu" role="menu" hidden>
+              <button type="button" id="session-pin" role="menuitem"><b>Pin session</b></button>
               <button type="button" data-copy-session="link" role="menuitem"><b>Copy session link</b></button>
               <button type="button" data-copy-session="id" role="menuitem"><b>Copy session ID</b><code></code></button>
               <span class="session-copy-result" data-copy-result role="status"></span>
@@ -135,6 +141,7 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
                 </div>
                 <div class="settings composer-settings" id="s-settings"></div>
               </div>
+              <select id="composer-prompts" title="Insert an editable task template" aria-label="Insert a task template"><option value="">Templates</option></select>
               <button class="btn ghost icon-btn attach-btn attach-desktop" id="attach-desktop" type="button" aria-label="Attach files/images">+</button>
               <input id="file-input" type="file" multiple hidden />
             </div>
@@ -292,13 +299,17 @@ if ('ResizeObserver' in window) {
 }
 
 const openHandoff = installSessionHandoff($('#session-actions-menu'), id, _sig);
+$('#session-pin').onclick = () => { togglePin(id); $('#session-more').focus(); };
 function setSessionActionsOpen(open) {
   const trigger = $('#session-more');
   const menu = $('#session-actions-menu');
   if (!trigger || !menu) return;
   trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
   menu.hidden = !open;
-  if (open) openHandoff();
+  if (open) {
+    $('#session-pin b').textContent = pinLabel(id);
+    openHandoff();
+  }
   // The global header uses backdrop-filter, which creates a stacking context. Raise that whole
   // context while the overflow menu is open; raising only the absolutely-positioned menu cannot
   // put it above later grid siblings such as the terminal and Tools rail.
@@ -806,16 +817,40 @@ async function loadWorkspaceFiles({ refresh = false, view = activeMainView } = {
   }
 }
 
-function setMainView(view) {
+// Split is a temporary layout of the same two surfaces, not a second session, log or input path.
+// Never restore a live terminal just because the last *other* session was split.
+const splitButton = $('#workspace-split');
+const mainColumn = shell.querySelector('.session-main');
+let split = false;
+function canSplit() { return mainColumn.clientWidth >= 880 && ['story', 'terminal'].includes(activeMainView); }
+function terminalVisible() { return activeMainView === 'terminal' || split; }
+function storyVisible() { return activeMainView === 'story' || split; }
+function updateSplit() {
+  splitButton.hidden = !canSplit();
+  if (split && splitButton.hidden && !_sig.aborted) setMainView(activeMainView);
+}
+splitButton.onclick = () => setMainView(activeMainView, !split);
+const splitObserver = new ResizeObserver(updateSplit);
+splitObserver.observe(mainColumn);
+_obs.push(splitObserver);
+function setMainView(view, compare = false) {
   activeMainView = MAIN_VIEWS.has(view) ? view : 'terminal';
+  split = compare && canSplit();
+  splitButton.hidden = !canSplit();
+  splitButton.setAttribute('aria-pressed', String(split));
+  splitButton.title = split ? 'Return to the single view' : 'Compare Story and the live terminal';
+  shell.classList.toggle('story-split', split);
   localStorage.setItem(PREF_MAIN_VIEW, activeMainView);
   shell.classList.toggle('conversation-mode', activeMainView === 'conversation');
   shell.classList.toggle('agent-mode', activeMainView === 'agent');
   shell.classList.toggle('scrollback-mode', activeMainView === 'scrollback');
-  shell.classList.toggle('story-mode', activeMainView === 'story'); // hides quick-keys (terminal-only per spec)
+  shell.classList.toggle('story-mode', storyVisible()); // no quick-keys over a shared composer
   shell.classList.toggle('workspace-mode', activeMainView === 'files' || activeMainView === 'preview');
   document.querySelectorAll('[data-story-toggle] [data-mode]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.mode === activeMainView);
+    const active = b.dataset.mode === activeMainView;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
+    b.classList.toggle('companion', split && !active && ['story', 'terminal'].includes(b.dataset.mode));
   });
   document.querySelectorAll('[data-main-view]').forEach((b) => {
     const on = b.dataset.mainView === activeMainView;
@@ -823,16 +858,16 @@ function setMainView(view) {
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
   document.querySelectorAll('[data-main-panel]').forEach((p) => {
-    p.hidden = p.dataset.mainPanel !== activeMainView;
+    p.hidden = p.dataset.mainPanel !== activeMainView && !(split && ['story', 'terminal'].includes(p.dataset.mainPanel));
   });
-  storyClient?.setStoryActive(activeMainView === 'story'); // restore after the panel has real geometry
-  if (activeMainView === 'story') loadStoryView();
+  storyClient?.setStoryActive(storyVisible()); // restore after the panel has real geometry
+  if (storyVisible()) loadStoryView();
   else if (activeMainView === 'conversation') loadTimeline();
   else if (activeMainView === 'agent') setTimeout(() => loadAgentView(), 0);
   else if (activeMainView === 'scrollback') loadScrollback();
   else if (activeMainView === 'files' || activeMainView === 'preview') loadWorkspaceFiles({ view: activeMainView });
   else setTimeout(syncSize, 80);
-  if (activeMainView === 'terminal') ensureTerminalData(true); // lazy: history + byte-stream on first open
+  if (terminalVisible()) ensureTerminalData(true); // lazy: history + byte-stream on first open
 }
 document.querySelectorAll('[data-main-view]').forEach((b) => {
   b.onclick = () => setMainView(b.dataset.mainView);
@@ -851,6 +886,14 @@ function syncOptionalWorkspaceTabs() {
 syncOptionalWorkspaceTabs();
 const workspaceAdd = $('#workspace-add');
 const workspaceMenu = $('#workspace-menu');
+const peerReview = $('#peer-review');
+peerReview.onclick = () => {
+  closeWorkspaceMenu();
+  const s = latestSessionInfo;
+  const projectId = s?.project?.id || s?.project_id;
+  if (!projectId || !['codex', 'claude'].includes(s.tool) || _sig.aborted) return;
+  openLaunch({ projectId, review: { tool: s.tool, branch: s.branch, device: s.execution_node }, signal: _sig });
+};
 function closeWorkspaceMenu() {
   if (workspaceMenu) workspaceMenu.hidden = true;
   workspaceAdd?.setAttribute('aria-expanded', 'false');
@@ -907,7 +950,7 @@ function loadStoryView({ followUp = false } = {}) {
     if (!isSessionAbort(error)) throw error;
   }).finally(() => {
     storyLoadPromise = null;
-    if (storyFollowUp && !_sig.aborted && activeMainView === 'story') {
+    if (storyFollowUp && !_sig.aborted && storyVisible()) {
       storyFollowUp = false;
       void loadStoryView({ followUp: true });
     }
@@ -1022,14 +1065,14 @@ function fitTerminal() {
 }
 
 function healTerminalLayout() {
-  if (!termEl.isConnected || document.hidden || activeMainView !== 'terminal') return;
+  if (!termEl.isConnected || document.hidden || !terminalVisible()) return;
   const metrics = terminalLayoutMetrics();
   if (metrics.screenRatio < 0.96 || Math.abs(metrics.colsCapacity - term.cols) > 2 || Math.abs(metrics.rowsCapacity - term.rows) > 1) scheduleSyncSize(0);
 }
 
 function syncSize() {
   if (sessionDestroyed) return;
-  if (document.hidden || activeMainView !== 'terminal') return;
+  if (document.hidden || !terminalVisible()) return;
   if (!termEl.isConnected || termEl.clientWidth <= 0 || termEl.clientHeight <= 0) return;
   const shouldFollow = terminalShouldFollow();
   fitTerminal();
@@ -1302,7 +1345,7 @@ function ensureTerminalData(immediate = false) {
   // immediate = the user explicitly switched to the terminal — connect now, not after the idle defer.
   (terminalBootstrap || Promise.resolve()).finally(() => (immediate ? open() : afterIdle(open)));
 }
-if (activeMainView === 'terminal') ensureTerminalData();
+if (terminalVisible()) ensureTerminalData();
 
 // ---- rich conversation timeline --------------------------------------------
 function fmtBytes(v) {
@@ -1914,13 +1957,15 @@ function applySessionInfo(s) {
     // The previous SSE connection may still be open on the retired pane.
     terminalStream?.close();
     terminalStream = null;
-    if (activeMainView === 'terminal') ensureTerminalData(true);
+    if (terminalVisible()) ensureTerminalData(true);
   }
   updateJumpLatest();
   if (merged.toolColor && merged.toolLabel) {
     $('#s-badge').innerHTML = `<span class="badge" style="border-color:${merged.toolColor}99;color:${merged.toolColor}">${merged.toolLabel}</span>${merged.execution_node && merged.execution_node !== 'local' ? ` <small title="Execution device">${escapeHtml(merged.execution_node)}</small>` : ''}`;
   }
   renderHeaderTitle(merged);
+  peerReview.hidden = !(merged.project_id || merged.project?.id) || !['claude', 'codex'].includes(merged.tool);
+  peerReview.querySelector('span').textContent = `Draft a separate review with ${merged.tool === 'codex' ? 'Claude Code' : 'Codex'}`;
   if (merged.status === 'starting' && merged.status_reason === 'execution-copying') {
     $('#term').dataset.prepareNote = 'Preparing the workspace. Your request is saved; terminal output will appear when the agent starts.';
   } else delete $('#term').dataset.prepareNote;
@@ -2038,7 +2083,7 @@ async function loadInfo() {
   try {
     const s = await fetchSessionInfo(id);
     applySessionInfo(s);
-    if (activeMainView === 'terminal' && s.status !== 'starting' && !terminalStream) ensureTerminalData(true);
+    if (terminalVisible() && s.status !== 'starting' && !terminalStream) ensureTerminalData(true);
   } catch (error) {
     if (!isSessionAbort(error)) console.error('[aios] session info load failed:', error);
   }
@@ -2095,7 +2140,7 @@ let unsubscribeSessionEvents = null;
 const onSessionStatus = (payload) => {
   if (payload?.session !== id || !payload.status) return;
   applySessionInfo(payload);
-  if (activeMainView === 'terminal' && payload.status !== 'starting' && !terminalStream) ensureTerminalData(true);
+  if (terminalVisible() && payload.status !== 'starting' && !terminalStream) ensureTerminalData(true);
   // Pane activity only patches the header/row. Rich views refresh on semantic transitions; terminal
   // bytes already have their own stream and usage is loaded only when its drawer is opened.
   const semantic = payload.previousStatus !== payload.status || ['summary', 'reply', 'settings', 'title', 'title-suggest', 'launch', 'launch-error', 'exit', 'kill', 'stop', 'transcript'].includes(payload.source);
@@ -2104,7 +2149,7 @@ const onSessionStatus = (payload) => {
   if (activeMainView === 'conversation') loadTimeline();
   if (activeMainView === 'agent') loadAgentView({ refresh: true });
   if (activeMainView === 'scrollback') loadScrollback({ quiet: true });
-  if (activeMainView === 'story' && !document.hidden) loadStoryView({ followUp: true });
+  if (storyVisible() && !document.hidden) loadStoryView({ followUp: true });
   if (activeMainView === 'files' || activeMainView === 'preview') {
     workspaceFilesData = null;
     loadWorkspaceFiles({ view: activeMainView });
@@ -3885,7 +3930,10 @@ reply.addEventListener('input', () => {
   if (reply.value.trim()) pingTyping(); // you're composing -> ask the supervisor to stand down
   if (!reply.value.startsWith('/')) lastFreeText = reply.value; // remember real prose, not a "/command"
 });
+bindPrompts($('#composer-prompts'), reply);
+$('#composer-prompts').addEventListener('change', () => setComposerSettingsOpen(false));
 reply.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (paletteOpen()) {
     if (e.key === 'ArrowDown') { e.preventDefault(); paletteSel = Math.min(paletteSel + 1, paletteItems.length - 1); renderPalette(); return; }
     if (e.key === 'ArrowUp') { e.preventDefault(); paletteSel = Math.max(paletteSel - 1, 0); renderPalette(); return; }
@@ -3971,7 +4019,7 @@ addEventListener('keydown', (e) => {
   if (e.key.length !== 1) return; // printable single chars only
   if (e.target !== document.body) return; // only when truly nothing is focused (not the terminal/inputs)
   e.preventDefault();
-  if (lastInputTerminal && finePointer.matches && termTextarea) {
+  if (lastInputTerminal && terminalVisible() && finePointer.matches && termTextarea) {
     try { termTextarea.focus({ preventScroll: true }); } catch {}
     sendToPane(e.key); // restore the terminal you were using and forward the key to the live pane
     return;

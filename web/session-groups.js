@@ -2,6 +2,7 @@ import { escapeHtml as esc } from './common.js';
 import { sessionFamilies, isLiveSession, needsSessionAttention } from './session-family.js';
 import { splitSessionRecency, SESSION_RECENCY_WINDOW_MS } from './session-recency.js';
 import { sessionIndicator, failedLaunch } from './session-indicator.js';
+import { navigate } from './navigation.js';
 
 const EXPANSION_KEY = 'aios.session-groups.v1';
 let expansions = {};
@@ -59,7 +60,7 @@ function reconcileTree(container, specs, patchRow) {
 }
 
 export function renderGroupedSessionList(container, sessions, {
-  rowSpec, patchRow = null, mode = 'rail', activeId = null, stoppedExpanded = false, onStoppedToggle = null,
+  rowSpec, patchRow = null, mode = 'rail', activeId = null, stoppedExpanded = false, onStoppedToggle = null, pins = null,
 } = {}) {
   if (!container) return;
   if (!mounted.has(container)) {
@@ -91,13 +92,13 @@ export function renderGroupedSessionList(container, sessions, {
   const familySpec = family => {
     if (!family.helpers.length) return row(family.root);
     const active = family.helpers.filter(isLiveSession), inactive = family.helpers.filter(s => !isLiveSession(s));
-    const needs = family.helpers.filter(s => needsSessionAttention(s) && !sessionIndicator(s).blocked).length;
-    const blocked = family.helpers.filter(s => sessionIndicator(s).blocked).length;
+    const needs = family.helpers.filter(s => needsSessionAttention(s) && !sessionIndicator(s).blocked);
+    const blocked = family.helpers.filter(s => sessionIndicator(s).blocked);
     return {
       key: `family:${family.id}`,
       html: `<section class="dk-agent-group" data-agent-family="${esc(family.id)}">
         <div data-agent-root></div>
-        <details class="dk-agent-helpers"><summary><span data-helper-count></span><span class="dk-helper-alerts"><span data-helper-needs></span><span data-helper-blocked></span></span></summary>
+        <details class="dk-agent-helpers"><summary><span data-helper-count></span><span class="dk-helper-alerts"><button type="button" data-helper-needs></button><button type="button" data-helper-blocked></button></span></summary>
           <div class="dk-agent-children" data-agent-active></div>
           <details class="dk-agent-stopped"><summary>Stopped helpers <span data-helper-stopped-count></span></summary><div class="dk-agent-children" data-agent-stopped></div></details>
         </details>
@@ -108,8 +109,16 @@ export function renderGroupedSessionList(container, sessions, {
       },
       update(node) {
         node.querySelector('[data-helper-count]').textContent = `${family.helpers.length} ${family.helpers.length === 1 ? 'helper' : 'helpers'}`;
-        node.querySelector('[data-helper-needs]').textContent = needs ? `${needs} needs you` : '';
-        node.querySelector('[data-helper-blocked]').textContent = blocked ? `${blocked} blocked` : '';
+        for (const [type, rows, label] of [['needs', needs, 'needs you'], ['blocked', blocked, 'blocked']]) {
+          const button = node.querySelector(`[data-helper-${type}]`);
+          button.textContent = rows.length ? `${rows.length} ${label}` : '';
+          button.hidden = !rows.length;
+          button.title = rows.length ? `Open ${rows[0].title || rows[0].id}` : '';
+          button.onclick = event => {
+            event.preventDefault(); event.stopPropagation();
+            if (rows.length) navigate(`session?id=${encodeURIComponent(rows[0].id)}`);
+          };
+        }
         node.querySelector('[data-helper-stopped-count]').textContent = inactive.length;
         node.querySelector('.dk-agent-stopped').hidden = !inactive.length;
         if (followSelected && family.helpers.some(s => s.id === activeId)) {
@@ -120,8 +129,16 @@ export function renderGroupedSessionList(container, sessions, {
       slots: [['[data-agent-root]', [row(family.root)]], ['[data-agent-active]', active.map(row)], ['[data-agent-stopped]', inactive.map(row)]],
     };
   };
-  const { recent, older } = splitSessionRecency(live);
-  const specs = recent.map(familySpec);
+  // A pin promotes a whole family, never a copy of a helper outside its original context.
+  const pinned = pins?.size ? live.filter(f => f.members.some(s => pins.has(s.id))) : [];
+  const promoted = new Set(pinned.map(f => f.id));
+  const { recent, older } = splitSessionRecency(live.filter(f => !promoted.has(f.id)));
+  const specs = [];
+  if (pinned.length) {
+    specs.push({ key: 'pins:heading', html: '<div class="dk-group-caption">Pinned</div>' }, ...pinned.map(familySpec));
+    if (recent.length) specs.push({ key: 'recent:heading', html: '<div class="dk-group-caption">Recent</div>' });
+  }
+  specs.push(...recent.map(familySpec));
   if (older.length) specs.push({
     key: 'older:live',
     html: `<details class="dk-older ${mode === 'rail' ? 'dk-older-rail' : ''}" id="${mode === 'rail' ? 'dk-older-side' : 'dk-older-live'}"><summary>Older sessions <span data-older-count></span></summary><div class="dk-sessions" data-older-rows></div></details>`,

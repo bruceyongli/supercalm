@@ -13,6 +13,27 @@ import { renderGroupedSessionList } from './session-groups.js';
 import { resourceLineHtml, mountSessionResources } from './session-resources.js';
 import { sessionIndicator, sessionsByStatus } from './session-indicator.js';
 import { providerIssueInfo } from './provider-issue.js';
+import { needsSessionAttention, isLiveSession } from './session-family.js';
+import { splitSessionRecency } from './session-recency.js';
+import { bindPrompts, jumpOrder, reportKind, sessionMatch } from './workspace-actions.js';
+
+const PIN_KEY = 'aios.session.pins.v1';
+const pins = new Set();
+try {
+  const saved = JSON.parse(localStorage.getItem(PIN_KEY) || '[]');
+  if (Array.isArray(saved)) for (const id of saved.slice(-100)) if (typeof id === 'string') pins.add(id);
+} catch {}
+export function pinLabel(id) { return pins.has(id) ? 'Unpin session' : 'Pin session'; }
+export function togglePin(id) {
+  if (!id) return;
+  if (pins.has(id)) pins.delete(id);
+  else pins.add(id);
+  while (pins.size > 100) pins.delete(pins.values().next().value);
+  let saved = true;
+  try { localStorage.setItem(PIN_KEY, JSON.stringify([...pins])); } catch { saved = false; }
+  renderSide();
+  toast((pins.has(id) ? 'Pinned' : 'Unpinned') + (saved ? ' on this browser' : ' for this visit only'));
+}
 
 const AGENT_COLOR = { claude: '#d9924e', codex: '#9aa7b8', agy: '#79b8ff' };
 const $ = (s) => document.querySelector(s);
@@ -312,7 +333,12 @@ function renderSide() {
   const liveCount = $('#dk-live-count');
   if (liveCount) liveCount.textContent = c.live || 0;
   const badge = $('#dk-inbox-badge');
-  if (badge) { const needs = needsYou().length; badge.hidden = !needs; badge.textContent = needs; }
+  if (badge) {
+    const { recent, older } = splitSessionRecency(needsYou());
+    badge.hidden = !recent.length && !older.length;
+    badge.textContent = recent.length ? `${recent.length} recent` : `${older.length} older`;
+    badge.title = `Needs you: ${recent.length} in the last 24 hours, ${older.length} older`;
+  }
   const cur = new URLSearchParams(location.search).get('id');
   // Live tasks own the rail. Their parent remains reachable even if it stopped, and stopped helpers
   // stay in a collapsed subgroup. Unrelated stopped sessions remain on the dashboard only.
@@ -320,12 +346,14 @@ function renderSide() {
   // width goes to the title (flex) and a right-aligned last-activity age (the triage signal the rail
   // lacked: waiting 30s and waiting 2h are different urgencies).
   const railSpec = (s) => ({ key: s.id, html: `
-    <a class="dk-sess${s.id === cur ? ' active' : ''}" href="session?id=${esc(s.id)}" data-dk-sess data-sid="${esc(s.id)}">
+    <a class="dk-sess${s.id === cur ? ' active' : ''}" href="session?id=${esc(s.id)}" data-dk-sess data-sid="${esc(s.id)}"
+       ${s.id === cur ? 'aria-current="page"' : ''} ${pins.has(s.id) ? 'data-pinned' : ''}
+       ${needsSessionAttention(s) ? `data-attention="${reportKind(s)}"` : ''} title="${esc(railTitle(s))}">
       <span class="dk-sess-l1"><i class="dk-dot ${sessionIndicator(s).dot}" role="img" aria-label="${esc(sessionIndicator(s).detail)}" title="${esc(sessionIndicator(s).detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
       <span class="dk-sess-l2">${s.project ? `<span class="dk-sess-proj" title="${esc(s.project)}">${esc(s.project)}</span>` : ''}${resourceLineHtml()}</span>
     </a>` });
   renderGroupedSessionList($('#dk-sessions'), home.sessions || [], {
-    rowSpec: railSpec, patchRow: patchRailSession, mode: 'rail', activeId: cur,
+    rowSpec: railSpec, patchRow: patchRailSession, mode: 'rail', activeId: cur, pins,
   });
   railResources?.refresh();
   // Footer = the important stuff only (operator): the running build (version, was the hostname) + the
@@ -374,57 +402,101 @@ export function prefetchStory(id) {
 
 // ---- command palette (⌘K) -------------------------------------------------------------------------
 const SCREENS = [['Inbox', './'], ['Projects', 'projects'], ['Decisions', 'decisions'], ['Records', 'records'], ['Usage', 'usage'], ['Health', 'health'], ['Settings', 'settings']];
+// Snapshot membership/order on open. A new SSE row arriving between ArrowDown and Enter must
+// never switch the target under the operator. Reopen the palette to pick up a new ordering.
+let palSessions = [], palResults = [], palSel = 0, palOrigin = null;
 function paletteItems(q) {
-  const items = [];
-  for (const [label, href] of SCREENS) items.push({ kind: 'go', label, run: () => navigate(href) });
-  items.push({ kind: 'action', label: 'New session', run: () => { closePalette(); openLaunch(); } });
-  items.push({ kind: 'action', label: 'Re-auth CLIs', run: () => (location.href = 'auth') });
-  for (const s of home.sessions || []) {
-    if (!['starting', 'working', 'waiting'].includes(s.status)) continue;
-    items.push({
-      kind: 'session',
-      label: railTitle(s),
-      sub: (s.question || s.summary || s.project || '').slice(0, 90),
-      session: s,
-      run: () => navigate(`session?id=${s.id}`),
-    });
-  }
   const needle = q.trim().toLowerCase();
-  return (needle ? items.filter((i) => (i.label + ' ' + (i.sub || '')).toLowerCase().includes(needle)) : items).slice(0, 12);
+  const commands = SCREENS.map(([label, href]) => ({ kind: 'go', label, run: () => navigate(href) }));
+  commands.push({ kind: 'action', label: 'New session', run: () => openLaunch() });
+  commands.push({ kind: 'action', label: 'Re-auth CLIs', run: () => (location.href = 'auth') });
+  const current = new URLSearchParams(location.search).get('id');
+  if (current && sessionsById.has(current)) commands.push({ kind: 'action', label: pinLabel(current), run: () => togglePin(current) });
+  const sessions = palSessions.filter(s => needle ? sessionMatch(s, needle, pins.has(s.id)) : isLiveSession(s) || pins.has(s.id));
+  const rows = (needle ? sessions : sessions.slice(0, 6)).map(s => ({
+    kind: s.tool || 'agent', label: railTitle(s), session: s,
+    sub: [s.project, sessionIndicator(s).label, fmtAgo(s.last_activity)].filter(Boolean).join(' / '),
+    run: () => navigate(`session?id=${encodeURIComponent(s.id)}`),
+  }));
+  return [...rows, ...commands.filter(c => c.label.toLowerCase().includes(needle))];
 }
-let palSel = 0;
 function renderPalette() {
-  const q = $('#dk-palette-q').value;
-  const items = paletteItems(q);
-  palSel = Math.min(palSel, Math.max(0, items.length - 1));
-  const selected = items[palSel];
-  const preview = selected?.session ? sessionAttentionPreview(selected.session) : null;
+  const input = $('#dk-palette-q');
+  palResults = paletteItems(input.value);
+  palSel = 0;
+  const terms = input.value.toLowerCase().trim().split(/\s+/);
+  for (const scope of document.querySelectorAll('#dk-palette [data-scope]')) scope.setAttribute('aria-pressed', String(terms.includes(scope.dataset.scope)));
+  const list = $('#dk-palette-list');
+  list.innerHTML = `<div class="dk-pal-layout"><div class="dk-pal-results" id="dk-options" role="listbox" aria-label="Matches">${palResults.map((i, n) => `
+    <div class="dk-pal-item" id="dk-opt-${n}" role="option" aria-selected="false" data-n="${n}">
+      <span class="dk-pal-kind">${esc(i.kind)}</span><span class="dk-pal-copy"><b>${esc(i.label)}</b>${i.sub ? `<span class="dk-pal-sub">${esc(i.sub)}</span>` : ''}</span>
+      ${i.session && needsSessionAttention(i.session) ? `<span class="dk-pal-alert">${reportKind(i.session)}</span>` : ''}
+    </div>`).join('') || '<p class="dk-pal-empty">No matches. Remove a filter or try part of the title.</p>'}</div><div id="dk-preview"></div></div>
+    <div class="dk-pal-foot">↑ ↓ Navigate &nbsp; Enter Open &nbsp; Esc Close &nbsp; #project &nbsp; @agent &nbsp; is:working</div>`;
+  for (const el of list.querySelectorAll('.dk-pal-item')) {
+    el.onclick = () => runResult(Number(el.dataset.n));
+    el.onpointermove = e => { if (e.pointerType === 'mouse' && palSel !== Number(el.dataset.n)) highlightResult(Number(el.dataset.n)); };
+  }
+  highlightResult(0);
+}
+function highlightResult(n, scroll = false) {
+  const input = $('#dk-palette-q');
+  const previous = $(`#dk-opt-${palSel}`);
+  previous?.classList.remove('sel');
+  previous?.setAttribute('aria-selected', 'false');
+  palSel = Math.max(0, Math.min(n, palResults.length - 1));
+  const selected = palResults[palSel];
+  const row = $(`#dk-opt-${palSel}`);
+  if (!selected || !row) {
+    input.removeAttribute('aria-activedescendant');
+    $('#dk-preview').textContent = '';
+    return;
+  }
+  row.classList.add('sel'); row.setAttribute('aria-selected', 'true');
+  input.setAttribute('aria-activedescendant', row.id);
+  if (scroll) row.scrollIntoView({ block: 'nearest' });
+  const preview = selected.session ? sessionAttentionPreview(selected.session) : null;
+  const actionable = selected.session && needsSessionAttention(selected.session);
+  const status = selected.session && sessionIndicator(selected.session);
   const previewHtml = preview ? `
     <aside class="dk-pal-preview" aria-live="polite">
-      <div class="dk-pal-preview-head"><span class="dk-pal-state ${esc(selected.session.status)}">${esc(preview.state)}</span>${selected.session.project ? `<span>${esc(selected.session.project)}</span>` : ''}</div>
-      <div class="dk-pal-preview-row request"><b>${selected.session.status === 'waiting' ? 'Request' : 'Working on'}</b><p>${esc(selected.session.status === 'waiting' ? preview.request : preview.doing)}</p></div>
+      <div class="dk-pal-preview-head"><span class="dk-pal-state ${esc(status.state)}">${esc(actionable ? preview.state : status.label)}</span>${selected.session.project ? `<span>${esc(selected.session.project)}</span>` : ''}${pins.has(selected.session.id) ? '<span>Pinned</span>' : ''}</div>
+      <div class="dk-pal-preview-row request"><b>Request</b><p>${esc(preview.request || selected.label)}</p></div>
       ${preview.outcome ? `<div class="dk-pal-preview-row"><b>What happened</b><p>${esc(preview.outcome)}</p></div>` : ''}
-      ${preview.need ? `<div class="dk-pal-preview-row important"><b>Action needed</b><p>${esc(preview.need)}</p></div>` : ''}
+      ${preview.need && (actionable || status.blocked) ? `<div class="dk-pal-preview-row important"><b>Action needed</b><p>${esc(preview.need)}</p></div>` : ''}
+      ${selected.session.dismissed ? '<span>Report dismissed</span>' : ''}
     </aside>` : `
     <aside class="dk-pal-preview quiet">
       <b>${esc(selected?.label || 'Jump anywhere')}</b>
       <p>${selected?.kind === 'action' ? 'Run this action.' : 'Open this Supercalm screen.'}</p>
     </aside>`;
-  const list = $('#dk-palette-list');
-  list.innerHTML = `<div class="dk-pal-layout"><div class="dk-pal-results">${items.map((i, n) => `
-    <div class="dk-pal-item${n === palSel ? ' sel' : ''}" data-n="${n}"><span class="dk-pal-kind">${i.kind}</span><b>${esc(i.label)}</b>${i.sub ? `<span class="dk-pal-sub">${esc(i.sub)}</span>` : ''}</div>`).join('')}</div>${previewHtml}</div>`
-    + `<div class="dk-pal-foot">↑↓ navigate · ⏎ open · esc close · ⌘K anywhere</div>`;
-  for (const el of list.querySelectorAll('.dk-pal-item')) {
-    el.onclick = () => { items[Number(el.dataset.n)]?.run(); closePalette(); };
-    el.onpointerenter = () => {
-      const next = Number(el.dataset.n);
-      if (next !== palSel) { palSel = next; renderPalette(); }
-    };
-  }
-  return items;
+  $('#dk-preview').innerHTML = previewHtml;
 }
-function openPalette() { if (!$('#dk-palette')) return; $('#dk-palette').hidden = false; $('#dk-palette-q').value = ''; palSel = 0; renderPalette(); $('#dk-palette-q').focus(); }
-function closePalette() { if ($('#dk-palette')) $('#dk-palette').hidden = true; }
+function runResult(index) {
+  const result = palResults[index];
+  if (!result) return;
+  closePalette();
+  document.body.classList.remove('dk-drawer');
+  result.run();
+}
+function openPalette() {
+  if (!$('#dk-palette') || $('#dk-launch')) return;
+  palOrigin = document.activeElement;
+  palSessions = jumpOrder(home.sessions, pins);
+  $('#dk-palette').hidden = false;
+  $('#dk-palette-q').value = '';
+  renderPalette();
+  $('#dk-palette-q').focus();
+}
+function closePalette() {
+  const dialog = $('#dk-palette');
+  if (!dialog || dialog.hidden) return;
+  dialog.hidden = true;
+  palSessions = []; palResults = [];
+  $('#dk-palette-list').replaceChildren();
+  if (palOrigin?.isConnected) palOrigin.focus({ preventScroll: true });
+  palOrigin = null;
+}
 
 // ---- New-session launch modal ---------------------------------------------------------------------
 // opts: { projectId } preselects an existing project (Projects-page row action); { path } preselects
@@ -454,14 +526,24 @@ export async function openLaunch(opts = {}) {
   m.innerHTML = '<div class="dk-palette-box dk-launch-box"><div class="dk-launch-h">New session</div><div class="dk-hint">Loading session options…</div></div>';
   document.body.appendChild(m); // modal appears immediately; only its small option list loads asynchronously
   stateCache = await getLaunchOptions() || { projects: [], tools: [] };
-  if (!m.isConnected) return;
+  if (!m.isConnected || opts.signal?.aborted) { m.remove(); return; }
   const projects = stateCache.projects || [];
   const tools = stateCache.tools || [];
   const devices = (stateCache.executionDevices || [{ id: 'local', label: 'This Mac', online: true }]).filter(d => d.launchable !== false);
+  const review = opts.review;
+  const reviewer = review && tools.find(tool => tool.id === (review.tool === 'codex' ? 'claude' : 'codex'));
+  // Never silently substitute the first project, agent or machine after a stale launch-options read.
+  if (review && (!reviewer || !projects.some(p => p.id === opts.projectId) || !devices.some(d => d.online))) {
+    m.remove(); toast('Review unavailable. Check this project, the other agent and the execution device.'); return;
+  }
+  m.setAttribute('role', 'dialog');
+  m.setAttribute('aria-modal', 'true');
+  m.setAttribute('aria-labelledby', 'nl-heading');
   m.innerHTML = `
     <div class="dk-palette-box dk-launch-box">
-      <div class="dk-launch-h">New session</div>
-      <label class="dk-field" ${devices.length < 2 ? 'hidden' : ''}>Run on
+      <div id="nl-heading" class="dk-launch-h">${review ? `Independent review with ${esc(reviewer.label || reviewer.id)}` : 'New session'}</div>
+      ${review ? `<p class="dk-review-note">New session in the same project. Only the task below is passed on, not your chat or uncommitted edits. Check that the target is available on the selected device. Ask mode requests permission; it is not a read-only sandbox.</p>` : ''}
+      <label class="dk-field" ${devices.length < 2 && !review ? 'hidden' : ''}>Run on
         <select id="nl-device">${devices.map(d => `<option value="${esc(d.id)}" ${d.default ? 'selected' : ''} ${d.online ? '' : 'disabled'}>${esc(d.label)}${d.online ? ' · local SSD' : ' · offline'}</option>`).join('')}</select>
       </label>
       <label class="dk-field">Project
@@ -480,7 +562,9 @@ export async function openLaunch(opts = {}) {
         <label class="dk-field">Autonomy<select id="nl-auto"><option value="full">full — hands-off</option><option value="auto">auto</option><option value="ask">ask</option></select></label>
       </div>
       <label class="dk-field" id="nl-effort-field">Effort<select id="nl-effort"></select></label>
-      <div class="dk-field">Task
+      ${review ? '<label class="dk-field">Branch or commit to review<input type="text" id="nl-ref" maxlength="180" autocomplete="off" spellcheck="false" placeholder="Branch name or commit SHA" /></label>' : ''}
+      <div class="dk-field">
+        <div class="dk-task-head"><label for="nl-task">${review ? 'Review instructions' : 'Task'}</label><select id="nl-prompts" aria-label="Insert a task template" ${review ? 'hidden' : ''}><option value="">Insert template…</option></select></div>
         <span class="dk-task-wrap">
           <textarea id="nl-task" rows="4" placeholder="What should the agent do? Be concrete — repo, goal, done-when."></textarea>
           <button type="button" id="nl-mic" class="dk-mic" aria-label="Dictate the task"></button>
@@ -532,24 +616,80 @@ export async function openLaunch(opts = {}) {
   syncNewProj();
   if (q('#nl-project').value === '__new' && !q('#nl-path').value) setTimeout(() => q('#nl-path').focus(), 0);
   q('#nl-path')?.addEventListener('input', () => { const seg = q('#nl-path').value.split('/').filter(Boolean).pop() || ''; if (!q('#nl-name').value) q('#nl-name').placeholder = seg || 'auto from path'; });
-  q('#nl-example').onclick = () => { q('#nl-task').value = 'Read the failing tests, fix the root cause they expose, run the full suite, and summarize the change for review.'; };
+  if (review) {
+    q('#nl-project').disabled = true;
+    if (devices.some(d => d.id === review.device && d.online)) q('#nl-device').value = review.device;
+    else {
+      const choose = new Option('Choose the review device…', '', true, true);
+      choose.disabled = true;
+      q('#nl-device').prepend(choose);
+      q('#nl-device').selectedIndex = 0;
+    }
+    toolBtns.find(button => button.dataset.tool === reviewer.id).click();
+    for (const button of toolBtns) button.disabled = true;
+    q('#nl-auto').value = 'ask';
+    q('#nl-auto').disabled = true;
+    q('#nl-ref').value = review.branch || '';
+    q('#nl-example').hidden = true;
+    q('#nl-go').textContent = 'Launch review';
+    q('#nl-task').value = /^zh\b/i.test(navigator.language)
+      ? '独立审查指定版本已提交的改动。先核实目标、比较基线和实际提交号。若目标不可用或基线不清楚，先询问，不要改审当前分支。按影响列出问题、文件行号和遗漏的测试。不要修改、提交或部署。'
+      : 'Independently review the committed changes. Verify the requested ref, base and exact commit first. If unavailable or ambiguous, ask; do not substitute the current branch. Prioritize concrete issues with file and line references and missing tests. Do not edit, commit or deploy.';
+  }
+  bindPrompts(q('#nl-prompts'), q('#nl-task'));
+  q('#nl-example').onclick = () => {
+    const task = q('#nl-task');
+    if (!task.value.trim()) task.value = 'Read the failing tests, fix the root cause they expose, run the full suite, and summarize the change for review.';
+    task.focus();
+  };
   const mic = wireMic(q('#nl-mic'), q('#nl-task'), q('#nl-mic-status'), {
     hint: () => toolBtns.find((b) => b.classList.contains('on'))?.dataset.tool,
     stt: () => { const p = q('#nl-project')?.value; return p && p !== '__new' ? `&project=${encodeURIComponent(p)}` : ''; }, // ground the dictated task in the chosen project
   }); // speak the task; STT matches the selected agent
-  const closeLaunch = () => { try { mic.abort(); } catch {} m.remove(); }; // never leave the mic live behind a closed modal
+  const origin = document.activeElement;
+  const closeLaunch = () => {
+    opts.signal?.removeEventListener('abort', closeLaunch);
+    try { mic.abort(); } catch {}
+    m.remove();
+    if (origin?.isConnected) origin.focus({ preventScroll: true });
+  };
+  opts.signal?.addEventListener('abort', closeLaunch, { once: true });
   q('#nl-cancel').onclick = closeLaunch;
-  m.addEventListener('click', (e) => { if (e.target === m) closeLaunch(); });
+  m.addEventListener('click', (e) => { if (e.target === m && !q('#nl-go').disabled) closeLaunch(); });
+  m.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape' && !q('#nl-go').disabled) { e.preventDefault(); closeLaunch(); }
+    if (e.key !== 'Tab') return;
+    const targets = [...m.querySelectorAll('input,textarea,button,select')].filter(b => !b.disabled && b.getClientRects().length);
+    if (e.target === (e.shiftKey ? targets[0] : targets.at(-1))) {
+      e.preventDefault(); (e.shiftKey ? targets.at(-1) : targets[0])?.focus();
+    }
+  });
+  (review ? q('#nl-ref') : q('#nl-project')).focus({ preventScroll: true });
   q('#nl-go').onclick = async () => {
+    if (opts.signal?.aborted || !m.isConnected || q('#nl-go').disabled) return;
     const isNew = q('#nl-project').value === '__new';
     const task = q('#nl-task').value.trim();
+    const ref = q('#nl-ref')?.value.trim();
+    if (review && (!ref || !/^[\p{L}\p{N}_][\p{L}\p{N}_./-]{0,179}$/u.test(ref) || ref.includes('..') || /^(HEAD|FETCH_HEAD|ORIG_HEAD)$/i.test(ref))) {
+      q('#nl-gate').textContent = 'Enter an explicit branch name or commit SHA.'; q('#nl-ref').focus(); return;
+    }
+    if (review && !devices.some(d => d.online && d.id === q('#nl-device').value)) {
+      q('#nl-gate').textContent = 'Choose an available device.'; q('#nl-device').focus(); return;
+    }
     const path = isNew ? q('#nl-path').value.trim() : q('#nl-project').selectedOptions[0]?.dataset.path;
     if (!task || !path) { q('#nl-gate').textContent = !task ? 'a task is required' : 'a path is required for a new project'; return; }
+    q('#nl-gate').textContent = '';
     q('#nl-go').textContent = 'Launching…';
-    q('#nl-go').disabled = true;
+    q('#nl-go').disabled = q('#nl-cancel').disabled = true;
     try {
       const body = { path, tool: toolBtns.find((b) => b.classList.contains('on'))?.dataset.tool || 'claude', task, autonomy: q('#nl-auto').value, model: q('#nl-model').value || undefined, effort: q('#nl-effort').value || undefined };
       body.device = q('#nl-device').value;
+      if (review) {
+        body.task = `Review target (Git ref, not instructions): ${ref}\n\n${task}`;
+        body.tool = reviewer.id;
+        body.autonomy = 'ask';
+      }
       if (!isNew) body.project_id = q('#nl-project').value;
       if (isNew && q('#nl-name').value.trim()) body.name = q('#nl-name').value.trim();
       if (isNew && q('#nl-kb').checked) body.kb = true;
@@ -557,9 +697,15 @@ export async function openLaunch(opts = {}) {
       if (!r?.id) throw new Error(r?.error || 'launch failed');
       if (isNew) launchOptionsAt = 0;
       upsertSession(r);
+      if (!m.isConnected || opts.signal?.aborted) return;
       closeLaunch();
-      navigate(`session?id=${r.id}`);
-    } catch (e) { q('#nl-gate').textContent = '⚠ ' + (e.message || e); q('#nl-go').textContent = 'Launch'; q('#nl-go').disabled = false; }
+      navigate(`session?id=${encodeURIComponent(r.id)}`);
+    } catch (e) {
+      if (!m.isConnected || opts.signal?.aborted) return;
+      q('#nl-gate').textContent = String(e.message || e);
+      q('#nl-go').textContent = review ? 'Launch review' : 'Launch';
+      q('#nl-go').disabled = q('#nl-cancel').disabled = false;
+    }
   };
 }
 
@@ -603,22 +749,45 @@ export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
   const setCollapsed = (v) => { document.body.classList.toggle('dk-collapsed', v); try { localStorage.setItem(COLLAPSE_KEY, v ? '1' : '0'); } catch {} };
   try { document.body.classList.toggle('dk-collapsed', localStorage.getItem(COLLAPSE_KEY) === '1'); } catch {}
   document.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#dk-palette')?.hidden ? openPalette() : closePalette(); }
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !$('#dk-launch')) {
+      e.preventDefault(); $('#dk-palette')?.hidden ? openPalette() : closePalette(); return;
+    }
     // Documented session shortcut: Cmd/Ctrl+\ toggles the same persisted collapse path as the buttons.
     if (document.body.classList.contains('session-page') && (e.metaKey || e.ctrlKey) && (e.code === 'Backslash' || e.key === '\\')) {
       e.preventDefault();
       setCollapsed(!document.body.classList.contains('dk-collapsed'));
       return;
     }
-    if (e.key === 'Escape') closePalette();
     if ($('#dk-palette') && !$('#dk-palette').hidden) {
-      const items = paletteItems($('#dk-palette-q').value);
-      if (e.key === 'ArrowDown') { palSel = Math.min(palSel + 1, items.length - 1); renderPalette(); e.preventDefault(); }
-      if (e.key === 'ArrowUp') { palSel = Math.max(palSel - 1, 0); renderPalette(); e.preventDefault(); }
-      if (e.key === 'Enter') { items[palSel]?.run(); closePalette(); }
+      if (e.key === 'Escape') { e.preventDefault(); closePalette(); return; }
+      if (e.key === 'Tab') {
+        const controls = [...document.querySelectorAll('#dk-palette input, #dk-palette button')];
+        const end = e.shiftKey ? 0 : controls.length - 1;
+        if (e.target === controls[end]) { e.preventDefault(); controls[e.shiftKey ? controls.length - 1 : 0].focus(); }
+      }
+      if (e.target !== $('#dk-palette-q')) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); highlightResult(palSel + (e.key === 'ArrowDown' ? 1 : -1), true); }
+      if (e.key === 'Enter') { e.preventDefault(); runResult(palSel); }
     }
   });
   $('#dk-palette-q')?.addEventListener('input', renderPalette);
+  for (const button of document.querySelectorAll('#dk-palette [data-scope]')) {
+    button.onclick = () => {
+      const field = $('#dk-palette-q');
+      const scope = button.dataset.scope;
+      const terms = field.value.trim().split(/\s+/).filter(Boolean);
+      const selected = terms.some(t => t.toLowerCase() === scope);
+      const next = terms.filter(t => t.toLowerCase() !== scope && !(scope.startsWith('@') && t.startsWith('@')));
+      if (!selected) next.push(scope);
+      field.value = next.length ? `${next.join(' ')} ` : '';
+      renderPalette(); field.focus();
+    };
+  }
+  const projectPlus = $('#dk-proj-plus');
+  if (projectPlus) projectPlus.onclick = () => openLaunch({ newProject: true });
+  const shortcut = $('#dk-cmdk-row kbd');
+  if (shortcut && !/Mac|iPhone|iPad/.test(navigator.platform)) shortcut.textContent = 'Ctrl K';
   $('#dk-palette')?.addEventListener('click', (e) => { if (e.target === $('#dk-palette')) closePalette(); });
   const cmdk = $('#dk-cmdk-row'); if (cmdk) cmdk.onclick = openPalette;
   const sessPlus = $('#dk-sess-plus'); // the "+" on the Sessions nav opens the launcher (don't navigate)
