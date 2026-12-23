@@ -35,6 +35,7 @@ import { planColdWorkingFiles, validateColdBuildPaths } from './execution_cold.j
 import { routeColdExecutionPreview } from './execution_cold_preview.js';
 import { buildDependencyRebuildPolicy } from './execution_dependency_policy.js';
 import { parseExecutionPane } from './execution_pane.js';
+import { registerToolRoutes } from './execution_tool_routes.js';
 
 const exec = promisify(execFile), flights = new Map(), syncFlights = new Map();
 const operation = id => store.db.prepare('SELECT * FROM execution_operations WHERE id=?').get(id);
@@ -533,6 +534,7 @@ setExecutionRouter(async (req, res, url) => {
 });
 
 await loadExecutionNodes();
+registerToolRoutes({handle,workerOnly});
 if (EXECUTION_NODE === 'local') {
   const poll = () => { for (const node of executionNodes()) {
     connectExecutionNode(node);

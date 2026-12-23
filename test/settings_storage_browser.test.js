@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { extname } from 'node:path';
 import { chromium, webkit } from 'playwright';
 
-const names = ['views/settings.js', 'settings-storage.js', 'execution-devices.js', 'common.js', 'session-indicator.js', 'provider-issue.js',
+const names = ['views/settings.js', 'settings-storage.js', 'settings-tools.js', 'execution-devices.js', 'common.js', 'session-indicator.js', 'provider-issue.js',
   'markdown-inline.js', 'file-reference.js', 'onboarding.css', 'desktop.css', 'styles.css', 'redesign-skin.css'];
 const assets = new Map(names.map(name => [`/aios/${name}`, readFileSync(new URL(`../web/${name}`, import.meta.url))]));
 const local = { available_bytes: 138 * 1024 ** 3, total_bytes: 460 * 1024 ** 3 };
@@ -15,11 +15,24 @@ const remote = (id = 'spark') => ({ id, label: 'Spark <script>safe</script>', ur
   current: true, available: true, status: { volume: { available_bytes: 1.2 * 1024 ** 4, total_bytes: 1.5 * 1024 ** 4 }, backing: { available_bytes: 2.5 * 1024 ** 4 } } });
 let state = base(), reads = 0, posts = [], getDelay = 0, connectDelay = 0, failReads = false, failConnect = false, failSelect = false;
 let writesInFlight = 0, maxWrites = 0;
+const toolRequests=[];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://127.0.0.1').pathname;
   if (assets.has(path)) { res.writeHead(200, { 'content-type': extname(path) === '.css' ? 'text/css' : 'text/javascript' }); res.end(assets.get(path)); return; }
   const json = (data, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
+  if (path==='/aios/api/tools/devices') return json({
+    targets:{},jobs:[],latest:{codex:'0.180.0',claude:'2.1.357'},devices:[
+      {id:'alpha',label:'Alpha',online:true,installed:{codex:'0.177.4',claude:'2.1.357'},
+        sessions:[{id:'s_active',tool:'codex',version:'0.164.0'}]},
+      {id:'beta',label:'Beta',online:false},
+    ],
+  });
+  if (path==='/aios/api/tools/rollout' && req.method==='POST') {
+    let raw=''; for await (const c of req) raw+=c;
+    toolRequests.push([JSON.parse(raw),req.headers['x-aios-pairing']]);
+    return json({queued:['beta']});
+  }
   if (path === '/aios/api/settings/storage' && req.method === 'GET') {
     reads++; const captured = structuredClone(state); await delay(getDelay);
     return failReads ? json({ error: 'Device is temporarily unavailable.' }, 503) : json(captured);
@@ -65,6 +78,19 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 1000 } });
     await page.goto(`http://127.0.0.1:${server.address().port}/aios/`);
     await page.waitForSelector('[data-storage-device="local"]');
+    const tools=page.locator('#st-tools');
+    await tools.locator('[data-update-tool="codex"][data-destination="alpha"]').waitFor();
+    assert.match(await tools.innerText(),/0\.177\.4[\s\S]*0\.164\.0 × 1/);
+    await tools.locator('summary').click();
+    assert.match(await tools.innerText(),/s_active · 0\.164\.0 · previous version/);
+    assert.equal(await tools.locator('[data-update-tool="claude"][data-destination="alpha"]').isDisabled(),true);
+    for (const [tool,device] of [['codex','*'],['claude','beta']]) {
+      const request=page.waitForResponse(r=>r.url().endsWith('/api/tools/rollout'));
+      await tools.locator('[data-update-tool="'+tool+'"][data-destination="'+device+'"]').click();
+      await request;
+      assert.deepEqual(toolRequests.at(-1),[{tool,device},'1']);
+    }
+    assert.equal(await tools.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
     assert.equal(await page.locator('[data-st-nav] a[href="#st-storage"]').count(), 1, 'Storage is a real Settings section');
     assert.match(await page.locator('[data-storage-device="local"]').innerText(), /Default for new files[\s\S]*Factory default[\s\S]*138\.0 GiB available/);
     assert.equal(await page.locator('[data-action="select"][data-device="local"]').isDisabled(), true);

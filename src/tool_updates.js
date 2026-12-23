@@ -8,12 +8,13 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { route, json } from './server.js';
-import { TOOLS } from './config.js';
+import { TOOLS, TOOL_PATH } from './config.js';
+import { EXECUTION_NODE } from './execution_identity.js';
 import { modelsSummary, rescanModels } from './model_scan.js';
 
 const exec = promisify(execFile);
 // launchd PATH is minimal; cover homebrew + the user-local bin where codex/agy live.
-const PATH = `/opt/homebrew/bin:${homedir()}/.local/bin:/usr/local/bin:/usr/bin:/bin`;
+const PATH = TOOL_PATH.replaceAll('$HOME',homedir()) + ':/bin';
 const ENV = { ...process.env, PATH };
 const CHECK_TTL_MS = 10 * 60_000;
 const UPDATE_TIMEOUT_MS = 5 * 60_000;
@@ -48,7 +49,7 @@ async function latestVersion(id) {
 }
 
 let checkCache = { at: 0, tools: null };
-async function checkAll({ force = false } = {}) {
+export async function checkAll({ force = false } = {}) {
   if (!force && checkCache.tools && Date.now() - checkCache.at < CHECK_TTL_MS) return checkCache;
   const tools = await Promise.all(
     Object.keys(CLI).map(async (id) => {
@@ -97,8 +98,9 @@ route('POST', '/api/tools/check', async (req, res) => {
 });
 
 route('POST', '/api/tools/:id/update', async (req, res, params) => {
+  if (EXECUTION_NODE !== 'local') return json(res,403,{error:'Manage execution tools on the controller.'});
   const id = params.id;
-  const cli = CLI[id];
+  const cli = Object.hasOwn(CLI,id) ? CLI[id] : null;
   if (!cli) return json(res, 404, { error: `unknown tool ${id}` });
   const from = await currentVersion(id);
   let r = await runUpdater(cli.update);

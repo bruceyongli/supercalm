@@ -77,6 +77,11 @@ try {
     body:JSON.stringify({code:'not-a-code'})})).status,403,'pairing is only available on the controller');
   const request = (path, body) => transport.nodeRequest(node,path, body === undefined ? {} : {method:'POST',body,timeout:30000});
   assert.equal((await request('/api/execution/health')).node,'fixture');
+  assert.equal((await fetch(base+'/api/execution/tools')).status,403);
+  assert.equal((await fetch(base+'/api/execution/tools',{method:'POST'})).status,403);
+  assert.equal((await request('/api/execution/tools')).device,'fixture');
+  await assert.rejects(request('/api/execution/tools',{tool:'codex',version:'latest'}),{status:400});
+  await assert.rejects(request('/api/execution/tools',{tool:'codex',version:'0.1.0',path:'/tmp'}),{status:400});
   store = await import('../src/store.js');
   const state = await import('../src/execution_state.js');
   const attention = await import('../src/attention_store.js');

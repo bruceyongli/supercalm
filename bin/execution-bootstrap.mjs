@@ -36,19 +36,21 @@ const env = { ...process.env, PATH: `${nodeRoot}/bin:/opt/homebrew/bin:/usr/bin:
   npm_config_cache: join(runtime, 'npm-cache'), npm_config_update_notifier: 'false' };
 const install = (...args) => exec(join(nodeRoot, 'bin/node'), [join(nodeRoot, 'lib/node_modules/npm/bin/npm-cli.js'),
   'install', '--no-audit', '--no-fund', ...args], { env, timeout: 10 * 60_000, maxBuffer: 1024 * 1024 });
-// Codex updates itself with npm install -g. Launch from that same private Node prefix,
-// including on devices whose older bootstrap installed a second copy under runtime/cli.
-const codexPackage = join(nodeRoot, 'lib/node_modules/@openai/codex');
-try { await realpath(join(nodeRoot, 'bin/codex')); }
-catch (error) {
-  if (error.code !== 'ENOENT') throw error;
-  await install('--global', '--prefix', nodeRoot, '@openai/codex@0.164.0');
-}
-await install('--prefix', cli, '--install-links=false', codexPackage, '@anthropic-ai/claude-code@2.1.316');
+// The controller supplies the most recent fleet-wide pins. Before the first
+// rollout resolve the stable release at installation time.
+const targets = JSON.parse(process.argv[2] || '{}');
+const target = tool => {
+  if (targets[tool] === undefined) return 'latest';
+  if (!/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(targets[tool])) throw Error('Invalid tool version');
+  return targets[tool];
+};
+await install('--prefix', cli, '--save-exact', '--registry=https://registry.npmjs.org/',
+  '@openai/codex@'+target('codex'), '@anthropic-ai/claude-code@'+target('claude'));
 const versions = {};
 for (const [name, path] of [['node', join(nodeRoot, 'bin/node')], ['codex', join(cli, 'node_modules/.bin/codex')],
   ['claude', join(cli, 'node_modules/.bin/claude')], ['tmux', '/opt/homebrew/bin/tmux']]) {
   versions[name] = (await exec(path, [name === 'tmux' ? '-V' : '--version'], { env, timeout: 15000 })).stdout.trim();
+  if (targets[name] && versions[name].match(/\d+\.\d+\.\d+/)?.[0] !== targets[name]) throw Error('Unexpected CLI version');
 }
 await writeFile(join(root, 'runtime.json'), JSON.stringify({ node: join(nodeRoot, 'bin/node'),
   path: `${cli}/node_modules/.bin:${nodeRoot}/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`, versions }, null, 2) + '\n', { mode: 0o600 });

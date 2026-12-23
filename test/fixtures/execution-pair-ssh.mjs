@@ -28,7 +28,7 @@ if(process.argv[2]!=='--fixture-mac'){
     const token=await input();assert.ok(!command.includes(token));
     const {reserveWorker}=await import('../../bin/execution-pair-target.mjs');
     console.log(JSON.stringify(await reserveWorker(token,{homeDir:home,loaded:()=>false,check:()=>{},ports:()=>{}})));
-  }else if(command==='/opt/homebrew/bin/node --input-type=module'){
+  }else if(command===`/opt/homebrew/bin/node --input-type=module - '{"codex":"0.180.0","claude":"2.1.357"}'`){
     assert.equal(await input(),await readFile('bin/execution-bootstrap.mjs','utf8'));
     const bin=join(root,'runtime/bin');await mkdir(bin,{recursive:true});await symlink(process.execPath,join(bin,'node'));
     await writeFile(join(root,'runtime.json'),JSON.stringify({node:join(bin,'node'),path:bin}));

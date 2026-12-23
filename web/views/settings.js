@@ -8,6 +8,8 @@
 import { api, escapeHtml as esc } from '../common.js';
 import { mountStorageSettings } from '../settings-storage.js';
 import { mountExecutionSettings } from '../execution-devices.js';
+import { mountToolSettings } from '../settings-tools.js';
+let teardownTools = null;
 let teardownExecution = null;
 let stopDeviceLink = null;
 
@@ -36,6 +38,26 @@ function revealDeviceLink(section) {
 }
 
 const SETTINGS_CSS = `
+    .st-tool {margin:10px 0;overflow-wrap:anywhere}
+    .st-tool-row {display:grid;grid-template-columns:1fr 1.1fr 1.7fr 88px;align-items:center;gap:10px;padding:10px 0;border-top:1px solid #2c3540;font-size:13px;font-variant-numeric:tabular-nums}
+    .st-tool small,.st-tool-head,.st-tool-label {display:block;color:#9baaba;font-size:12px}
+    .st-tool small {margin-top:4px}
+    .st-tool .st-tool-head {display:grid;border:0;padding:4px 0}
+    .st-tool-label {display:none}
+    .st-tool summary {cursor:pointer}
+    .st-tool details div {font-size:12px;color:#9baaba;margin-top:6px}
+    .st-tool .st-tool-error {grid-column:1/-1}
+    .st-tool [data-phase=failed],.st-tool .st-tool-error {color:#ffa996}
+    .st-tool [data-phase=verified] {color:#4ecb6c}
+    .st-tool button:disabled {opacity:.5;cursor:default}
+    @media(max-width:760px){
+      .st-tool .st-tool-head {display:none}
+      .st-tool-row {grid-template-columns:minmax(0,1fr) auto;gap:5px}
+      .st-tool-row>div {grid-column:1}
+      .st-tool-row>button {grid-column:2;grid-row:1/4;min-height:44px}
+      .st-tool-label {display:inline}
+      .st-tool .st-device-heading {flex-wrap:wrap}
+    }
     .st-device-heading {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
     .st-sec .st-device-heading h2 {margin:0}
     .st-device-heading button {flex:none}
@@ -244,7 +266,13 @@ async function loadAgents() {
     for (const b of document.querySelectorAll('[data-up]')) b.onclick = async () => {
       const m = document.querySelector(`[data-upmsg="${b.dataset.up}"]`);
       m.textContent = 'updating…';
-      try { await api(`api/tools/${b.dataset.up}/update`, { method: 'POST' }); m.textContent = '✓'; loadAgents(); } catch (e) { m.textContent = '⚠ ' + (e.message || e); }
+      b.disabled = true;
+      try {
+        const result = await api(`api/tools/${b.dataset.up}/update`, { method: 'POST' });
+        if (!result.ok || !result.changed) throw Error('Controller version did not change.');
+        await loadAgents();
+      } catch (e) { m.textContent = '⚠ ' + (e.message || e); }
+      finally { b.disabled = false; }
     };
   } catch (e) { if (host) $('#st-authpath').textContent = 'unavailable: ' + (e.message || e); }
 }
@@ -677,9 +705,15 @@ export function init(el) {
         <a href="#st-prefs">Preferences</a>
       </nav>
       <div class="st-body">
-      <section class="st-sec" id="st-agents" data-st-agents data-search="cli login authentication subscription codex claude">
+      <section class="st-sec" id="st-agents" data-st-agents data-search="cli login authentication subscription codex claude coding tools upgrade update versions">
         <h2>Agents &amp; access</h2>
         <div class="ob-card" id="st-authpath">loading…</div>
+        <div id="st-tools">
+          <div class="st-device-heading"><h2>Coding tools · execution devices</h2><button class="dk-reply-btn" type="button" data-tool-refresh>Check versions</button></div>
+          <p class="ob-fine">Updates apply to new launches. Running sessions keep their version. Update all sets the version for new devices and queues offline devices until they reconnect.</p>
+          <div role="status"></div><div data-tool-list>Checking versions…</div>
+        </div>
+        <h2>Controller only · tools &amp; sign-in</h2>
         <div class="ob-card" id="st-clis">loading…</div>
       </section>
       <section class="st-sec" id="st-providers" data-st-providers data-search="models api endpoints keys pricing openai anthropic aliyun">
@@ -737,6 +771,8 @@ export function init(el) {
   addEventListener('scroll', onScroll, { passive: true });
 
   loadAgents(); loadProviders(); loadVoice(); loadRemote(); renderPrefs();
+  teardownTools?.();
+  teardownTools = mountToolSettings(host.querySelector('#st-tools'));
   teardownStorage?.();
   teardownStorage = mountStorageSettings(host.querySelector('#st-storagecard'));
   teardownExecution?.();
@@ -746,6 +782,7 @@ export function init(el) {
 }
 
 export function teardown() {
+  teardownTools?.(); teardownTools = null;
   stopDeviceLink?.(); stopDeviceLink = null;
   teardownExecution?.(); teardownExecution = null;
   teardownStorage?.();

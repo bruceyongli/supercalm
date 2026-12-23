@@ -12,6 +12,7 @@ import { loadExecutionNodes, saveExecutionNode, executionNodes, executionNode, a
 import { shquote as quote } from '../src/util.js';
 import { checkPairingTarget, preparePairing } from '../src/execution_pairing.js';
 import { inspectPairPlatform, pairError, pairingErrors, setupSshOptions, sshFailure } from '../src/execution_pair_checks.js';
+import { readRollout, bootstrapPins } from '../src/tool_rollout.js';
 import { COMMIT_SHA, PORT, VERSION, ROOT } from '../src/config.js';
 
 const exec = promisify(execFile), root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -67,7 +68,9 @@ async function pair(id, host) {
     const {root} = JSON.parse(await run(node.token, 30000, '/opt/homebrew/bin/node --input-type=module -e ' + quote(reserve)));
     if (typeof root !== 'string' || !root.startsWith('/') || !root.endsWith('/.local/share/supercalm-executor')) throw Error('Unexpected worker directory');
     console.log('Installing the private runtime, then verifying the worker…');
-    await run(await readFile(join(ROOT, 'bin/execution-bootstrap.mjs'), 'utf8'), 15*60_000);
+    const pins = bootstrapPins(readRollout().targets);
+    const installer = await readFile(join(ROOT, 'bin/execution-bootstrap.mjs'), 'utf8');
+    await run(installer, 15*60_000, '/opt/homebrew/bin/node --input-type=module - '+quote(JSON.stringify(pins)));
     await deploy({...node, root}, COMMIT_SHA);
     return root;
   });
