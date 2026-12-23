@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
-import { mkdir, cp, copyFile, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, cp, copyFile, readFile, writeFile, realpath } from 'node:fs/promises';
 const exec=promisify(execFile), source=fileURLToPath(new URL('../../',import.meta.url));
 export async function exercisePairingCLI(dir){
   const repo=join(dir,'clean-release'),home=join(dir,'ssh-machine'),data=join(dir,'cli-data');
@@ -33,7 +33,7 @@ export async function exercisePairingCLI(dir){
     const row=JSON.parse(await readFile(join(data,'execution-pairings','test-mac.json'),'utf8'));
     assert.ok(!result.stdout.includes(row.token) && !result.stderr.includes(row.token));
     await assert.rejects(readFile(join(data,'registry.json')),{code:'ENOENT'}); // no registration before Settings confirmation
-    const root=join(home,'.local/share/supercalm-executor');
+    const root=await realpath(join(home,'.local/share/supercalm-executor'));
     await writeFile(join(data,'registry.json'),JSON.stringify({version:1,nodes:[{
       id:'test-mac',host:'pair-fixture.invalid',root,token:row.token,localPort:18893,remotePort:8794,callbackPort:18793,
     }]}));
