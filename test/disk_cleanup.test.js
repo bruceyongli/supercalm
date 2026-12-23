@@ -6,6 +6,8 @@ import { createServer } from 'node:net';
 import { execFileSync } from 'node:child_process';
 
 const dir = await mkdtemp(join(tmpdir(), 'aios-disk-cleanup-'));
+// Background server writes can briefly repopulate the private data directory during teardown.
+const removeFixture = () => rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 const portProbe = createServer();
 await new Promise(resolve => portProbe.listen(0, '127.0.0.1', resolve));
 const port = portProbe.address().port;
@@ -117,5 +119,5 @@ try {
     unconfirmed: 'no deletion', disposable: 'keeps outputs/code/history', killedSessionDelete: 'explicitly confirmed',
     liveAndRecovering: 'blocked', symlinkSwap: 'refused before deletion', realGitWorktree: 'dirty retained / clean removed',
     resumeRace: 'blocked', lowSpaceLaunch: '507 before reservation', liveDataTouched: false }));
-  store.db.close(); await rm(dir, { recursive: true, force: true }); process.exit(0);
-} catch (error) { console.error(error.stack || error); try { store?.db.close(); } catch {} await rm(dir, { recursive: true, force: true }); process.exit(1); }
+  store.db.close(); await removeFixture(); process.exit(0);
+} catch (error) { console.error(error.stack || error); try { store?.db.close(); } catch {} await removeFixture(); process.exit(1); }
