@@ -81,6 +81,7 @@ try {
       await page.waitForFunction(()=>document.querySelector('#dk-sessions [data-sid="s_main"] [data-resource="cpu"] .dk-res-value')?.textContent==='6.2%');
       assert(!resourceIds.includes('s_child'),'collapsed helpers do not cause telemetry polling');
       await group.locator('.dk-agent-helpers > summary').click();
+      assert.equal(page.url(),base+'?desktop=1','the middle of the group toggles helpers without opening an alert');
       const child=group.locator('[data-dk-sess][data-sid="s_child"]');
       await child.scrollIntoViewIfNeeded();
       await page.waitForFunction(()=>document.querySelector('#dk-sessions [data-sid="s_child"] [data-resource="cpu"] .dk-res-value')?.textContent==='6.2%');

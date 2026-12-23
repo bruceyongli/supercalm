@@ -104,6 +104,22 @@ try {
     await card.locator('[data-latest-report]').click();
     assert.match(await card.innerText(), /新的问题/);
     assert(await card.locator('[data-dk-send]').isEnabled());
+    if (width === 1440) {
+      // A late failure must not re-enable the old reply shortcut after a new question arrived.
+      await page.route('**/s_child/input', async route => {
+        await page.evaluate(async () => {
+          const { upsertSession } = await import('/aios/shell.js');
+          upsertSession({ id: 's_child', question: '又一个新的问题', last_key: { id: 88 } });
+        });
+        await route.fulfill({ status: 503, json: { error: 'offline' } });
+      }, { times: 1 });
+      await card.locator('[data-dk-send]').click();
+      await page.locator('#dk-toast').filter({ hasText: 'offline' }).waitFor();
+      assert(await card.locator('[data-dk-send]').isDisabled());
+      await card.locator('textarea').press('Control+Enter');
+      await card.locator('[data-latest-report]').click();
+      assert(await card.locator('[data-dk-send]').isEnabled());
+    }
     await page.locator('[data-queue-filter=review]').click();
     assert.equal(await card.isVisible(), false);
     assert.equal(await page.locator('[data-dk-card]:visible').count(), 1);

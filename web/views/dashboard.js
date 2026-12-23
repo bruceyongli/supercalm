@@ -99,6 +99,12 @@ function optionQuestions(s) {
 function promptIdentity(s, questions) {
   return JSON.stringify([s.last_key?.id || null, s.category, s.question, s.summary, s.provider_issue, questions]);
 }
+// A response can arrive after a new question, even after the old card was replaced.
+function currentPrompt(card) {
+  const session = getHome().sessions?.find(s => s.id === card.dataset.sid);
+  return !!session && !card.querySelector('[data-latest-report]') &&
+    card._prompt === promptIdentity(session, optionQuestions(session));
+}
 function selectionsFor(s, questions) {
   const reportKey = promptIdentity(s, questions);
   let state = choiceSelections.get(s.id);
@@ -295,6 +301,7 @@ async function answer(card, text) {
   const reportId = Number(getHome().sessions?.find((s) => s.id === sid)?.last_key?.id) || null;
   try {
     await api(`api/session/${sid}/input`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, source: 'text' }) });
+    if (!currentPrompt(card)) { toast('Sent — report changed'); return; }
     // The send succeeded, so clear this report from the shared queue immediately instead of leaving an
     // "answered" card behind until a later SSE event or the two-minute recovery poll.
     upsertSession({ id: sid, status: 'working', question: null, summary: null, category: null, unread: 0 });
@@ -314,6 +321,7 @@ async function dismiss(card) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ session_id: sid, dismiss: true, ...(reportId ? { through_id: reportId } : {}) }),
     });
+    if (!currentPrompt(card)) { toast('Report changed — check the latest update'); return; }
     const wasDismissed = result?.dismissal?.dismissed !== false;
     // The session keeps running/waiting. Only its visible report boundary is marked read; if a newer
     // report raced the click, the API returns a nonzero count and the card correctly remains/reappears.
@@ -327,7 +335,7 @@ async function dismiss(card) {
     });
     toast(wasDismissed ? 'Dismissed — it will return when there is a new report' : 'A newer report arrived — still in Needs you');
   } catch (e) {
-    if (btn) { btn.disabled = false; btn.textContent = 'Dismiss'; }
+    if (btn) { btn.disabled = !currentPrompt(card); btn.textContent = 'Dismiss'; }
     toast('⚠ ' + (e.message || e));
   }
 }
@@ -376,11 +384,13 @@ async function submitChoices(card, session, questions) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ answers: answersPayload(questions, selections) }),
     });
+    if (!currentPrompt(card)) { toast('Choices sent — report changed'); return; }
     choiceSelections.delete(session.id);
     upsertSession({ id: session.id, status: 'working', question: null, summary: null, category: null, unread: 0 });
     toast('Choices sent — session resumed');
   } catch (e) {
     card.classList.remove('submitting');
+    if (!currentPrompt(card)) { toast('⚠ ' + (e.message || e)); return; }
     for (const button of card.querySelectorAll('button')) button.disabled = false;
     paintChoices(card, questions, selections);
     if (submit) submit.textContent = 'Send selected options';
@@ -462,7 +472,7 @@ function wireCards() {
       const text = field.value.trim();
       if (!text || send.disabled) return;
       send.disabled = true;
-      try { await answer(card, text); } finally { send.disabled = false; }
+      try { await answer(card, text); } finally { send.disabled = !currentPrompt(card); }
     };
   }
 }

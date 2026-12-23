@@ -190,6 +190,8 @@ body.dk-collapsed .dk-expand { display: flex; }
 .dk-agent-stopped[hidden] { display: none; }
 .dk-agent-stopped > summary { color: #8793a3; }
 .dk-helper-alerts { display: inline-flex; gap: 7px; flex-wrap: wrap; margin-left: auto; }
+/* Keep the middle of a narrow disclosure available for expanding and collapsing helpers. */
+.dk-side .dk-helper-alerts { max-width: 45%; justify-content: flex-end; row-gap: 2px; }
 [data-helper-needs] { color: #e2b23e; }
 [data-helper-blocked] { color: #ff817a; }
 .dk-helper-alerts > :empty { display: none; }
