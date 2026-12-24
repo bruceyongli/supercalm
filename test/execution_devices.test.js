@@ -301,7 +301,7 @@ try {
   const history = {...state.exportExecutionState(historySid),kind:'move',git:null,historyOnly:true,manifest:{},artifactsPath:historyArtifacts};
   await request(`/api/execution/import/${historyOp}/prepare`,history);
   const historyParts = {tree:await bundle.uploadExecutionPart(node,historyOp,'tree',{command:'/usr/bin/tar',args:['-cf','-','-T','/dev/null']})};
-  historyParts.artifacts = await bundle.uploadExecutionPart(node,historyOp,'artifacts',bundle.workingArchive(historyArtifacts));
+  historyParts.artifacts = await bundle.uploadExecutionPart(node,historyOp,'artifacts',portableArtifactArchive(historyArtifacts));
   await request(`/api/execution/import/${historyOp}/finalize`,{parts:historyParts});
   const historical = await request(`/api/execution/import/${historyOp}/activate`,{});
   assert.equal(historical.session.execution_history_only,1);

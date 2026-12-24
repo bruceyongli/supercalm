@@ -94,8 +94,10 @@ try {
       const send = async text => { await page.locator('#reply').fill(text); await page.locator('#send').click(); };
 
       // A stale, pre-send GET can stay open indefinitely; acceptance must prioritize a fresh GET.
+      // Initial rendering can precede the completion of the live controller's first refresh.
+      // Request a follow-up so the fixture always gets a distinct, pre-send request to hold.
       holdNext = true;
-      await page.evaluate(() => { void story.refreshStory(); }); await until(() => held.size);
+      await page.evaluate(() => { void story.refreshStory({ followUp: true }); }); await until(() => held.size);
       await send('发布了吗？学生等着安装');
       await page.waitForFunction(() => [...document.querySelectorAll('[data-kind="report"]')].some(el => el.textContent.includes('Answered:')), null, { timeout: 6000 });
       assert.equal(await page.locator('[data-story-sendstate="pending"]').count(), 0);
