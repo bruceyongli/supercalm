@@ -43,13 +43,18 @@ try {
   assert.equal(await readFile(prefs,'utf8'), '{"theme":"light","custom":"retained"}', 'installer preserves existing native config');
   assert.throws(() => bundle.safeArchiveName('../escape')); assert.throws(() => bundle.safeArchiveName('/absolute'));
   assert.equal(bundle.safeArchiveName('./good/file'),'good/file');
+  // GNU tar on Linux does not accept the Apple-specific metadata switch.
+  const archiveFixture = () => exec('/usr/bin/tar', [
+    ...(process.platform === 'darwin' ? ['--no-mac-metadata'] : []),
+    '-cf', join(dir,'unsafe.tar'), '-C', unsafe, '.',
+  ]);
   const unsafe = join(dir,'unsafe'); await mkdir(unsafe);
   await symlink('/outside-this-checkout',join(unsafe,'external'));
-  await exec('/usr/bin/tar',['--no-mac-metadata','-cf',join(dir,'unsafe.tar'),'-C',unsafe,'.']);
+  await archiveFixture();
   await assert.rejects(bundle.validateArchive(join(dir,'unsafe.tar')),/External symlink dependency/);
   await rm(join(unsafe,'external')); await mkdir(join(unsafe,'.git'));
   await writeFile(join(unsafe,'.git','config'),'[core]\n');
-  await exec('/usr/bin/tar',['--no-mac-metadata','-cf',join(dir,'unsafe.tar'),'-C',unsafe,'.']);
+  await archiveFixture();
   await assert.rejects(bundle.validateArchive(join(dir,'unsafe.tar')),/Git pointers are not working files/);
   assert.throws(() => transport.validateExecutionNode({id:'x',host:'bb2;touch nope'}));
   const probe = createServer(); await new Promise(r=>probe.listen(0,'127.0.0.1',r)); const port = probe.address().port; await new Promise(r=>probe.close(r));
@@ -354,5 +359,5 @@ try {
   console.log(JSON.stringify({pass:true,handler:'actual worker HTTP import',git:'HEAD/index/staged/unstaged/untracked preserved',native:uuid,
     owner:'fixture',paused:true,originals:'retained',duplicateImport:'idempotent',attention:'dismissal retained until new report',transport:'private token'}));
 } catch(error) { console.error(logs); throw error; }
-finally { if(child?.exitCode == null){child.kill('SIGTERM');await new Promise(r=>child.once('close',r));} store?.db.close(); await rm(dir,{recursive:true,force:true}); }
+finally { if(child && child.exitCode == null && child.signalCode == null){child.kill('SIGTERM');await new Promise(r=>child.once('close',r));} store?.db.close(); await rm(dir,{recursive:true,force:true}); }
 process.exit(0);

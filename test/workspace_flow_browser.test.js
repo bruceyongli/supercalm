@@ -205,7 +205,8 @@ try {
     assert.equal(await page.locator('#s-badge small').textContent(), 'dev');
     await split.click();
     await page.waitForFunction(() => window.streams.includes('api/session/s_main/stream'));
-    assert.deepEqual(logs, ['s_main']);
+    // Narrow devices start at the current PTY frame to avoid replaying old wide layouts.
+    assert.deepEqual(logs, width <= 600 ? [] : ['s_main'], 'raw history is only bootstrapped on larger screens');
     const boxes = () => page.evaluate(() => ['#story-panel', '#term', '#message-box'].map(s => document.querySelector(s).getBoundingClientRect().toJSON()));
     const bounds = await boxes();
     if (width >= 820) {

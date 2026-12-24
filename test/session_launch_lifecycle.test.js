@@ -20,15 +20,20 @@ writeFileSync(stateFile, '[]');
 writeFileSync(modeFile, 'ok');
 writeFileSync(logFile, '');
 writeFileSync(mock, `#!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, appendFileSync, renameSync } from 'node:fs';
 const args = process.argv.slice(2);
 const stateFile = process.env.MOCK_TMUX_STATE;
 const modeFile = process.env.MOCK_TMUX_MODE;
 const logFile = process.env.MOCK_TMUX_LOG;
 const raceFile = process.env.MOCK_TMUX_RACE;
 const raceDoneFile = process.env.MOCK_TMUX_RACE_DONE;
-const read = () => { try { return JSON.parse(readFileSync(stateFile, 'utf8')); } catch { return []; } };
-const write = (v) => writeFileSync(stateFile, JSON.stringify([...new Set(v)]));
+const read = () => JSON.parse(readFileSync(stateFile, 'utf8'));
+// The test and other mock tmux processes poll this file during reconnect.
+const write = (v) => {
+  const next = stateFile + '.' + process.pid;
+  writeFileSync(next, JSON.stringify([...new Set(v)]));
+  renameSync(next, stateFile);
+};
 const val = (flag) => args[args.indexOf(flag) + 1];
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 appendFileSync(logFile, JSON.stringify(args) + '\\n');

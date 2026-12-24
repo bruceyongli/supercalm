@@ -87,7 +87,7 @@ try {
       await page.evaluate(async () => { await fetch('/free'); await window.__story.refreshStory({ quiet: false }); });
       const free = page.locator('[data-kind="ask"]');
       await free.getByLabel('Reply to this question').fill('Prioritize the projects that need my decision.');
-      await free.getByRole('button', { name: 'Reply' }).click();
+      await free.getByRole('button', { name: 'Reply', exact: true }).click();
       await free.locator('.story-answered').waitFor();
       assert.deepEqual(received[1], { text: 'Prioritize the projects that need my decision.', source: 'text' },
         'a free-form terminal question is answerable inline in Story');

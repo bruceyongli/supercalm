@@ -204,7 +204,8 @@ try {
     const restarted = [];
     for (const s of selected.filter(s => s.phase === 'frozen')) {
       const tty = (await exec('/bin/ps', ['-p', s.rootPids.join(','), '-o', 'tty=']).catch(() => ({ stdout: '' }))).stdout.trim();
-      if (tty.split(/\s+/).some(value => value && value !== '??' && value !== '-')) await park(s);
+      // Linux ps uses ? for a detached process, macOS uses ??.
+      if (tty.split(/\s+/).some(value => value && value !== '?' && value !== '??' && value !== '-')) await park(s);
     }
     for (const s of selected.filter(s => ['parking', 'parked', 'resuming'].includes(s.phase))) {
       const current = session(s.id);

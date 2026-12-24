@@ -68,7 +68,10 @@ try {
       assert.equal(await page.locator('[data-kind="you"]').count(), 3);
       assert.equal(await page.locator('[data-kind="you"]').last().getAttribute('data-story-key'), sentKey,
         'native read keeps the same durable bubble identity while updating its delivery label');
-      assert.equal(await page.locator('[data-kind="you"]').filter({ hasText: texts[1] }).innerText().then(text => /read/i.test(text)), true);
+      const receipt = page.locator('[data-kind="you"]').filter({ hasText: texts[1] })
+        .getByRole('img', { name: 'Read by the system' });
+      assert.equal(await receipt.getAttribute('data-story-sendstate'), 'read');
+      assert(await receipt.locator('svg').isVisible(), 'the read receipt appears on the original message');
       native.push(record(6, 'assistant', '修复已经发布，原答保留。', 'final_answer'));
       await page.evaluate(() => story.refreshStory());
       assert.equal(await page.locator('[data-kind="report"]').count(), 1);

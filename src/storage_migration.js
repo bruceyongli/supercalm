@@ -10,6 +10,7 @@ import { DATA_DIR } from './config.js';
 import { assertTransferReceipt } from './storage_transfer_receipt.js';
 
 const exec = promisify(execFile);
+const lsof = process.platform === 'linux' ? '/usr/bin/lsof' : '/usr/sbin/lsof';
 const worker = fileURLToPath(new URL('../scripts/storage-manifest.py', import.meta.url));
 const inside = (p, root) => p === root || p.startsWith(root === sep ? sep : root + sep);
 const snapshotRoot = join(DATA_DIR, 'storage-manifest-tools');
@@ -59,7 +60,7 @@ export function parseOpenFiles(output, roots) {
 export async function openFiles(roots) {
   // One bounded global inventory, not lsof +D statting millions of members. Include cwd,
   // mmap/text and read-only descriptors too: any old inode can defeat a transparent relocation.
-  const result = await exec('/usr/sbin/lsof', ['-nP', '+c0', '-F0pcufatn'], { timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  const result = await exec(lsof, ['-nP', '+c0', '-F0pcufatn'], { timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
   if (result.stderr.trim()) throw Error('Open-file inventory was incomplete; originals retained');
   return parseOpenFiles(result.stdout, roots);
 }
@@ -143,7 +144,7 @@ async function trustedSmbMonitorExecutable() {
 }
 
 async function smbMonitorHandles(pid) {
-  const result = await exec('/usr/sbin/lsof', ['-nP', '+c0', '-a', '-p', String(pid), '-F0pcufatn'],
+  const result = await exec(lsof, ['-nP', '+c0', '-a', '-p', String(pid), '-F0pcufatn'],
     { timeout: 8000, maxBuffer: 2 * 1024 * 1024 });
   if (result.stderr.trim()) throw Error('SMB monitor handle inventory was incomplete; originals retained');
   return parseOpenFiles(result.stdout, ['/']);

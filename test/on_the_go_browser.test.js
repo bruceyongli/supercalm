@@ -226,15 +226,19 @@ try {
   assert.deepEqual(relaunchedCalls.map((call) => call.focusSessionId), ['s_old'],
     'an enabled PWA announces a report that arrived while the previous page was gone');
 
-  // The automatic assistant is visually a live update briefing, not the manual Voice orb reused
-  // under another button. A missing fixture endpoint keeps the overlay in its short error grace
-  // window long enough to inspect the actual production DOM.
+  // Hold prepared playback open while inspecting the live briefing. Decoding the placeholder
+  // blob as real audio races these assertions against the microphone retry state on CI.
   await page.evaluate(async () => {
+    Object.defineProperty(window, 'Audio', { configurable: true, value: class {
+      async play() { this.onplaying?.(); }
+      pause() { this.onpause?.(); }
+    } });
     const voice = await import('./voicemode.js');
     void voice.startVoiceMode({ focusSessionId: 's_old', source: 'on-the-go-update',
       preparedUpdate: { preparationId: 'fixture', say: 'The briefing is already ready. Review the new voice layout.', audioBlob: new Blob(['audio']) } });
   });
-  await page.locator('.vm-ongo .ongo-report').waitFor();
+  await page.locator('.vm-ongo[data-state=speaking] .ongo-report').waitFor();
+  assert(await page.locator('.vm-ongo .vm-interrupt').isVisible());
   assert.equal(await page.locator('.vm-ongo .ongo-kicker').textContent(), 'VOICE ASSISTANT');
   assert.equal(await page.locator('.vm-ongo .ongo-label').first().textContent(), 'BRIEFING');
   assert.match(await page.locator('.vm-ongo .ongo-context').textContent(), /Voice Assistant.*Report readiness/i,
