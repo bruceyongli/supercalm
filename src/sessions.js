@@ -77,7 +77,8 @@ import { assertResourceHeadroom, sampleHostResources } from './resource_usage.js
 import { assertSessionNotCleaning } from './session_cleanup_lock.js';
 import { wikiMcpToken } from './mcp.js';
 import { helperEnabled, getHelpers, setHelpers } from './project_helpers.js';
-import { deployContract } from './release_monitor.js';
+import { isolatedReleaseBase } from './project_release_guard.js';
+import { deployContract, projectRepositoryPaths } from './release_monitor.js';
 import { chatJson } from './llm.js';
 import { childSessionTitle, cleanSessionTitle, fallbackSessionTitle, titleContext } from './session_title.js';
 import { gitOut } from './git.js';
@@ -1575,14 +1576,18 @@ function reserveLaunch({ project, tool, task, effort = null, autonomy = null, mo
     orchestration,
   };
   let session;
-  if (studio) {
+  const isolatedLaunch = !!studio || !!project?.id && helperEnabled(project.id, 'isolation');
+  if (isolatedLaunch) {
     // Publish isolation intent atomically with the session. Even a crash before checkout creation
     // must not let recovery infer that this was a shared-directory launch.
     store.db.exec('BEGIN IMMEDIATE');
     try {
-      store.createSession(reservation);
-      session = store.updateSession(sid, { worktree_path: worktreePathFor(project, sid), branch: branchFor(project, sid) });
-      store.addEvent(sid, 'studio-base', { base: studio.base });
+      session = store.createSession(reservation);
+      store.addEvent(sid, 'isolation-required', {});
+      if (studio) {
+        session = store.updateSession(sid, { worktree_path: worktreePathFor(project, sid), branch: branchFor(project, sid) });
+        store.addEvent(sid, 'studio-base', { base: studio.base });
+      }
       if (task) store.addMessage(sid, 'in', 'task', task);
       store.db.exec('COMMIT');
     } catch (error) { store.db.exec('ROLLBACK'); throw error; }
@@ -1590,10 +1595,10 @@ function reserveLaunch({ project, tool, task, effort = null, autonomy = null, mo
   // Do not leak an in-memory cancellation ticket if the durable reservation itself failed.
   pendingLaunches.set(sid, ticket);
   store.addEvent(sid, 'launch-queued', { tool, dir: project?.path, autonomy, effort, model, fastMode: activeFastMode, orchestration });
-  if (task && !studio) store.addMessage(sid, 'in', 'task', task);
+  if (task && !isolatedLaunch) store.addMessage(sid, 'in', 'task', task);
   emitSessionStatus(session, { previousStatus: null, source: 'launch-queued' });
   bus.emit('event', { type: 'session-created', session: sid, tool, project: project?.name });
-  return { sid, ticket, session, project, tool, task, effort, autonomy, model, activeFastMode, orchestration, paneName, studio };
+  return { sid, ticket, session, project, tool, task, effort, autonomy, model, activeFastMode, orchestration, paneName, studio, isolatedLaunch };
 }
 
 function assertLaunchActive(spec) {
@@ -1676,17 +1681,23 @@ async function completeLaunch(spec) {
   // safety contract: fail CLOSED if the path is not itself a repo or worktree setup fails. An operator
   // can still choose shared-directory behavior explicitly by disabling the helper.
   let wt = spec.preparedWorktree || null;
-  if (!wt && (spec.studio || helperEnabled(project?.id, 'isolation')) && project?.path) {
+  if (!wt && spec.isolatedLaunch) {
+    if (!project?.path) throw Error('An isolated session requires a project checkout.');
     const contract = deployContract(project.id);
     // A project may ship from a durable release branch rather than origin/HEAD. Fork every new
     // isolated session from that declared branch so the agent starts with what production actually
     // runs, instead of silently editing and later deploying an older default-branch snapshot.
-    wt = await phase('worktree', () => isolatedWorktreeForLaunch({
+    wt = await phase('worktree', async () => isolatedWorktreeForLaunch({
       repoPath: project.path,
       sid,
       project,
-      baseBranch: spec.studio?.base || contract?.source_branch || '',
+      baseBranch: spec.studio?.base || (contract ? await isolatedReleaseBase({
+        ...contract, project_path: project.path, project_repository_paths: projectRepositoryPaths(project.id),
+      }) : ''),
     }));
+  }
+  if (spec.isolatedLaunch && (!wt || wt.reused || wt.path !== worktreePathFor(project, sid) || wt.branch !== branchFor(project, sid))) {
+    throw Error('A fresh isolated worktree is required for this session');
   }
   if (spec.studio) {
     if (!wt || wt.reused || wt.path !== spec.session.worktree_path || wt.branch !== spec.session.branch) {
@@ -1857,6 +1868,19 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
   // Check registered dependencies before scanning native history, reading Git or changing durable intent.
   const project = s.project_id ? store.getProject(s.project_id) : null;
   const storageConfig = liveStorageConfig();
+  const refuseIsolation = () => {
+    store.addEvent(sid, 'resume-refused', { reason: 'isolation-lost', worktree_path: s.worktree_path });
+    throw Object.assign(Error('Cannot restore the isolated worktree for ' + sid + ' (' + (s.worktree_path || 'no checkout recorded') +
+      '). Refusing to relaunch in the shared checkout. Check the release branch and create a new isolated session or restore the original workspace.'),
+      { code: 'isolation-lost', isolationLost: true, sid, status: 409 });
+  };
+  // A failed reservation never acquired a cwd. Check before operator resume
+  // can seed a fresh conversation from project.path, including forced recovery.
+  const reserved = store.db.prepare("SELECT 1 FROM events WHERE session_id=? AND type='isolation-required' LIMIT 1").get(sid);
+  const manifest = await readManifest(sid);
+  if (!s.worktree_path && (reserved || manifest?.worktree_path || s.execution_checkout ||
+      s.project_id && helperEnabled(s.project_id, 'isolation'))) refuseIsolation();
+  if (s.worktree_path && !s.execution_checkout && project?.path && sameStoragePath(s.worktree_path, project.path)) refuseIsolation();
   // Studio never resumes a sibling via --last, a cwd heuristic or a reseeded conversation.
   const studio = isStudioSession(sid);
   if (studio && ['codex', 'claude'].includes(s.tool)) {
@@ -1886,6 +1910,7 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     s.execution_checkout = 1;
     s.worktree_path = local.workspace.cwd;
   }
+  if (s.worktree_path && store.db.prepare('SELECT 1 FROM sessions WHERE id<>? AND worktree_path=? AND execution_dormant=0 LIMIT 1').get(sid, s.worktree_path)) refuseIsolation();
   assertDiskHeadroom(s.worktree_path || project?.path);
   if (!fresh && isContinuation(sid) && s.tool === 'codex' && !s.codex_uuid) {
     await bindCodexLaunchTranscript(sid, { files: await codexRolloutFiles(continuationCodexSessions(sid)) });
@@ -1930,13 +1955,16 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
       throw Object.assign(Error('The original Codex conversation is unavailable for restart. The running terminal and settings were kept.'), {code:'codex-transcript-missing',status:409});
     }
   }
-  if (!settings && !requested) await beginReplacement();
   // Isolated session: reuse its worktree (re-`git worktree add` if the registration was pruned). Its
   // cwd wins over project.path for the pane AND the codex rollout lookup.
   let cwd = undefined;
   if (s.execution_checkout) {
     cwd = await assertExecutionSessionCheckout(s, { importedFiles: local?.workspace?.basis === 'imported files' });
   } else if (s.worktree_path && project?.path) {
+    // A lost branch of an established checkout must never be recreated
+    // from today's default branch when both the files and ref disappeared.
+    if ((reserved || manifest?.worktree_path) && !existsSync(s.worktree_path) &&
+        (!s.branch || (await gitOut(project.path, ['show-ref', '--verify', '--quiet', 'refs/heads/' + s.branch])).error)) refuseIsolation();
     try {
       const wt = await ensureWorktree({ repoPath: project.path, sid, project, desiredPath: s.worktree_path, desiredBranch: s.branch });
       cwd = wt?.path;
@@ -1957,17 +1985,11 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
   // force:true) makes that reachable with no human in the loop, so restore the recorded worktree or
   // refuse — `force` overrides a launch-manifest mismatch only, never isolation (see resume_policy.js).
   if (isolationResumeBlocked({ worktreePath: s.worktree_path, restoredCwd: cwd })) {
-    store.addEvent(sid, 'resume-refused', { reason: 'isolation-lost', worktree_path: s.worktree_path });
-    const err = new Error('resume refused — the isolated worktree could not be restored (' + s.worktree_path + '); refusing to relaunch in the shared checkout');
-    err.code = 'isolation-lost';
-    err.isolationLost = true;
-    err.sid = sid;
-    throw err;
+    refuseIsolation();
   }
   // VERIFIED RESUME (v4 Phase 3, launch_contract.js): heal silently-lost flags from the manifest
   // (the lost-autonomy-flags incident class); refuse identity drift loudly instead of degrading.
   {
-    const manifest = await readManifest(sid);
     let actualBranch = null;
     if (cwd) { try { actualBranch = (await exec('git', ['-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD'],
       { timeout: 30_000, killSignal: 'SIGKILL', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } })).stdout.trim(); } catch {} }
@@ -2022,10 +2044,8 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
   }
   checkRecovery();
   const codexBefore = fresh && s.tool === 'codex' ? new Set(await codexRolloutFiles(join(localRoot(sid), 'native/codex/sessions'))) : null;
-  if (settings || requested) {
-    checkRecovery();
-    await beginReplacement();
-  }
+  checkRecovery();
+  await beginReplacement();
   const name = await startPane({
     sid,
     project,

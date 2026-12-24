@@ -32,12 +32,12 @@ process.exit(Number(process.env.TEST_RELEASE_EXIT||0));
 await chmod(join(fakeBin, 'npm'), 0o755);
 const options = { tool: 'npm', args: ['run', 'deploy:frontend'], cwd: join(repo, 'web') };
 const guard = resolve('scripts/aios-command-guard.sh');
-const run = (args = options.args, extra = {}, direct = false) => new Promise((ok, no) => {
+const run = (args = options.args, extra = {}, direct = false, onWait = () => {}) => new Promise((ok, no) => {
   const child = spawn(direct ? process.execPath : guard, direct ? [resolve('bin/project-release-guard.mjs'), 'npm', ...args] : args, { cwd: options.cwd, env: { ...process.env, PATH: fakeBin + ':' + process.env.PATH,
     AIOS_SESSION_ID: context.session_id, AIOS_URL: base, AIOS_GUARDED_COMMAND: 'npm', AIOS_NO_DEPLOY: '1',
     AIOS_DEPLOY_SOURCE_DIR: '/stale/launch/value', AIOS_DEPLOY_BRANCH: 'stale', AIOS_DEPLOY_CANDIDATE_SHA: sha, DEV_VARS: '', ...extra } });
   let stdout = '', stderr = '';
-  child.stdout.on('data', b => stdout += b); child.stderr.on('data', b => stderr += b);
+  child.stdout.on('data', b => stdout += b); child.stderr.on('data', b => { stderr += b; if (stderr.includes('waiting for the current publisher')) onWait(); });
   child.on('error', no); child.on('close', code => ok({ code, stdout, stderr }));
 });
 try {
@@ -87,10 +87,27 @@ try {
   result = await run(options.args, { TEST_RELEASE_EXIT: '7' });
   assert.equal(result.code, 7, 'preserve release failure');
   assert.equal((await run()).code, 0, 'failure releases the lock without another approval');
-  await withProjectReleaseLock(context, async () => {
-    result = await run(); assert.equal(result.code, 126); assert.match(result.stderr, /still running/); assert.equal(result.stdout, '');
-  });
-  assert.equal((await run()).code, 0, 'concurrent refusal leaves the next release usable');
+  async function queuedRelease(whileQueued) {
+    let pending;
+    await withProjectReleaseLock(context, async () => {
+      await new Promise((resolve, reject) => {
+        pending = run(options.args, { AIOS_DEPLOY_CANDIDATE_SHA: '' }, true, resolve);
+        pending.then(r => reject(Error('did not wait: ' + r.stderr)), reject);
+      });
+      whileQueued();
+    });
+    return pending;
+  }
+  result = await queuedRelease(() => {});
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).sha, sha);
+  result = await queuedRelease(() => { liveContext = { ...context, auto_release: false }; });
+  assert.equal(result.code, 126); assert.match(result.stderr, /permission changed/); assert.equal(result.stdout, '');
+  liveContext = context;
+  result = await queuedRelease(() => git('commit', '--allow-empty', '-qm', 'moved while waiting'));
+  assert.equal(result.code, 126); assert.match(result.stderr, /candidate changed/); assert.equal(result.stdout, '');
+  git('reset', '--soft', sha);
+  assert.equal((await run()).code, 0, 'queue rejection leaves the next release usable');
   await assert.rejects(runProjectRelease(context, { ...options, executable: join(fixture, 'missing-binary') }), /ENOENT/);
   assert.equal((await run()).code, 0, 'spawn failure releases permission lease too');
   liveContext = { ...context, auto_release: false };

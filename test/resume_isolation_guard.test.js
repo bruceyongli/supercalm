@@ -54,6 +54,8 @@ process.exit(0);
 `);
 chmodSync(mock, 0o755);
 
+// The managed scratch directory can itself be inside the host repository.
+process.env.GIT_CEILING_DIRECTORIES = root;
 process.env.AIOS_DATA = data;
 process.env.AIOS_NO_LISTEN = '1';
 process.env.AIOS_TMUX = mock;
@@ -66,7 +68,7 @@ process.env.MOCK_TMUX_LOG = logFile;
 const store = await import('../src/store.js');
 const { isolationResumeBlocked } = await import('../src/resume_policy.js');
 const { worktreePathFor } = await import('../src/worktrees.js');
-const { launch, resume } = await import('../src/sessions.js');
+const { launch, resume, resumeForOperator } = await import('../src/sessions.js');
 const { TOOLS } = await import('../src/config.js');
 
 const calls = () => readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -211,6 +213,58 @@ await check('launch: isolated full-autonomy Codex keeps the full bypass + the de
   assert.doesNotMatch(line, /workspace-write/, 'no leftover confinement flags');
   assert.doesNotMatch(line, /sandbox-exec/, 'the launch line is never exec-wrapped (seatbelt cannot nest)');
   assert.match(launchEnvironment(launched.id), /AIOS_NO_DEPLOY=1/, 'the deploy interlock remains the isolation guarantee');
+});
+
+const { setTarget } = await import('../src/release_monitor.js');
+const { setHelpers } = await import('../src/project_helpers.js');
+setHelpers(gitProject.id, { isolation: true });
+await check('failed isolation cannot fall back on operator or automatic resume, even after a settings change', async () => {
+  setTarget(gitProject.id, { source_dir: repoPath, source_branch: 'missing' });
+  const before = newSessions().length;
+  await assert.rejects(launch({ project: gitProject, tool: 'claude' }), /base branch does not exist/);
+  const failed = store.db.prepare("SELECT id FROM sessions WHERE status_reason='launch-failed'").get();
+  assert.ok(failed);
+  setHelpers(gitProject.id, { isolation: false });
+  await assert.rejects(resumeForOperator(failed.id), { code: 'isolation-lost' });
+  await assert.rejects(resume(failed.id, { force: true }), { code: 'isolation-lost' });
+  assert.equal(newSessions().length, before);
+  assert.equal(store.getSession(failed.id).local_resume, null);
+  setHelpers(gitProject.id, { isolation: true });
+  const kills = () => calls().filter(a => a[0] === 'kill-session').length;
+  const previous = kills(), pane = store.getSession(shared.id).tmux;
+  await assert.rejects(resume(shared.id, { force: true }), { code: 'isolation-lost' });
+  assert.equal(kills(), previous, 'refusal leaves the original pane intact');
+  assert.equal((await resumeForOperator(shared.id)).tmux, pane, 'live reattachment still allowed');
+});
+
+await check('migrated project forks only the committed release in the registered clone', async () => {
+  const clone = join(root, 'device-clone');
+  const release = join(root, 'release');
+  git('clone', '--quiet', '--no-hardlinks', repoPath, clone);
+  git('-C', clone, 'worktree', 'add', '-q', '-b', 'production', release);
+  writeFileSync(join(release, 'README.md'), 'deployed');
+  git('-C', release, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qam', 'production');
+  const head = git('-C', release, 'rev-parse', 'HEAD');
+  writeFileSync(join(release, 'README.md'), 'unpublished');
+  writeFileSync(join(repoPath, 'README.md'), 'other session');
+  setTarget(gitProject.id, { source_dir: release, source_branch: 'production' });
+  await assert.rejects(launch({ project: gitProject, tool: 'claude' }), /different project/);
+  const registered = mkSession({ id: 's_device', project: gitProject, worktree_path: clone, branch: 'main' });
+  store.updateSession(registered.id, { execution_checkout: 1, execution_node: 'local' });
+  setTarget(gitProject.id, { source_branch: 'other' });
+  await assert.rejects(launch({ project: gitProject, tool: 'claude' }), /wrong branch/);
+  setTarget(gitProject.id, { source_branch: 'production' });
+  const a = await launch({ project: gitProject, tool: 'claude' });
+  const b = await launch({ project: gitProject, tool: 'claude' });
+  assert.notEqual(a.worktree_path, b.worktree_path);
+  assert.notEqual(a.branch, b.branch);
+  assert.equal(git('-C', a.worktree_path, 'rev-parse', 'HEAD'), head);
+  assert.equal(readFileSync(join(b.worktree_path, 'README.md'), 'utf8'), 'deployed');
+  assert.equal(readFileSync(join(repoPath, 'README.md'), 'utf8'), 'other session');
+  assert.equal(readFileSync(join(release, 'README.md'), 'utf8'), 'unpublished');
+  assert.equal(git('branch', '--list', 'production'), '');
+  assert.match(launchEnvironment(a.id), /AIOS_NO_DEPLOY=1/);
+  assert.equal((await resume(a.id, { force: true })).worktree_path, a.worktree_path);
 });
 
 // ---------------------------------------------------------------------------------------------

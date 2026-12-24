@@ -25,6 +25,44 @@ async function git(cwd, args) {
   return r.text.trim();
 }
 
+async function registeredRepository(context, source) {
+  const common = await realpath(await git(source, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+  // Execution-device checkouts are independent complete clones, not worktrees sharing the first
+  // project checkout's .git. Only server-registered, same-project local repositories may match;
+  // a matching origin URL or commit alone never authorizes an arbitrary copied repository.
+  const paths = [context.project_path, ...(Array.isArray(context.project_repository_paths) ? context.project_repository_paths : [])];
+  for (const path of [...new Set(paths)].slice(0, 256)) {
+    if (typeof path !== 'string' || !isAbsolute(path)) continue;
+    try { if (common === await realpath(await git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir']))) { return common; } } catch {}
+  }
+  fail('Release source belongs to a different project repository.');
+}
+
+// On a migrated device the release worktree can belong to another registered
+// clone. Import only committed Git objects, retaining the project's normal
+// worktree owner for subsequent resume, archive and removal.
+export async function isolatedReleaseBase(context) {
+  const source = await realpath(context.source_dir);
+  const repo = context.project_path;
+  if (source === await realpath(repo)) return context.source_branch;
+  const common = await registeredRepository(context, source);
+  if (common === await realpath(await git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']))) return context.source_branch;
+  if (await realpath(await git(repo, ['rev-parse', '--show-toplevel'])) !== await realpath(repo)
+      || await realpath(await git(source, ['rev-parse', '--show-toplevel'])) !== source) fail('Expected project and release checkout roots.');
+  const verify = async () => {
+    const sha = await git(source, ['rev-parse', '--verify', 'HEAD^{commit}']);
+    if (!/^[a-f0-9]{40,64}$/.test(sha) || await git(source, ['symbolic-ref', 'HEAD']) !== 'refs/heads/' + context.source_branch)
+      fail('Release source is on the wrong branch; expected ' + context.source_branch);
+    return sha;
+  };
+  const sha = await verify();
+  await git(repo, ['-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always', 'fetch',
+    '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--no-auto-maintenance', '--', source, sha]);
+  if (await verify() !== sha || await git(repo, ['rev-parse', '--verify', sha + '^{commit}']) !== sha)
+    fail('Release source changed during isolated launch.');
+  return sha;
+}
+
 export async function checkProjectRelease(context, { tool, args, cwd = process.cwd(), expectedSha = '' }) {
   if (!context?.auto_release) fail('Automatic project release is not configured. Configure its source directory, branch and reviewed release scripts; no new coding session is needed.');
   if (context.self_deploy) fail('AIOS itself must use the canonical bin/deploy integration workflow.');
@@ -38,19 +76,7 @@ export async function checkProjectRelease(context, { tool, args, cwd = process.c
   if (!allowed) fail('Command/directory is not a configured release entry. Use ' + context.source_dir + ' on ' + context.source_branch + ' with its reviewed release script.');
   const root = await realpath(await git(dir, ['rev-parse', '--show-toplevel']));
   if (root !== source) fail('Release source must be the declared Git checkout root (nested repositories are not allowed).');
-  const common = await realpath(await git(source, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
-  {
-    // Execution-device checkouts are independent complete clones, not worktrees sharing the first
-    // project checkout's .git. Only server-registered, same-project local repositories may match;
-    // a matching origin URL or commit alone never authorizes an arbitrary copied repository.
-    let registered = false;
-    const paths = [context.project_path, ...(Array.isArray(context.project_repository_paths) ? context.project_repository_paths : [])];
-    for (const path of [...new Set(paths)].slice(0, 256)) {
-      if (typeof path !== 'string' || !isAbsolute(path)) continue;
-      try { if (common === await realpath(await git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir']))) { registered = true; break; } } catch {}
-    }
-    if (!registered) fail('Release source belongs to a different project repository.');
-  }
+  await registeredRepository(context, source);
   if (await git(source, ['branch', '--show-current']) !== context.source_branch) fail('Release source is on the wrong branch; expected ' + context.source_branch);
   const sha = await git(source, ['rev-parse', 'HEAD']);
   if (!/^[a-f0-9]{40,64}$/.test(sha) || expectedSha && sha !== expectedSha) fail('Release candidate changed; verify the exact committed candidate again.');
@@ -72,11 +98,27 @@ export async function withProjectReleaseLock(context, action) {
   await mkdir(context.lock_dir, { recursive: true, mode: 0o700 });
   const file = await open(join(context.lock_dir, context.project_id + '.lock'), constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
   try {
+    // Keep a bounded wait for the kernel lock. Closing the parent pipe cancels a pending
+    // waiter even when the launcher was killed. Only publishers use this lock.
     await new Promise((ok, no) => {
-      const p = spawn('python3', ['-c', 'import fcntl,sys\ntry: fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)\nexcept BlockingIOError: sys.exit(75)'], { stdio: ['ignore', 'ignore', 'ignore', file.fd] });
-      const timer = setTimeout(() => p.kill('SIGKILL'), 5000);
+      const p = spawn('python3', ['-c', `
+import fcntl, select, sys, time
+end = time.monotonic() + 1800
+waiting = False
+while True:
+    try:
+        fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if not waiting:
+            print("Supercalm release: waiting for the current publisher", file=sys.stderr, flush=True)
+            waiting = True
+        if time.monotonic() >= end or select.select([sys.stdin], [], [], 0.5)[0]:
+            sys.exit(75)
+`], { stdio: ['pipe', 'ignore', 'inherit', file.fd] });
+      const timer = setTimeout(() => p.kill('SIGKILL'), 1810000);
       p.on('error', e => { clearTimeout(timer); no(e); });
-      p.on('close', code => { clearTimeout(timer); code === 0 ? ok() : no(new Error(code === 75 ? 'Another release of this project is still running. Retry after it finishes.' : 'Cannot acquire the project release lock.')); });
+      p.on('close', code => { clearTimeout(timer); code === 0 ? ok() : no(new Error(code === 75 ? 'Timed out waiting for the project release lock.' : 'Cannot acquire the project release lock.')); });
     });
     return await action(file.fd);
   } finally { await file.close(); } // keep the empty inode; unlinking would let two publishers own different locks
@@ -95,17 +137,24 @@ export async function fetchReleaseContext(sessionId, base, fetcher = fetch) {
 }
 
 export async function runProjectRelease(context, { tool, executable, args, cwd, env = process.env, refreshContext = null }) {
+  // Pin the requested commit before joining the queue. A preceding release
+  // may be updating generated files, so check cleanliness after acquisition.
+  if (!context?.auto_release || context.self_deploy || !context.source_dir) fail('Automatic project release is not configured.');
+  if (await git(context.source_dir, ['branch', '--show-current']) !== context.source_branch) fail('Release source is on the wrong branch; expected ' + context.source_branch);
+  const expectedSha = env.AIOS_DEPLOY_CANDIDATE_SHA || await git(context.source_dir, ['rev-parse', '--verify', 'HEAD^{commit}']);
   return withProjectReleaseLock(context, async fd => {
-    const checked = await checkProjectRelease(context, { tool, args, cwd, expectedSha: env.AIOS_DEPLOY_CANDIDATE_SHA || '' });
+    const checked = await checkProjectRelease(context, { tool, args, cwd, expectedSha });
     if (refreshContext) {
       const fresh = await refreshContext();
       for (const key of ['session_id', 'project_id', 'project_path', 'project_repository_paths', 'source_dir', 'source_branch', 'environment_file', 'auto_release', 'self_deploy', 'release_scripts', 'lock_dir']) {
         if (JSON.stringify(fresh[key]) !== JSON.stringify(context[key])) fail('Project release permission changed during validation; retry using the current contract.');
       }
     }
+    if (await git(checked.source, ['symbolic-ref', 'HEAD']) !== 'refs/heads/' + checked.branch ||
+        await git(checked.source, ['rev-parse', 'HEAD']) !== checked.sha) fail('Release candidate changed during permission refresh.');
     // Only this child receives permission. Never change the caller, server, launch configuration or
     // another session's env. Repository-owned gates and public verification remain in the release script.
-    const childEnv = buildCopyEnvironment(checked.source, { ...env, AIOS_DEPLOY_SOURCE_DIR: checked.source, AIOS_DEPLOY_BRANCH: checked.branch, AIOS_RELEASE_CANDIDATE_SHA: checked.sha });
+    const childEnv = buildCopyEnvironment(checked.source, { ...env, AIOS_DEPLOY_SOURCE_DIR: checked.source, AIOS_DEPLOY_BRANCH: checked.branch, AIOS_RELEASE_CANDIDATE_SHA: checked.sha, AIOS_RELEASE_GUARD_PID: String(process.pid) });
     // Device-local project configuration supersedes an inherited path from the old Mac. Only this
     // reviewed release child receives the path; values stay in the project's own build loader.
     if (context.environment_file) childEnv.DEV_VARS = context.environment_file;

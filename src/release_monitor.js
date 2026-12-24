@@ -195,6 +195,10 @@ const _repositories = db.prepare(`SELECT DISTINCT worktree_path FROM sessions WH
   AND execution_node = ? AND execution_checkout = 1 AND execution_dormant = 0
   AND execution_history_only = 0 AND worktree_path IS NOT NULL AND worktree_path != '' ORDER BY worktree_path`);
 
+export function projectRepositoryPaths(projectId) {
+  return _repositories.all(projectId, EXECUTION_NODE).map(row => row.worktree_path);
+}
+
 // A migrated project is configured where it executes. Do not acknowledge an update to only the
 // controller's stale copy while its command guard keeps reading a different contract on the worker.
 async function remoteRelease(proj, res, { method = 'GET', body, suffix = '' } = {}) {
@@ -214,7 +218,7 @@ route('GET', '/api/session/:id/release-context', (req, res, { id }) => {
   const target = getTarget(project.id);
   json(res, 200, { ok: true, context: {
     session_id: id, project_id: project.id, project_path: project.path,
-    project_repository_paths: _repositories.all(project.id, EXECUTION_NODE).map(row => row.worktree_path),
+    project_repository_paths: projectRepositoryPaths(project.id),
     self_deploy: sameSource(project.path, ROOT),
     auto_release: !!target?.auto_release,
     source_dir: target?.source_dir || '', source_branch: target?.source_branch || '',
