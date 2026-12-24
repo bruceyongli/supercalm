@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
@@ -31,6 +31,10 @@ const summaryServer = createHttpServer(async (req, res) => {
   else respond();
 });
 await new Promise(resolve => summaryServer.listen(0, '127.0.0.1', resolve));
+// The server checks for --settings before writing the managed file. Isolate that
+// capability probe from the developer's CLI installation and from bare CI runners.
+writeFileSync(join(scratch, 'claude'), '#!/bin/sh\n[ "$1" = --help ] || exit 1\necho --settings\n', { mode: 0o700 });
+process.env.PATH = scratch + ':' + process.env.PATH;
 process.env.AIOS_DATA = join(scratch, 'data');
 // An empty successful inventory proves no pane exists. Generic exit 1 now correctly means UNKNOWN.
 process.env.AIOS_TMUX = '/usr/bin/true';

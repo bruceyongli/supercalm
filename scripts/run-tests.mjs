@@ -48,6 +48,10 @@ const active = new Set();
 let next = 0;
 let completed = 0;
 let failed = null;
+// On CI, report every regression in a single run. A fixture failure should not
+// prevent the browser suites from running. Local checks still fail fast.
+const collectAll = process.env.GITHUB_ACTIONS === 'true';
+const failures = [];
 
 function run(file) {
   return new Promise((resolve) => {
@@ -84,13 +88,18 @@ function run(file) {
 }
 
 async function worker() {
-  while (!failed) {
+  while (!failed || collectAll) {
     const index = next++;
     if (index >= files.length) return;
     const result = await run(files[index]);
     completed++;
-    if (failed && result.code === 0) return;
+    if (!collectAll && failed && result.code === 0) return;
     if (result.code !== 0) {
+      if (collectAll) {
+        failures.push(result.file);
+        reportFailure(result);
+        continue;
+      }
       if (!failed) {
         failed = result;
         for (const child of active) child.kill('SIGTERM');
@@ -102,10 +111,17 @@ async function worker() {
 }
 
 await Promise.all(Array.from({ length: jobs }, () => worker()));
-if (failed) {
+function reportFailure(failed) {
   if (failed.stdout) process.stdout.write(failed.stdout);
   if (failed.stderr) process.stderr.write(failed.stderr);
   console.error(`\nrun-tests: FAIL at ${failed.file} (${completed}/${files.length}, exit ${failed.code ?? 'signal ' + failed.signal}, ${failed.ms}ms)`);
+}
+if (failed) {
+  reportFailure(failed);
   process.exit(failed.code || 1);
+}
+if (failures.length) {
+  console.error('Failed suites (%d of %d): %s', failures.length, files.length, failures.join(', '));
+  process.exit(1);
 }
 console.log(`\nrun-tests: ${files.length} suites passed with ${jobs} worker(s) in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
