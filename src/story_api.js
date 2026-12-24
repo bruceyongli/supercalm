@@ -7,6 +7,8 @@ import { route, json, send } from './server.js';
 import { getSession, getProject, db, recentMessagesFor, otherClaudeTranscripts, storyInputsFor, storyInputRevision } from './store.js';
 import { reconcileStoryInputs } from './story_inputs.js';
 import { findClaudeLog } from './claude_transcripts.js';
+import { DATA_DIR } from './config.js';
+import { piStoryFile, piStory } from './pi_adapter.js';
 import { readStoryPage, readStoryImage, statStoryFile as stat } from './story_reader.js';
 import { snapshot } from './sessions.js';
 import { continuationCodexSessions, localResume } from './storage_continuation.js';
@@ -145,6 +147,10 @@ async function storySource(sid) {
     if (!s) return null;
     const project = s.project_id ? getProject(s.project_id) : null;
     const cwd = s.worktree_path || project?.path || null;
+    if (s.tool === 'pi') {
+      const file = await piStoryFile(DATA_DIR, sid, cwd).catch(() => null);
+      return { s, cwd, file };
+    }
     const primary = s.tool === 'codex'
       ? await findCodexLog(s)
       : await findClaudeLog(cwd, s, { claimed: otherClaudeTranscripts(sid), allowHeuristic: false, statFile: stat });
@@ -265,7 +271,7 @@ async function currentStoryFor(sid, options) {
   }
   // Do not bake delivery receipts into the file-mtime cache: accepting an input can precede
   // any native transcript append. Remote execution applies this overlay on its owning device.
-  if (!nodeForSession(sid) && ['claude', 'codex'].includes(getSession(sid)?.tool) && result.meta?.source === 'transcript') {
+  if (!nodeForSession(sid) && ['claude', 'codex', 'pi'].includes(getSession(sid)?.tool) && result.meta?.source === 'transcript') {
     const first = Math.min(...result.events.filter(event => event.ts > 0).map(event => event.ts));
     const lower = result.meta.inputWindowStart ?? first;
     const since = Number.isFinite(lower) ? Math.max(0, lower - 20000) : 0;
@@ -297,6 +303,13 @@ async function nativeStoryFor(sid, { rounds = DEFAULT_ROUNDS, full = false, curs
   if (!source) return { error: 'no such session' };
   const { file } = source;
   if (!file) return ownStory(sid,{rounds,full,cursor});
+  if (source.s.tool === 'pi') {
+    if (cursor) throw invalidPage();
+    const result = await piStory(file, sid, source.cwd);
+    const current = getSession(sid);
+    if (current?.tool !== 'pi' || current.worktree_path !== source.s.worktree_path || current.project_id !== source.s.project_id) throw invalidPage();
+    return result;
+  }
   began = performance.now();
   const st = await stat(file);
   timings.stat = performance.now() - began;
@@ -329,7 +342,7 @@ const storyUpdates = createStoryUpdates({ bus, statFile: stat, resolve: async si
   if (!source) return null;
   const { s, file } = source;
   return { file, state: [s.status, s.question, s.summary, s.provider_issue, file ? null : s.revision, storyReportRevision(s),
-    ['claude', 'codex'].includes(s.tool) ? storyInputRevision(sid) : null] };
+    ['claude', 'codex', 'pi'].includes(s.tool) ? storyInputRevision(sid) : null] };
 } });
 route('GET', '/api/session/:id/story/image', async (req, res, { id: sid }, url) => {
   try {
@@ -394,7 +407,7 @@ route('GET', '/api/session/:id/story', async (req, res, { id: sid }, url) => {
     // This field is deliberately outside the cached story: it vanishes as soon as the reply resumes.
     let pendingQuestion = null;
     const hasTranscriptAsk = r.events.some((event) => event.kind === 'ask' && !event.answered && !event.historical);
-    if (!cursor && s?.status === 'waiting' && !hasTranscriptAsk) {
+    if (!cursor && s?.status === 'waiting' && s.tool !== 'pi' && !hasTranscriptAsk) {
       let terminal = null;
       try { terminal = terminalQuestionPrompt(await snapshot(sid, 32)); } catch {}
       // Waiting also means a completed report, an interruption or an idle composer. s.question

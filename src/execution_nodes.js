@@ -21,7 +21,7 @@ import { createPairJobs } from './execution_pair_jobs.js';
 import { mirrorExecutionSnapshot, exportExecutionState, exportExecutionProjectState } from './execution_state.js';
 import { workerAuthorized, prepareWorkerImport, receiveWorkerPart, finalizeWorkerImport, activateWorkerImport, workerImportStatus, reuseWorkerGit } from './execution_worker.js';
 import { gitEvidence, gitBundle, workingArchive, committedArchive, committedLaunchGit, committedLaunchBundle, uploadExecutionPart, assertNativeIdentity } from './execution_bundle.js';
-import { inspectLaunchHome } from './execution_launch_home.js';
+import { inspectLaunchHome, commitId } from './execution_launch_home.js';
 import { codexRolloutFiles, pickRolloutByUuid } from './codex_rollouts.js';
 import { findClaudeLog, claudeResumeId } from './claude_transcripts.js';
 import { sampleHostResources } from './resource_usage.js';
@@ -145,6 +145,11 @@ async function performOperation(op) {
   await withSessionArchiveLock(row.session_id, async () => {
     let s = store.getSession(row.session_id), spec = detail.spec;
     const project = store.getProject(s.project_id);
+    const studioBase = row.kind === 'launch' && detail.studioBase;
+    if (studioBase && (project?.lifecycle !== 'persistent' || (project.launch_node || null) !== detail.studioHome ||
+        project.launch_node && project.launch_node !== node.id || !project.launch_node && project.execution_node && project.execution_node !== EXECUTION_NODE)) {
+      throw migrationError('The parallel launch project or device changed.');
+    }
     // An old failed launch can adopt its new home only BEFORE import and at
     // exactly its already captured commit. No new session, prompt, or move.
     if (row.kind === 'launch' && project.launch_node === node.id && !spec?.localLaunch) {
@@ -154,8 +159,10 @@ async function performOperation(op) {
         const projectTables = spec?.projectTables || exportExecutionProjectState(project.id);
         const params = new URLSearchParams();
         if (spec?.git?.head) params.set('commit',spec.git.head);
+        else if (studioBase) params.set('commit', studioBase);
         else if (projectTables.release_targets?.[0]?.source_branch) params.set('branch',projectTables.release_targets[0].source_branch);
         const home = await nodeRequest(node, '/api/execution/launch-home/'+project.id+'?'+params);
+        if (studioBase && (home.projectId !== project.id || home.head !== studioBase)) throw migrationError('The device cannot confirm the parallel launch commit.');
         const branch = spec?.git?.branch || branchFor(project,s.id);
         spec = { session:{ ...(spec?.session || s), branch }, project, projectTables,
           tables:spec?.tables || {messages:store.messagesFor(s.id,1000)}, kind:'launch', localLaunch:1,
@@ -189,6 +196,13 @@ async function performOperation(op) {
       git.branch = branchFor(project, s.id);
       spec = { session: { ...s, branch: git.branch }, project, tables: { messages: store.messagesFor(s.id, 1000) }, projectTables: exportExecutionProjectState(project.id),
         kind: 'launch', committedLaunch: !!git.head, git, sourcePath, artifactsPath: sessionArtifactRoot(s.id) };
+    }
+    if (studioBase) {
+      if (spec.git?.head !== studioBase || !(spec.localLaunch || spec.committedLaunch)) {
+        throw migrationError('Parallel launch commit changed; no alternative checkout was used.');
+      }
+      // Preserve the comparison base on the owner too, using the existing import envelope.
+      spec.tables.events = [{ session_id: s.id, ts: row.created_at, type: 'studio-base', payload: JSON.stringify({ base: studioBase }) }];
     }
     // An older failed operation may predate the first successful project import.
     // Keep its exact snapshot, but allow it to use the now-available local seed.
@@ -317,11 +331,18 @@ function queueFailedOperation(row,patch = {}) {
 }
 export async function queueExecutionLaunch(nodeId, args) {
   const node = executionNode(nodeId);
-  if (!['codex','claude'].includes(args.tool)) throw migrationError('This device supports Codex and Claude Code', 'execution-tool', 400);
+  if (!['codex','claude','pi'].includes(args.tool)) throw migrationError('The selected tool is not supported on execution devices.', 'execution-tool', 400);
+  if (args.tool === 'pi') {
+    const { validatePi } = await import('./pi_adapter.js');
+    validatePi(args);
+    const { requireTools } = await import('./studio_capabilities.js');
+    await requireTools(nodeId, ['pi']);
+  }
   const ready = await nodeRequest(node, '/api/execution/health');
   if (ready.node !== node.id || ready.protocol !== 1) throw migrationError('Execution device identity mismatch');
   if (args.project.launch_node && args.project.launch_node !== node.id) throw migrationError('Choose the device that owns this project’s local launch repository');
   if (!args.project.launch_node && args.project.execution_node && args.project.execution_node !== EXECUTION_NODE) {
+    if (args.studio) throw migrationError('Parallel work requires a registered launch repository on this device.');
     if (args.project.execution_node !== node.id) throw migrationError('Choose this project’s owning execution device');
     const result = await nodeRequest(node, '/api/session', { method: 'POST', body: {
       project_id: args.project.id, tool: args.tool, task: args.task, model: args.model, effort: args.effort,
@@ -329,17 +350,23 @@ export async function queueExecutionLaunch(nodeId, args) {
       parent_session_id: args.parentSessionId, agent_name: args.agentName }, timeout: 30000 });
     await syncNode(node); return store.getSession(result.id) || result;
   }
-  const sid = 's_' + randomBytes(5).toString('hex');
-  const session = store.createSession({ id: sid, project_id: args.project.id, tool: args.tool,
-    tmux: `aios-node-${sid}`, title: String(args.task || '(interactive)').slice(0, 100),
-    status: 'starting', autonomy: args.autonomy, effort: args.effort, model: args.model,
-    fast_mode: args.fastMode ? 1 : 0, orchestration: args.orchestration, parent_session_id: args.parentSessionId });
-  // Fence local recovery immediately; the worker import is still dormant.
-  store.updateSession(sid, { execution_node: node.id, status_reason: 'execution-copying' });
-  if (args.task) store.addMessage(sid, 'in', 'task', args.task);
+  const sid = args.studio?.sid || 's_' + randomBytes(5).toString('hex');
+  if (args.studio && (!/^s_[a-f0-9]{10}$/.test(args.studio.sid) || !commitId(args.studio.base))) throw migrationError('Invalid parallel reservation.');
   const op = 'x_' + randomBytes(12).toString('hex'), at = Date.now();
-  store.db.prepare('INSERT INTO execution_operations VALUES(?,?,?,?,?,?,?,?,?)')
-    .run(op, sid, node.id, 'launch', 'queued', '{}', null, at, at);
+  const detail = args.studio ? JSON.stringify({ studioBase: args.studio.base, studioHome: args.project.launch_node || null }) : '{}';
+  // Reserve the session, ownership fence and exact launch envelope together, before any worker I/O.
+  store.db.exec('BEGIN IMMEDIATE');
+  try {
+    store.createSession({ id: sid, project_id: args.project.id, tool: args.tool,
+      tmux: `aios-node-${sid}`, title: String(args.task || '(interactive)').slice(0, 100),
+      status: 'starting', autonomy: args.autonomy, effort: args.effort, model: args.model,
+      fast_mode: args.fastMode ? 1 : 0, orchestration: args.orchestration, parent_session_id: args.parentSessionId });
+    store.updateSession(sid, { execution_node: node.id, status_reason: 'execution-copying' });
+    if (args.task) store.addMessage(sid, 'in', 'task', args.task);
+    store.db.prepare('INSERT INTO execution_operations VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(op, sid, node.id, 'launch', 'queued', detail, null, at, at);
+    store.db.exec('COMMIT');
+  } catch (error) { store.db.exec('ROLLBACK'); throw error; }
   bus.emit('changed');
   setImmediate(() => runOperation(op));
   return { ...store.getSession(sid), execution_operation: op };

@@ -8,7 +8,7 @@ export function toolEffortVocabulary(tool) {
 
 export function effortsForModel(tool, model) {
   const allowed = toolEffortVocabulary(tool);
-  if (!allowed.length) return [];
+  if (!allowed.length || tool === 'pi') return allowed; // Pi clamps --thinking against its own selected model
   return (modelReasoningEfforts(model) ?? allowed.filter(value => value !== 'max' || tool !== 'codex'))
     .filter(value => allowed.includes(value));
 }

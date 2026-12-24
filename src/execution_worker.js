@@ -69,7 +69,9 @@ export async function prepareWorkerImport(op, spec) {
 }
 async function prepareImport(op, spec) {
   if (!/^s_[a-zA-Z0-9_-]+$/.test(spec.session?.id || '') || !/^p_[a-zA-Z0-9_-]+$/.test(spec.project?.id || '')
-    || !(spec.historyOnly === true && spec.kind === 'move' || ['claude', 'codex'].includes(spec.session?.tool)) || !['launch','move'].includes(spec.kind)) throw migrationError('Invalid session import');
+    || !(spec.historyOnly === true && spec.kind === 'move' || ['claude', 'codex'].includes(spec.session?.tool)
+      || spec.kind === 'launch' && spec.session?.tool === 'pi' && spec.session.autonomy === 'full' && !spec.native && !spec.historyOnly)
+    || !['launch','move'].includes(spec.kind)) throw migrationError('Invalid session import');
   if (spec.historyOnly && spec.native) throw migrationError('A historical import cannot discard a native conversation');
   if ((spec.localLaunch || spec.committedLaunch) && (spec.kind !== 'launch' || spec.historyOnly || spec.native || !commitId(spec.git?.head)
     || spec.session.project_id !== spec.project.id || spec.git.branch !== branchFor(spec.project,spec.session.id))) throw migrationError('Invalid committed launch identity');

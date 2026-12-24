@@ -43,7 +43,9 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
               <span class="workspace-menu" id="workspace-menu" role="menu" hidden>
                 <button type="button" data-workspace-add="files" role="menuitem"><b>Files</b><span>Browse the session worktree</span></button>
                 <button type="button" data-workspace-add="preview" role="menuitem"><b>Preview</b><span>See images, markdown, and HTML</span></button>
-                <button type="button" data-workspace-agent="review" role="menuitem"><b>Review</b><span>Ask Council, then decide what to send</span></button>
+                <button type="button" data-studio-action="changes" role="menuitem"><b>Changes</b><span>Review a diff and leave line comments</span></button>
+                <button type="button" data-studio-action="handoff" role="menuitem"><b>Hand off</b><span>Prepare context for a new session</span></button>
+                <button type="button" data-workspace-agent="review" role="menuitem"><b>Council review</b><span>Ask Council, then decide what to send</span></button>
                 <button type="button" id="peer-review" role="menuitem" hidden><b>Independent review</b><span>Draft a review for the other CLI</span></button>
                 <button type="button" data-workspace-agent="inspector" role="menuitem"><b>Evidence</b><span>Inspect a failed check on demand</span></button>
               </span>
@@ -899,7 +901,22 @@ function closeWorkspaceMenu() {
   workspaceAdd?.setAttribute('aria-expanded', 'false');
   shell.classList.remove('workspace-menu-open');
 }
+async function openSessionStudio(action) {
+  closeWorkspaceMenu();
+  try {
+    const { openReview } = await import('./studio-review.js');
+    if (!_sig.aborted) openReview({ id, action, signal: _sig, openLaunch, trigger: workspaceAdd,
+      draft: () => histIdx === null ? reply.value : histStash });
+  } catch { if (!_sig.aborted) alert('Could not load review tools. Reload this page and try again.'); }
+}
 if (workspaceAdd && workspaceMenu) {
+  for (const button of workspaceMenu.querySelectorAll('[data-studio-action]')) {
+    button.onclick = () => openSessionStudio(button.dataset.studioAction);
+  }
+  if (['changes', 'handoff'].includes(params.get('inspectWork'))) {
+    const action = params.get('inspectWork');
+    queueMicrotask(() => { if (!_sig.aborted) openSessionStudio(action); });
+  }
   workspaceAdd.onclick = (event) => {
     event.stopPropagation();
     workspaceMenu.hidden = !workspaceMenu.hidden;
@@ -2764,10 +2781,12 @@ function renderSettings(s, tmeta) {
     { v: 'auto', l: 'Auto' },
     { v: 'full', l: 'Full' },
   ], s.autonomy);
+  if (s.tool === 'pi') html = '<span class="setting" title="Pi has no per-tool approval mode">Full</span>';
   const activeModel = s.model || tmeta.model;
   const activeModelMeta = (tmeta.models || []).find((m) => m.id === activeModel);
   const efforts = activeModelMeta?.efforts ?? tmeta.efforts ?? [];
-  if (efforts.length) html += sel('Effort', 'effort', efforts.map((v) => ({ v, l: v })), s.effort);
+  if (s.tool === 'pi') html += `<span class="setting" title="Use Pi’s Terminal to change the active model or thinking level">${escapeHtml(activeModel || 'Pi default')} / ${escapeHtml(s.effort || 'default')}</span>`;
+  else if (efforts.length) html += sel('Effort', 'effort', efforts.map((v) => ({ v, l: v })), s.effort);
   if ((tmeta.models || []).length > 1) {
     html += `<label class="setting setting-select setting-model"><select name="session-model" data-set="model" aria-label="Model">` +
       groupedModelOptions(tmeta.models, { selected: activeModel }) +
@@ -4015,7 +4034,7 @@ if (finePointer.matches) {
 // A printable key pressed while nothing is focused goes to wherever you were last typing: back into the
 // live terminal (re-focus + forward) if that was the terminal, otherwise it starts a composer message.
 addEventListener('keydown', (e) => {
-  if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open], #dk-launch, #dk-palette:not([hidden])')) return;
   if (e.key.length !== 1) return; // printable single chars only
   if (e.target !== document.body) return; // only when truly nothing is focused (not the terminal/inputs)
   e.preventDefault();
