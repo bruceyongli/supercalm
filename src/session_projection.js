@@ -1,4 +1,4 @@
-import { TOOLS } from './config.js';
+import { TOOLS } from './session_tools.js';
 import { modelDisplayLabel, modelSupportsFast } from './model_catalog.js';
 import { questionProjection } from './codex_question.js';
 import { providerIssue } from './provider_status.js';

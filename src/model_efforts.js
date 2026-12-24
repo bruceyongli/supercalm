@@ -1,4 +1,4 @@
-import { TOOLS } from './config.js';
+import { TOOLS } from './session_tools.js';
 import { modelReasoningEfforts } from './model_catalog.js';
 
 export function toolEffortVocabulary(tool) {

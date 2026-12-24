@@ -28,9 +28,13 @@ try {
   const base=git(repo,'rev-parse','HEAD');
   const {featureReady}=await import('../src/server.js'); await featureReady;
   const store=await import('../src/store.js'); db=store.db;
-  const {TOOLS}=await import('../src/config.js');
+  const {TOOLS}=await import('../src/session_tools.js');
+  const {TOOLS:builtins}=await import('../src/config.js');
   for(const resume of [true,false]) {
     const argv=TOOLS.codex.argv('Example',{studio:true,resume,resumeId:'fixture',autonomy:'ask'});
+    const normal={resume,resumeId:'fixture',autonomy:'ask'};
+    assert.deepEqual(TOOLS.codex.argv('Example',normal),builtins.codex.argv('Example',normal));
+    assert.equal(argv.at(-1),'Example');
     assert(argv.includes('approval_policy=on-request') && argv.includes('sandbox_mode=workspace-write'));
   }
   const projectId='p_studio'; store.createProject({id:projectId,name:'Studio',path:repo});
