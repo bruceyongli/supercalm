@@ -10,7 +10,9 @@ import { findClaudeLog } from './claude_transcripts.js';
 import { DATA_DIR } from './config.js';
 import { piStoryFile, piStory } from './pi_adapter.js';
 import { readStoryPage, readStoryImage, statStoryFile as stat } from './story_reader.js';
-import { snapshot } from './sessions.js';
+import { snapshot, resolveSessionFile } from './sessions.js';
+import { renderedTypes } from './file_render.js';
+import { sendReportZip } from './report_zip.js';
 import { continuationCodexSessions, localResume } from './storage_continuation.js';
 import { pickRolloutByUuid, codexRolloutFiles } from './codex_rollouts.js';
 import { bindCodexLaunchTranscript } from './codex_transcript_binding.js';
@@ -344,6 +346,26 @@ const storyUpdates = createStoryUpdates({ bus, statFile: stat, resolve: async si
   return { file, state: [s.status, s.question, s.summary, s.provider_issue, file ? null : s.revision, storyReportRevision(s),
     ['claude', 'codex', 'pi'].includes(s.tool) ? storyInputRevision(sid) : null] };
 } });
+// Bind downloads to one actual report. The browser cannot supply a file list
+// or cause arbitrary client-authored Markdown to be evaluated as a grant.
+route('GET', '/api/session/:id/report.zip', async (req, res, { id }, url) => {
+  const session = getSession(id);
+  const ts = url.searchParams.get('ts'), key = url.searchParams.get('key') || '';
+  if (!session || !ts) return json(res, 404, { error: 'Report not found' });
+  try {
+    const find = page => (page.events || []).filter(e => e.kind === 'report' &&
+      String(e.ts) === ts && (e.reportKey || '') === key);
+    let matches = find(await storyFor(id));
+    if (!matches.length) matches = find(await storyFor(id, { full: true }));
+    const story = matches.length === 1 && (matches[0].body || matches[0].text);
+    if (!story) return json(res, 404, { error: 'Report not found. Refresh Story and retry.' });
+    await sendReportZip(res, { session, story, resolveFile: resolveSessionFile, types: renderedTypes });
+  } catch (error) {
+    if (res.headersSent) return res.destroy();
+    return json(res, error.status || 500, { error: error.status === 413 ? error.message : 'Unable to export this report.' });
+  }
+});
+
 route('GET', '/api/session/:id/story/image', async (req, res, { id: sid }, url) => {
   try {
     const source = await storySource(sid);

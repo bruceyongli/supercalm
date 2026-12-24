@@ -1,11 +1,12 @@
 // Read-only, directory-scoped artifact hosting. A rendered document gets an
 // opaque browser origin, including when opened directly in a new tab.
 import { randomBytes } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, isAbsolute } from 'node:path';
-import { db } from './store.js';
+import { db, getProject } from './store.js';
 import { renderMarkdown, escapeHtml } from '../web/common.js';
 import { isFileReference, localFilePath } from '../web/file-reference.js';
+import { sendReportZip } from './report_zip.js';
 import { archivedFile } from './artifact_archive.js';
 import { storedFileInfo, storedFileRead, storedFileStream } from './stored_file.js';
 import { logicalStoragePath, sameStoragePath } from './live_storage.js';
@@ -14,7 +15,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS file_render_grants (
   token TEXT PRIMARY KEY, session_id TEXT NOT NULL, entry_path TEXT NOT NULL,
   UNIQUE(session_id, entry_path)
 )`);
-const types = {
+export const renderedTypes = {
   '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
   '.md': 'text/html; charset=utf-8', '.markdown': 'text/html; charset=utf-8',
   '.svg': 'image/svg+xml', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
@@ -22,7 +23,11 @@ const types = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
   '.webp': 'image/webp', '.avif': 'image/avif', '.ico': 'image/x-icon',
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
-  '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.webm': 'video/webm',
+  '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
+  '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac',
+  '.patch': 'text/plain', '.diff': 'text/plain', '.tap': 'text/plain',
+  '.docx': 'application/octet-stream', '.xlsx': 'application/octet-stream', '.pptx': 'application/octet-stream',
+  '.zip': 'application/zip',
 };
 
 // This is path-mention evidence, NOT file authorization. Only the exact entry
@@ -59,7 +64,7 @@ export async function serveRenderedFile(req, res, { session, token, asset, resol
   let name;
   try { name = decodeURIComponent(asset); } catch { return fail(400, 'Invalid path'); }
   if (!name || name.includes('\\') || name.includes('\0') || name.split('/').some(p => !p || p.startsWith('.'))) return fail(403, 'Invalid preview path');
-  const type = types[extname(name).toLowerCase()];
+  const type = renderedTypes[extname(name).toLowerCase()];
   if (!type) return fail(415, 'This file type is not served by rendered previews');
   let root, target, info, file;
   try {
@@ -82,11 +87,20 @@ export async function serveRenderedFile(req, res, { session, token, asset, resol
     info = file.info;
   } catch (error) { return fail(error.status || 404, error.status === 503 ? error.message : 'Preview file not found'); }
   if (!info.isFile()) return fail(400, 'Not a file');
+  const isMarkdown = /\.(?:md|markdown)$/i.test(name);
+  if (new URL(req.url, 'http://local').searchParams.get('zip') === '1' &&
+      (isMarkdown || /\.html?$/i.test(name))) {
+    try { return await sendReportZip(res, { session, entry: { path: target, file }, types: renderedTypes }); }
+    catch (error) {
+      if (res.headersSent) return res.destroy();
+      return fail(error.status || 500, error.status === 413 ? error.message : 'Unable to export this report.');
+    }
+  }
   const host = String(req.headers.host || 'localhost');
   if (!/^[a-z0-9.:[\]-]+$/i.test(host)) return fail(400, 'Invalid host');
   const prefix = `/aios/api/session/${encodeURIComponent(session.id)}/render/${token}/`;
   const sources = [prefix, prefix.slice('/aios'.length)].flatMap(path => [`http://${host}${path}`, `https://${host}${path}`]).join(' ');
-  const csp = `sandbox allow-scripts allow-popups; default-src 'none'; script-src 'unsafe-inline' ${sources}; style-src 'unsafe-inline' ${sources}; img-src data: blob: ${sources}; font-src data: ${sources}; media-src blob: ${sources}; connect-src ${sources}; frame-src ${sources}; base-uri 'none'; form-action 'none'; object-src 'none'`;
+  const csp = `sandbox ${isMarkdown ? 'allow-scripts allow-downloads allow-popups' : 'allow-scripts allow-popups'}; default-src 'none'; script-src 'unsafe-inline' ${sources}; style-src 'unsafe-inline' ${sources}; img-src data: blob: ${sources}; font-src data: ${sources}; media-src blob: ${sources}; connect-src ${sources}; frame-src ${sources}; base-uri 'none'; form-action 'none'; object-src 'none'`;
   const headers = {
     'content-type': type, 'content-security-policy': csp, 'x-content-type-options': 'nosniff',
     'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
@@ -95,26 +109,49 @@ export async function serveRenderedFile(req, res, { session, token, asset, resol
     'access-control-allow-origin': '*',
     'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(basename(target))}`,
   };
-  if (/\.(?:md|markdown)$/i.test(target)) {
+  if (isMarkdown) {
     if (info.size > 8 * 1024 * 1024) return fail(413, 'Markdown too large to render; use Source or Download');
     let text;
     try { text = (await storedFileRead(target, file, 8 * 1024 * 1024)).toString('utf8'); }
     catch { return fail(503, 'Archive storage unavailable; retry when storage reconnects'); }
-    res.writeHead(200, headers);
     const hostname = new URL(`http://${host}`).hostname;
-    const html = renderMarkdown(text, { linkHref(href) {
+    // Source names in a report can be prose. Only auto-link those with an
+    // actual sibling or project file. Explicit Markdown links remain intact.
+    const automatic = new Map();
+    renderMarkdown(text, { linkHref(href, { explicit }) {
+      if (!explicit && automatic.size < 128 && isFileReference(href, hostname)) {
+        const local = localFilePath(href, hostname);
+        if (!isAbsolute(local) && !local.startsWith('~/')) automatic.set(local, null);
+      }
+      return href;
+    } });
+    const project = session.worktree_path || getProject(session.project_id)?.path;
+    await Promise.all([...automatic.keys()].map(async local => {
+      const candidate = join(dirname(target), local);
+      if (relative(root, candidate).startsWith('..')) return;
+      const exists = path => stat(path).then(info => info.isFile(), () => false);
+      if (await exists(candidate) || file.archive && await archivedFile(session.id, candidate)) automatic.set(local, candidate);
+      else if (project && !local.split('/').some(part => part.startsWith('.'))) {
+        const projectPath = join(project, local);
+        if (await exists(projectPath)) automatic.set(local, projectPath);
+        else if (local === 'README' && await exists(projectPath + '.md')) automatic.set(local, projectPath + '.md');
+      }
+    }));
+    res.writeHead(200, headers);
+    const html = renderMarkdown(text, { linkHref(href, { explicit }) {
       if (!isFileReference(href, hostname)) return href;
       const local = localFilePath(href, hostname);
-      const absolute = isAbsolute(local) || local.startsWith('~/') ? local : join(dirname(target), local);
+      if (!explicit && automatic.has(local) && !automatic.get(local)) return null;
+      const absolute = isAbsolute(local) || local.startsWith('~/') ? local : (!explicit && automatic.get(local)) || join(dirname(target), local);
       const rel = relative(root, absolute);
       // Relative resources keep the document's grant; absolute/home links beyond
       // this folder go through the normal session authorization before opening.
-      if (!local.startsWith('~/') && !rel.startsWith('..') && !isAbsolute(rel) && types[extname(absolute).toLowerCase()]) {
+      if (!local.startsWith('~/') && !rel.startsWith('..') && !isAbsolute(rel) && renderedTypes[extname(absolute).toLowerCase()]) {
         return prefix + rel.split('/').map(encodeURIComponent).join('/') + (href.match(/#[^#]*$/)?.[0] || '');
       }
       return `/aios/api/session/${encodeURIComponent(session.id)}/file?path=${encodeURIComponent(absolute)}&open=1`;
     } });
-    res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(basename(target))}</title><style>body{font:16px/1.6 system-ui;max-width:960px;margin:24px auto;padding:0 20px;color:#20252b;background:#fff;overflow-wrap:anywhere}pre{overflow:auto;padding:16px;background:#f3f4f6}code{font-family:ui-monospace,monospace}table{border-collapse:collapse;display:block;overflow:auto}th,td{padding:8px;border:1px solid #ccc}img{max-width:100%}a{color:#0969da}</style>${html}`);
+    res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(basename(target))}</title><style>body{font:16px/1.6 system-ui;max-width:960px;margin:24px auto;padding:0 20px;color:#20252b;background:#fff;overflow-wrap:anywhere}pre{overflow:auto;padding:16px;background:#f3f4f6}code{font-family:ui-monospace,monospace}table{border-collapse:collapse;display:block;overflow:auto}th,td{padding:8px;border:1px solid #ccc}img{max-width:100%}a{color:#0969da}</style>${html}<footer style="margin-top:2rem;border-top:1px solid #ddd;padding-top:1rem"><a href="?zip=1" download>Download ZIP</a> · Report and linked files</footer>`);
     return;
   }
   // Stream full HTML (large dashboards commonly exceed the source viewer's 2 MB

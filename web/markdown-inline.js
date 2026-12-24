@@ -1,4 +1,4 @@
-import { fileReferences, isFileReference } from './file-reference.js';
+import { fileReferences, isFileReference, hasKnownFileExtension } from './file-reference.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function safeLinkHref(value) {
@@ -10,10 +10,10 @@ export function safeLinkHref(value) {
   if (/^[a-z][a-z\d+.-]*:/i.test(href) && !isFileReference(href)) return null;
   return href;
 }
-function anchor(href, label, options) {
+function anchor(href, label, options, explicit = false) {
   const safe = safeLinkHref(href);
   if (!safe) return null;
-  const mapped = options?.linkHref ? options.linkHref(safe) : safe;
+  const mapped = options?.linkHref ? options.linkHref(safe, { explicit }) : safe;
   if (!mapped) return label;
   return `<a href="${esc(mapped)}" target="_blank" rel="noopener noreferrer">${label || esc(safe)}</a>`;
 }
@@ -57,7 +57,7 @@ export function renderInline(value, options = {}) {
       const end = text.indexOf(ticks, i + ticks.length);
       if (end >= 0) {
         const code = text.slice(i + ticks.length, end);
-        const wholePath = isFileReference(code) && /^(?:file:\/\/|~?\/|\.{1,2}\/|[^\s/]+\/)/.test(code);
+        const wholePath = isFileReference(code) && (hasKnownFileExtension(code) || code.endsWith('/') || /^(?:~?\/|file:|\.{1,2}\/)/.test(code)) && /^(?:file:\/\/|~?\/|\.{1,2}\/|[^\s/]+\/)/.test(code);
         const linked = wholePath ? anchor(code, esc(code), options) : null;
         plain += token(`<code>${linked || renderLinkedText(code, {...options, urls: false})}</code>`);
         i = end + ticks.length; continue;
@@ -66,7 +66,7 @@ export function renderInline(value, options = {}) {
     if (text[i] === '<') {
       const end = text.indexOf('>', i + 1), href = text.slice(i + 1, end);
       if (end >= 0 && (/^(?:https?:|mailto:|file:)\/\//i.test(href) || isFileReference(href))) {
-        const link = anchor(href, esc(href), options);
+        const link = anchor(href, esc(href), options, true);
         if (link) { plain += token(link); i = end + 1; continue; }
       }
     }
@@ -84,7 +84,7 @@ export function renderInline(value, options = {}) {
           if (refEnd >= 0) { href = options.references?.get(refKey(text.slice(end + 2, refEnd) || label)); end = refEnd; }
         } else href = options.references?.get(refKey(label));
         if (href) {
-          const link = anchor(href, esc(label).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>'), options);
+          const link = anchor(href, esc(label).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>'), options, true);
           if (link) { plain += token(link); i = end + 1; continue; }
           // Invalid schemes stay literal, never autolink a substring of them.
           plain += token(esc(text.slice(i, end + 1))); i = end + 1; continue;

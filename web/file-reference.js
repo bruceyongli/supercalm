@@ -48,13 +48,13 @@ export function localFilePath(value, currentHostname = globalThis.location?.host
     }
   }
   if (ref.includes('://')) return '';
-  const path = hasKnownFileExtension(ref.split('#')[0]) ? ref.split('#')[0] : ref;
+  const path = hasKnownFileExtension(ref) ? ref.split(/[?#]/, 1)[0] : ref;
   try { return withoutSourceLocation(decodeURIComponent(path)); } catch { return withoutSourceLocation(path); }
 }
 
 export const FILE_REFERENCE_RX = /(?:https?|file):\/\/[^\s<>()"'`]+|[\w./@~+-]*\w\.[A-Za-z0-9]{1,10}(?::\d+(?::\d+)?)?/g;
 
-const FILE_TOKEN_EXTS = new Set(['md','markdown','txt','text','json','jsonc','yml','yaml','toml','ini','env','js','mjs','cjs','ts','tsx','jsx','py','go','rs','rb','java','kt','c','h','cc','cpp','hpp','cs','php','swift','css','scss','less','html','htm','xml','vue','svelte','sh','bash','zsh','sql','csv','tsv','log','svg','lock','png','jpg','jpeg','gif','webp','pdf','mp4','m4v','mov','webm','ogv','wav','wave','mp3','m4a','aac','ogg','oga','opus','flac','aif','aiff']);
+const FILE_TOKEN_EXTS = new Set(['md','markdown','txt','text','json','jsonc','yml','yaml','toml','ini','env','js','mjs','cjs','ts','tsx','jsx','py','go','rs','rb','java','kt','c','h','cc','cpp','hpp','cs','php','swift','css','scss','less','html','htm','xml','vue','svelte','sh','bash','zsh','sql','csv','tsv','log','patch','diff','tap','zip','docx','pptx','xlsx','rtf','odt','epub','svg','lock','png','jpg','jpeg','gif','webp','pdf','mp4','m4v','mov','webm','ogv','wav','wave','mp3','m4a','aac','ogg','oga','opus','flac','aif','aiff']);
 export function hasKnownFileExtension(raw) {
   const path = withoutSourceLocation(raw).split(/[?#]/)[0];
   if (!(path.split('/').pop() || '').includes('.')) return false;
@@ -95,6 +95,7 @@ export function fileReferences(value) {
   const add = (raw, index, target = null) => {
     const clean = cleanFileReference(raw);
     const destination = target || clean;
+    if (/^(?:license|readme)$/i.test(clean) && clean !== clean.toUpperCase()) return;
     if (!clean || (!/^(?:https?:|file:)?\/\//i.test(destination) && !isFileReference(destination))) return;
     if (!/^(?:https?:|file:)?\/\//i.test(destination) && !hasKnownFileExtension(destination)
       && !/^(?:README|LICENSE|Dockerfile|Makefile|\.env|\.gitignore)$/i.test(destination.split('/').pop())) return;
@@ -112,7 +113,7 @@ export function fileReferences(value) {
     const target = cleanFileReference(m[0]).replace(/\/\s+/g, '/');
     add(m[0], m.index, target);
   }
-  const rx = /(?:https?:\/\/|file:\/\/|\/\/)[^\s\x00<>"'`|]+|[~\p{L}\p{N}_./@%+-][~\p{L}\p{N}_./@%+()-]*(?::\d+(?::\d+)?)?(?:#L\d+(?:C\d+)?)?/gu;
+  const rx = /(?:https?:\/\/|file:\/\/|\/\/)[^\s\x00<>"'`|]+|(?:\$(?:AIOS_SESSION_ARTIFACTS|\{AIOS_SESSION_ARTIFACTS\}))?[~\p{L}\p{N}_./@%+-][~\p{L}\p{N}_./@%+()-]*(?::\d+(?::\d+)?)?(?:#L\d+(?:C\d+)?)?/gu;
   for (const m of text.matchAll(rx)) {
     if (m.index && /[\p{L}\p{N}_:$]/u.test(text[m.index - 1])) continue;
     add(m[0], m.index);

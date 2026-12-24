@@ -6,6 +6,7 @@ import { safeLinkHref } from '../web/markdown-inline.js';
 const host = 'box.example.test';
 for (const [reference, path] of [
   ['/tmp/report.md:12:3', '/tmp/report.md'], ['docs/a.md#L20C4', 'docs/a.md'],
+  ['./review.html?v=2#results', './review.html'],
   ['docs/My%20report.md', 'docs/My report.md'], ['file:///tmp/My%20report.md', '/tmp/My report.md'],
   ['~/资料/报告.md', '~/资料/报告.md'], ['/tmp/report(final).html', '/tmp/report(final).html'],
   ['https://box.example.test/tmp/report.html', '/tmp/report.html'],
@@ -42,6 +43,8 @@ for (const reference of ['/tmp/报告.md', '/tmp/report(final).html', 'docs/code
   assert.equal(fileReferences(`Result: (${reference}).`)[0]?.text, reference, reference);
 }
 assert.deepEqual(fileReferences('"/tmp/My report (final).md"').map(r => r.text), ['/tmp/My report (final).md']);
+assert.equal(fileReferences('See $AIOS_SESSION_ARTIFACTS/folder/fix.patch')[0].text, '$AIOS_SESSION_ARTIFACTS/folder/fix.patch');
+assert.doesNotMatch(renderMarkdown('A license on `feature/branch`.'), /<a /);
 assert.deepEqual(fileReferences('v0.3.318 completed.')[0], undefined, 'versions are not file links');
 for (const label of ['下载', '下載', 'Downloads']) {
   const path = label + ' → 小进 讲题 → 试卷 → 打开看前后对比.html';

@@ -64,6 +64,9 @@ try {
       const rendered = await page.locator('[data-kind="report"]').innerText();
       assert.match(rendered, /完整报告，保留每一段/);
       assert.match(rendered, /The final paragraph remains visible/);
+      const zip = page.locator('[data-kind="report"] .story-export a[download]');
+      assert.equal(await zip.textContent(), 'Download ZIP');
+      assert.match(await zip.getAttribute('href'), /^api\/session\/s_image\/report\.zip\?ts=\d+/);
       assert.equal(await page.locator('[data-kind="report"] table').count(), 1);
       assert.equal(await page.locator('img[data-story-shot]').count(), 4);
       const cached = await page.evaluate(() => JSON.parse(sessionStorage.getItem(story.STORY_CACHE_KEY('s_image'))));

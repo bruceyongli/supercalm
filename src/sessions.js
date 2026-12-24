@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { stat, open, writeFile, readdir, opendir, mkdir, readFile, realpath } from 'node:fs/promises';
+import { stat, open, writeFile, readdir, mkdir, readFile, realpath } from 'node:fs/promises';
 import { downloadBreadcrumbs } from '../web/file-reference.js';
 import { withSessionArchiveLock } from './archive_lock.js';
 import { remoteSession, EXECUTION_NODE } from './execution_identity.js';
@@ -106,6 +106,8 @@ import { agentInputReady, askMenuTypeDigit, codexInputOverlay, operatorInputBloc
 import { serializeAgentInput, createAgentSubmission } from './agent_submit.js';
 import { settingsFrame } from './codex_live_settings.js';
 import { createCodexSettingsQueue } from './codex_settings_queue.js';
+import { artifactPrefix, artifactMention, outputNames, relativeArtifact } from './relative_artifacts.js';
+import { escapeHtml } from '../web/common.js';
 import { hasApprovedRenderedEntry, renderedFileMeta, serveRenderedFile } from './file_render.js';
 import { storedFileInfo, storedFileRead, storedFileStream } from './stored_file.js';
 import { sweepScratchJobs } from './scratch_jobs.js';
@@ -678,22 +680,9 @@ async function savedDownload(s, requested) {
     candidate = join(root, rel);
   } else {
     if (basename(requested) !== requested || requested.startsWith('.')) return null;
-    const dirs = [root];
-    let budget = 2048;
-    try {
-      while (dirs.length) {
-        const dir = dirs.pop();
-        for await (const entry of await opendir(dir)) {
-          if (--budget < 0) return null;
-          if (entry.name.startsWith('.')) continue;
-          if (entry.isDirectory()) dirs.push(join(dir, entry.name));
-          if (entry.isFile() && entry.name === requested) {
-            if (candidate) return null;
-            candidate = join(dir, entry.name);
-          }
-        }
-      }
-    } catch { return null; }
+    const matches = await outputNames(root, requested);
+    if (matches.length !== 1) return null;
+    candidate = matches[0];
   }
   if (!candidate) return null;
   const target = await realpath(candidate).catch(() => '');
@@ -701,7 +690,7 @@ async function savedDownload(s, requested) {
   return { target, displayPath: candidate, scope: 'session-artifact' };
 }
 
-async function sessionMentionsFile(s, requested, target) {
+async function sessionMentionsFile(s, requested, target, aliasMention = null) {
   const key = `${s.id}\0${target}`;
   if ((sessionFileGrants.get(key) || 0) > Date.now()) return true;
   // Reuse a server-issued exact entry as durable mention evidence. This avoids
@@ -721,6 +710,7 @@ async function sessionMentionsFile(s, requested, target) {
   ].filter(Boolean))];
   const mentions = (text) => {
     const haystack = String(text || '');
+    if (aliasMention?.(haystack)) return true;
     if (download && haystack.includes('→')) {
       for (const ref of downloadBreadcrumbs(haystack)) {
         if (ref.target === '~/Downloads/' + download) return true;
@@ -789,6 +779,7 @@ async function registeredProjectWorktreeContaining(s, target) {
 export async function resolveSessionFile(s, rawRequested) {
   let requested = normalizeSessionFileRequest(rawRequested);
   if (!requested) return null;
+  if (artifactPrefix.test(requested)) return relativeArtifact(s, requested, sessionMentionsFile);
   // Reports retain the original path. Relocate the file, not its mention evidence.
   const evidenceRequested = requested;
   // Historical imports have no runnable checkout, but their saved reports and
@@ -836,23 +827,27 @@ export async function resolveSessionFile(s, rawRequested) {
     // Bare names from terminal prose can resolve to a unique session upload.
     // Repeated names are deliberately ambiguous; Story binds the exact upload
     // from that turn's manifest instead of silently selecting a newer version.
-    if (!target && basename(requested) === requested) {
+    if (target || !resolveInRoot(root, requested)) return null;
+    const localName = requested.replace(/^(?:\.\/)+/, '');
+    if (localName && basename(localName) === localName) {
       const matches = (await Promise.all(uploadRoots.map(async dir => (await readdir(dir).catch(() => []))
-        .filter(name => name.replace(/^\d+-u_[a-f0-9]+-/, '') === requested).map(name => join(dir, name))))).flat();
+        .filter(name => name.replace(/^\d+-u_[a-f0-9]+-/, '') === localName).map(name => join(dir, name))))).flat();
       if (matches.length === 1) return resolveSessionFile(s, matches[0]);
-      if (!matches.length) {
-        const saved = await savedDownload(s, requested);
-        if (saved) return saved;
+      if (matches.length > 1) return { target: candidate, displayPath: requested, scope: 'project' };
+      if (localName === 'README' && await stat(join(root, 'README.md')).then(st => st.isFile(), () => false)) {
+        return resolveSessionFile(s, 'README.md');
       }
+      const saved = await savedDownload(s, localName);
+      if (saved) return saved;
     }
+    const output = await relativeArtifact(s, requested, sessionMentionsFile);
+    if (output) return output;
     // A report written while operating in a secondary repository may link `research/result.md`
     // instead of its full path. Prefer the assigned project when that file exists; otherwise resolve
     // only an unambiguous exact-evidenced match in a transcript-proven root.
     const external = await relativeExternalFileMatch(s, requested);
     if (external) return external;
-    // Existing relative symlinks that escape the assigned project stay denied. For an ordinary missing
-    // project path, preserve the viewer's useful "not found yet" response.
-    return target ? null : { target: candidate, displayPath: requested, scope: 'project' };
+    return { target: candidate, displayPath: requested, scope: 'project' };
   }
 
   if (pathInside(join(homedir(), 'Downloads'), requested)) {
@@ -4205,6 +4200,24 @@ route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
   try { file = await storedFileInfo(sid, target); }
   catch (error) { return json(res, error.status || 404, { error: error.status === 503 ? error.message : 'file not found' }); }
   const st = file.info;
+  if (st.isDirectory() && resolved.scope === 'session-artifact' && !raw && !download) {
+    // A folder mention is not permission to open every file in it.
+    const root = sessionArtifactRoot(sid);
+    const paths = [];
+    const entries = await readdir(target, { withFileTypes: true });
+    for (const entry of entries.slice(0, FILE_LIST_MAX)) {
+      if (!entry.isFile() || entry.name.startsWith('.')) continue;
+      const path = join(target, entry.name);
+      const name = relative(root, logicalStoragePath(path));
+      if (await sessionMentionsFile(s, path, path, artifactMention(name))) paths.push(name);
+    }
+    const links = paths.sort().map(path => ({ name: basename(path),
+      url: '/aios/api/session/' + encodeURIComponent(sid) + '/file?path=' + encodeURIComponent('$AIOS_SESSION_ARTIFACTS/' + path) + '&open=1' }));
+    if (u.searchParams.get('open') !== '1') return json(res, 200, { path: rel, contentKind: 'directory', links });
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'" });
+    return res.end('<!doctype html><meta charset="utf-8"><h1>' + escapeHtml(rel) + '</h1>' +
+      (links.map(link => '<p><a href="' + escapeHtml(link.url) + '">' + escapeHtml(link.name) + '</a></p>').join('') || 'No shared files in this folder.'));
+  }
   if (st.isDirectory()) return json(res, 400, { error: 'path is a directory' });
   const ext = extname(target).toLowerCase();
   const isImg = FILE_IMAGE_RX.test(ext);

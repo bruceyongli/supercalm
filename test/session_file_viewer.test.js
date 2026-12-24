@@ -226,6 +226,64 @@ async function waitForRoutes() {
   assert.equal(meta.contentKind, 'text');
 }
 
+// A report can use ordinary relative links even when saved outside its worktree.
+{
+  const outputs = managedStorage.artifacts;
+  const report = '# Launch review\n\n[Example](./example.html) and [external](https://example.invalid/a).';
+  const html = '<h1>Example</h1><link href="assets/view.css" rel="stylesheet"><script src="assets/run.js"></script><img src="escape.png"><img src=".hidden.png">';
+  await mkdir(join(outputs, 'assets'));
+  await writeFile(join(outputs, 'launch-review.md'), report);
+  await writeFile(join(outputs, 'example.html'), html);
+  await writeFile(join(outputs, 'assets', 'run.js'), "fetch('./local.json')");
+  await writeFile(join(outputs, 'assets', 'local.json'), '{}');
+  await writeFile(join(outputs, 'assets', 'view.css'), 'a{background:url(./图.png)}');
+  await writeFile(join(outputs, 'assets', '图.png'), 'image');
+  await writeFile(join(outputs, '.hidden.png'), 'private');
+  await symlink(privateArtifact, join(outputs, 'escape.png'));
+  await writeFile(join(outputs, 'another.md'), '# private');
+  await writeFile(join(outputs, 'report.md'), '# Shadowed');
+  await writeFile(join(outputs, 'nested-only.txt'), 'top');
+  await writeFile(join(outputs, 'assets', '测试 data.txt'), 'nested');
+  await writeFile(join(outputs, 'assets', 'unique.txt'), 'only');
+  await writeFile(join(outputs, 'assets', 'same.txt'), 'first');
+  await writeFile(join(outputs, 'g5a-practice-hints', 'same.txt'), 'second');
+  store.addMessage('s_files', 'out', 'reply', '[Review](./launch-review.md) [HTML](./example.html) [File](./assets/测试%20data.txt) `unique.txt` `same.txt` `$AIOS_SESSION_ARTIFACTS/nested-only.txt` /other/another.md');
+  const review = await fileRequest('./launch-review.md', '&open=1');
+  assert.equal(review.status, 200);
+  const rendered = await review.text();
+  assert.match(rendered, /<h1>Launch review<\/h1>/);
+  assert.match(rendered, /Download ZIP/);
+  assert.equal(await (await fetch(new URL('example.html', review.url))).text(), html);
+  assert.equal(await (await fileRequest('example.html', '&raw=1&download=1')).text(), html);
+  assert.equal(await (await fileRequest('./assets/测试 data.txt', '&raw=1')).text(), 'nested');
+  assert.equal(await (await fileRequest('$AIOS_SESSION_ARTIFACTS/nested-only.txt', '&raw=1')).text(), 'top');
+  assert.equal(await (await fileRequest('unique.txt', '&raw=1')).text(), 'only');
+  assert.notEqual((await fileRequest('same.txt')).status, 200);
+  store.addMessage('s_files', 'out', 'reply', '`$AIOS_SESSION_ARTIFACTS/assets/` contains `same.txt`');
+  assert.equal(await (await fileRequest('same.txt', '&raw=1')).text(), 'first');
+  const folder = await (await fileRequest('$AIOS_SESSION_ARTIFACTS/assets/')).json();
+  assert.equal(folder.contentKind, 'directory');
+  assert.ok(folder.links.some(link => link.name === 'same.txt'));
+  assert.ok(!folder.links.some(link => link.name === 'local.json'));
+  assert.equal(await (await fileRequest('./report.md', '&raw=1')).text(), '# Project report\n');
+  for (const denied of ['another.md','./escape.png','./.hidden.png','../another.md','$AIOS_SESSION_ARTIFACTS/../other/file.txt']) {
+    assert.notEqual((await fileRequest(denied)).status, 200, denied);
+  }
+  const archive = await fetch(review.url + '?zip=1');
+  assert.equal(archive.status, 200);
+  assert.equal(archive.headers.get('content-type'), 'application/zip');
+  const path = join(scratch, 'export.zip');
+  await writeFile(path, Buffer.from(await archive.arrayBuffer()));
+  await git('python3', ['-c', `
+import zipfile, sys
+with zipfile.ZipFile(sys.argv[1]) as z:
+ assert z.testzip() is None
+ assert set(z.namelist()) == {'index.html','files/1/launch-review.md','files/1/launch-review.md.html','files/1/example.html','files/1/assets/view.css','files/1/assets/run.js','files/1/assets/local.json','files/1/assets/图.png'}, z.namelist()
+ assert b'https://example.invalid/a' in z.read('files/1/launch-review.md.html')
+ assert b'href="example.html"' in z.read('files/1/launch-review.md.html')
+`, path]);
+}
+
 // Story used to send just the last component of a localized Finder path.
 // Only this session's saved export may satisfy it, including after a redirect.
 {

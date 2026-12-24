@@ -3010,6 +3010,8 @@ body.map-expanded-open { overflow: hidden; }
    because block flow comes from the rendered tags, not source newlines. Headings stay feed-scale:
    a report's ## section must not shout over the timeline. */
 .story-body.md { white-space: normal; }
+.story-export { margin: 12px 0 4px; }
+.story-export a { display: inline-flex; align-items: center; text-decoration: none; }
 .story-body.md > :first-child { margin-top: 0; }
 .story-body.md > :last-child { margin-bottom: 0; }
 .story-body.md p, .story-body.md ul, .story-body.md ol, .story-body.md table, .story-body.md pre, .story-body.md blockquote { margin: 0 0 10px; }

@@ -542,6 +542,8 @@ function eventHtml(ev, i, previewVideo = false) {
     return fileHref(destination);
   };
   const linkedBody = rich ? renderMarkdown(bodyText, { linkHref }) : renderLinkedText(bodyText, { linkHref });
+  const exportLink = ev.kind === 'report' && ev.ts && bodyText
+    ? `<div class="story-export"><a class="btn ghost sm" download href="api/session/${encodeURIComponent(sid)}/report.zip?ts=${encodeURIComponent(ev.ts)}&amp;key=${encodeURIComponent(ev.reportKey || '')}" title="Download the report and linked local files">Download ZIP</a></div>` : '';
   const videosHtml = videoPaths ? storyVideoPreviews(videoPaths) : '';
   // Files not already linked in the operator's text remain accessible, including
   // names with spaces. Images retain their existing inline previews.
@@ -570,6 +572,7 @@ function eventHtml(ev, i, previewVideo = false) {
     ${head}
     ${body}
     ${stateChip}
+    ${exportLink}
     ${listenRowHtml(ev)}
     ${evidenceResultHtml(ev)}
     ${ev.kind === 'plan' ? planHtml(ev) : ''}
