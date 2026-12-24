@@ -376,7 +376,9 @@ async function syncNode(node) {
   const run = (async () => {
     try {
       const cursor = store.db.prepare('SELECT cursor FROM execution_sync WHERE node=?').get(node.id)?.cursor || 0;
-      const data = await nodeRequest(node, `/api/execution/state?after=${cursor}`, { timeout: 5000 });
+      // A relayed device can miss one five-second tick. syncFlights keeps
+      // the longer poll single-flight within the 20 s online freshness window.
+      const data = await nodeRequest(node, `/api/execution/state?after=${cursor}`, { timeout: 14000 });
       mirrorExecutionSnapshot(node, data);
     } catch (error) {
       store.db.prepare(`INSERT INTO execution_sync(node,online,error,checked_at) VALUES(?,0,?,?)

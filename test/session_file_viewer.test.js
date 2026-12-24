@@ -250,6 +250,8 @@ async function waitForRoutes() {
   store.addMessage('s_files', 'out', 'reply', '[Review](./launch-review.md) [HTML](./example.html) [File](./assets/测试%20data.txt) `unique.txt` `same.txt` `$AIOS_SESSION_ARTIFACTS/nested-only.txt` /other/another.md');
   const review = await fileRequest('./launch-review.md', '&open=1');
   assert.equal(review.status, 200);
+  assert.equal((await fileRequest('\u200c' + join(outputs, 'launch-review.md'))).status, 200);
+  assert.notEqual((await fileRequest('\u200c' + join(outputs, 'another.md'))).status, 200);
   const rendered = await review.text();
   assert.match(rendered, /<h1>Launch review<\/h1>/);
   assert.match(rendered, /Download ZIP/);

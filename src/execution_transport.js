@@ -82,7 +82,7 @@ export function executionNode(id) {
   return node;
 }
 export function sshArguments(node) {
-  return ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=15',
+  return ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=15',
     '-o', 'ServerAliveCountMax=3', '-o', 'ExitOnForwardFailure=yes', '-o', 'StrictHostKeyChecking=yes',
     '-N', '-T', '-L', `127.0.0.1:${node.localPort}:127.0.0.1:${node.remotePort}`,
     '-R', `127.0.0.1:${node.callbackPort}:127.0.0.1:${PORT}`, node.host];
@@ -144,7 +144,10 @@ export function proxyNodeRequest(node, req, res, path) {
       });
     } else {
       const mayResume = req.method === 'POST' && /^\/api\/session\/[^/]+\/(?:input|resume)(?:\?|$)/.test(path);
-      timeout = setTimeout(expire, mayResume ? 60000 : 15000);
+      // The remote viewer can be waiting on a transcript scan over a
+      // relayed tunnel. Only extend its first-byte deadline, never replay input.
+      const preview = req.method === 'GET' && /^\/api\/session\/[^/]+\/(?:file(?:\?|$)|render\/|report\.zip(?:\?|$))/.test(path);
+      timeout = setTimeout(expire, mayResume || preview ? 60000 : 15000);
     }
     upstream.once('response', () => {
       clearTimeout(timeout);

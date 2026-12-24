@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { stat, open, writeFile, readdir, mkdir, readFile, realpath } from 'node:fs/promises';
-import { downloadBreadcrumbs } from '../web/file-reference.js';
+import { downloadBreadcrumbs, stripPathPrefixMarks } from '../web/file-reference.js';
 import { withSessionArchiveLock } from './archive_lock.js';
 import { remoteSession, EXECUTION_NODE } from './execution_identity.js';
 import { nodeForSession, executionRequest, assertExecutionAvailable } from './execution_routing.js';
@@ -602,7 +602,7 @@ async function sessionWroteExactFile(s, candidate, target = candidate) {
 }
 
 function normalizeSessionFileRequest(requested) {
-  let value = String(requested || '').trim();
+  let value = stripPathPrefixMarks(String(requested || '').trim());
   if (/^file:\/\//i.test(value)) {
     try {
       const url = new URL(value);

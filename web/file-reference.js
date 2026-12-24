@@ -4,6 +4,9 @@
 // Tailscale serves other projects beside /aios, and new mounts must work without
 // adding project-specific exceptions to this shared classifier.
 const HOST_FILE_ROOT_RX = /^\/(?:Users|home|Volumes|tmp|var\/(?:tmp|folders)|private\/(?:tmp|var\/(?:tmp|folders)))(?:\/|$)/;
+// Some Markdown producers insert a zero-width non-joiner before the
+// absolute path. Keep format characters inside real filenames intact.
+export const stripPathPrefixMarks = path => path.replace(/^[\u200b-\u200d\u2060\ufeff]+(?=\/(?!\/)|~\/|\.{1,2}\/)/, '');
 export function cleanFileReference(value) {
   let ref = String(value || '').trim()
     .replace(/^[('"`\[<{]+/, '')
@@ -49,7 +52,8 @@ export function localFilePath(value, currentHostname = globalThis.location?.host
   }
   if (ref.includes('://')) return '';
   const path = hasKnownFileExtension(ref) ? ref.split(/[?#]/, 1)[0] : ref;
-  try { return withoutSourceLocation(decodeURIComponent(path)); } catch { return withoutSourceLocation(path); }
+  try { return stripPathPrefixMarks(withoutSourceLocation(decodeURIComponent(path))); }
+  catch { return stripPathPrefixMarks(withoutSourceLocation(path)); }
 }
 
 export const FILE_REFERENCE_RX = /(?:https?|file):\/\/[^\s<>()"'`]+|[\w./@~+-]*\w\.[A-Za-z0-9]{1,10}(?::\d+(?::\d+)?)?/g;

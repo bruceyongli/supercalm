@@ -7,6 +7,9 @@ const host = 'box.example.test';
 for (const [reference, path] of [
   ['/tmp/report.md:12:3', '/tmp/report.md'], ['docs/a.md#L20C4', 'docs/a.md'],
   ['./review.html?v=2#results', './review.html'],
+  ['\u200c/Users/ann/saved-maps/Morph.html', '/Users/ann/saved-maps/Morph.html'],
+  ['%E2%80%8C/Users/ann/saved-maps/Morph.html', '/Users/ann/saved-maps/Morph.html'],
+  ['./a\u200cb.html', './a\u200cb.html'],
   ['docs/My%20report.md', 'docs/My report.md'], ['file:///tmp/My%20report.md', '/tmp/My report.md'],
   ['~/资料/报告.md', '~/资料/报告.md'], ['/tmp/report(final).html', '/tmp/report(final).html'],
   ['https://box.example.test/tmp/report.html', '/tmp/report.html'],
