@@ -14,9 +14,16 @@ const copies = {
 const NAV = ['inbox', 'projects', 'decisions', 'records', 'usage', 'health', 'settings'];
 for (const [name, sb] of Object.entries(copies)) {
   assert.ok(sb && sb.length > 100, `${name}: dk-side sidebar found`);
-  // the redesign: "Sessions" nav, NOT the old "Inbox" label or "+ New session" sidebar button
-  assert.ok(/Sessions\s*<span class="dk-badge/.test(sb), `${name}: uses the "Sessions" nav label`);
-  assert.ok(!/data-nav="inbox">Inbox\b/.test(sb), `${name}: must not use the old "Inbox" nav label`);
+  if (name === 'app.html') {
+    assert.match(sb, /data-nav="inbox" href="\.\/"[^>]*aria-label="Inbox"/, 'icon leads to the actual inbox');
+    assert.match(sb, /id="dk-inbox-badge"/, 'inbox badge survives compact navigation');
+    assert.match(sb, /data-nav="studio" href="studio"/, 'the primary Studio link is preserved');
+    assert.match(sb, /id="rail-group-menu"[\s\S]+data-nav="projects" href="projects"/, 'project catalog remains reachable under grouping');
+    assert.match(sb, /id="rail-system-menu"[\s\S]+id="dk-foot"/, 'system and version panel is inside the rail');
+    assert.match(sb, /id="rail-scroll"[\s\S]+id="dk-sessions"/, 'only sessions scroll between the fixed controls');
+  } else {
+    assert.match(sb, /Sessions\s*<span class="dk-badge/, 'classic Sessions label is unchanged');
+  }
   assert.ok(!/class="dk-new"/.test(sb) && !/\+\s*New session/.test(sb), `${name}: must not have the old "+ New session" sidebar button`);
   assert.ok(/id="dk-sess-plus"/.test(sb), `${name}: has the Sessions "+" launcher (dk-sess-plus)`);
   // every nav item present in every copy (no page missing a section)

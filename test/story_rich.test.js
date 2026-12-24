@@ -386,7 +386,7 @@ assert.ok(/story-head[\s\S]{0,300}data-story-latest/.test(storyView)
       && /storyIdentity && identity !== storyIdentity/.test(svSrc),
     'story view replaces the feed when source or transcript-file identity changes');
   assert.ok(/storySource = null/.test(svSrc) && /storyIdentity = null/.test(svSrc), 'source identity tracking resets on session switch');
-  assert.ok(svSrc.includes("report in — waiting for you"), 'rollup fallback reflects waiting-with-report, not "session starting"');
+  assert.ok(!svSrc.includes("report in — waiting for you") && !svSrc.includes("session starting"), 'idle sessions have no redundant status text');
   const apiSrc = read('src/story_api.js');
   assert.ok(/source: 'transcript'/.test(apiSrc) && /source: 'fallback'/.test(apiSrc), 'the story API tags both sources in meta');
 }

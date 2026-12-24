@@ -119,3 +119,42 @@ export function markdownTableCells(line) {
   }
   cells.push(cell.trim()); return cells;
 }
+
+// A chart is an alternate view of a table, never a substitute for the original
+// data. Don't compare unlike units, ranges, negative numbers, or missing cells.
+export function markdownChartValues(labels) {
+  if (labels.length < 2 || labels.length > 20) return null;
+  const values = [];
+  let unit;
+  for (const label of labels) {
+    const parts = label.trim().match(/^((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(%|[a-zA-Z]+)?$/);
+    if (!parts) return null;
+    const suffix = parts[2] || '';
+    const value = Number(parts[1].replaceAll(',', ''));
+    if (unit !== undefined && suffix !== unit || !Number.isFinite(value) || value > Number.MAX_SAFE_INTEGER) return null;
+    unit = suffix;
+    values.push(value);
+  }
+  return Math.max(...values) > 0 ? values : null;
+}
+
+// Highlight common code tokens without evaluating the language or accepting
+// markup from the source. Bound the DOM cost of large generated files.
+export function markdownCodeHtml(code, language) {
+  if (code.length > 24000) return esc(code);
+  if (/^(?:diff|patch)$/i.test(language)) {
+    return code.split('\n').map(line => /^[+-]/.test(line)
+      ? `<span class="code-${line.startsWith('+') ? 'add' : 'delete'}">${esc(line)}</span>`
+      : esc(line)).join('\n');
+  }
+  if (!/^(js|jsx|javascript|ts|tsx|typescript|json|py|python|rust|rs|go|java|c|cpp|csharp|sql|bash|sh|shell|ruby|rb|swift)$/i.test(language)) return esc(code);
+  const token = /\/\/[^\n]*|#[^\n]*|"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|\b(?:if|else|for|while|in|of|from|let|var|const|def|class|public|private|static|func|fn|function|async|await|return|throw|try|catch|new|import|export|default|type|interface|switch|case|select|where|as|join|on|group|order|by|true|false|null|none|undefined|\d+(?:\.\d+)?)\b/gi;
+  let html = '', offset = 0;
+  for (const match of code.matchAll(token)) {
+    const text = match[0];
+    const style = /^[#/]/.test(text) ? 'comment' : /^['"]/.test(text) ? 'string' : /^\d/.test(text) ? 'number' : 'keyword';
+    html += esc(code.slice(offset, match.index)) + `<span class="code-${style}">${esc(text)}</span>`;
+    offset = match.index + text.length;
+  }
+  return html + esc(code.slice(offset));
+}

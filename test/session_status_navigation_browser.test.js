@@ -66,6 +66,7 @@ try {
         const blockedLink = page.locator('[data-status-filter="blocked"]');
         await blockedLink.waitFor({ state: 'attached' });
         if (width === 390) await page.locator('#dk-menu-btn').click();
+        await page.locator('[aria-controls="rail-filter-menu"]').click();
         assert.match(await blockedLink.textContent(), /1 blocked/);
         assert.equal(await page.locator('#dk-live-count').textContent(), '20');
         assert.equal(await page.locator('[data-dk-sess][data-sid="s_old_blocked"]').isVisible(), false, 'old sessions remain collapsed by default');

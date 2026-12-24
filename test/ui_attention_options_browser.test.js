@@ -228,9 +228,9 @@ try {
   const workingDot = page.locator('[data-dk-sess][data-sid="s_work"] .dk-dot');
   const dotStyle = await workingDot.evaluate((dot) => {
     const style = getComputedStyle(dot);
-    return { width: style.width, height: style.height, radius: style.borderRadius, duration: style.animationDuration };
+    return { width: style.width, height: style.height, radius: style.borderRadius, outline: style.outlineStyle, shadow: style.boxShadow, animation: style.animationName };
   });
-  assert.deepEqual(dotStyle, { width: '7px', height: '7px', radius: '50%', duration: '2.8s' }, 'working indicator stays round and blinks slowly');
+  assert.deepEqual(dotStyle, { width: '6px', height: '6px', radius: '50%', outline: 'none', shadow: 'none', animation: 'none' }, 'rail shows one flat, steady status dot');
   await workingDot.evaluate((dot) => { window.__workingStatusDot = dot; });
   await page.evaluate(async () => {
     const shell = await import('./shell.js');

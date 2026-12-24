@@ -10,8 +10,6 @@ export function voiceSpeakerControl(text) {
   if (!target) return null;
   const named = { serena: 'Serena', sohee: 'Sohee', uncle_fu: 'Uncle_Fu', 'uncle fu': 'Uncle_Fu' }[target.toLowerCase()];
   const voice = named || (/female|woman|vivian|女声/iu.test(target) ? 'Vivian' : 'Ryan');
-  if (named) return { voice, say: /\p{Script=Han}/u.test(value) ? `好，我改用 ${voice} 的声音。` : `Sure, I’m using ${voice} now.` };
-  return { voice, say: /\p{Script=Han}/u.test(value)
-    ? voice === 'Vivian' ? '好，我改用女声。' : '好，我改用男声。'
-    : voice === 'Vivian' ? 'Sure, I’m using a female voice now.' : 'Sure, I’m using a male voice now.' };
+  if (named) return { voice, say: `Sure, I’m using ${voice} now.` };
+  return { voice, say: voice === 'Vivian' ? 'Sure, I’m using a female voice now.' : 'Sure, I’m using a male voice now.' };
 }

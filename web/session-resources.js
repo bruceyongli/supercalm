@@ -1,4 +1,4 @@
-import { api } from './common.js';
+import { api, escapeHtml as esc } from './common.js';
 
 const metrics = [['cpu', 'CPU'], ['memory', 'RAM'], ['disk', 'Disk']];
 export function resourceLineHtml() {
@@ -40,13 +40,20 @@ export function updateResourceLine(line, row, { now = Date.now(), unavailable = 
 export function mountSessionResources(container, { request = api, interval = 15_000 } = {}) {
   const cache = new Map();
   let stopped = false, suspended = false, busy = false, timer, soon, lastRequest = 0, unavailable = false;
-  const visible = el => {
+  const viewport = container.closest('#rail-scroll');
+  const visible = (el, bounds) => {
     const rect = el.getBoundingClientRect();
-    return !document.hidden && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight
+    return (!bounds || (rect.bottom > bounds.top && rect.top < bounds.bottom)) && !document.hidden && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight
       && rect.right > 0 && rect.left < innerWidth && !el.closest('details:not([open])');
   };
-  const rows = () => [...container.querySelectorAll('[data-dk-sess]')].filter(visible).slice(0, 80);
+  const rows = () => {
+    if (side?.inert) return [];
+    const bounds = viewport?.getBoundingClientRect();
+    return [...container.querySelectorAll('[data-dk-sess]')].filter(el => visible(el, bounds)).slice(0, 80);
+  };
   function paint() {
+    const preview = side?.querySelector('#rail-session-menu:not([hidden])');
+    if (preview) updateResourceLine(preview.querySelector('.dk-sess-res'), cache.get(preview.dataset.resourceId), { unavailable });
     for (const el of container.querySelectorAll('[data-dk-sess]')) {
       updateResourceLine(el.querySelector('.dk-sess-res'), cache.get(el.dataset.sid), { unavailable });
     }
@@ -81,7 +88,8 @@ export function mountSessionResources(container, { request = api, interval = 15_
   const side = container.closest('.dk-side');
   const onHide = () => { suspended = true; clearTimeout(timer); clearTimeout(soon); };
   const onShow = () => { suspended = false; refresh(); };
-  side?.addEventListener('scroll', refresh, { passive: true });
+  const scroll = viewport || side;
+  scroll?.addEventListener('scroll', refresh, { passive: true });
   container.addEventListener('toggle', refresh, true);
   window.addEventListener('resize', refresh);
   document.addEventListener('visibilitychange', refresh);
@@ -93,9 +101,89 @@ export function mountSessionResources(container, { request = api, interval = 15_
   refresh();
   return { refresh, stop() {
     stopped = true; clearTimeout(timer); clearTimeout(soon); bodyObserver.disconnect();
-    side?.removeEventListener('scroll', refresh); container.removeEventListener('toggle', refresh, true);
+    scroll?.removeEventListener('scroll', refresh); container.removeEventListener('toggle', refresh, true);
     window.removeEventListener('resize', refresh); document.removeEventListener('visibilitychange', refresh);
     window.removeEventListener('focus', refresh); window.removeEventListener('pageshow', onShow);
     window.removeEventListener('pagehide', onHide);
   } };
+}
+
+// Take a bounded snapshot only on explicit request. This does not expand collapsed groups or
+// change which sessions the normal rail sampler tracks. Sorting is entirely local.
+export function compareSessionResources(families, title, request = api, { includeHelpers = false } = {}) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'rail-compare';
+  dialog.setAttribute('aria-labelledby', 'rail-compare-title');
+  dialog.innerHTML = `<div class="rail-compare-top"><h2 id="rail-compare-title">Resource use</h2>
+    <form method="dialog"><button type="submit" aria-label="Close resource comparison">×</button></form></div>
+    <div class="rail-compare-tools"><span role="status"></span><label><input type="checkbox"> Include helpers</label></div>
+    <div class="rail-compare-table"><table><thead><tr><th>Session</th><th>Host</th>
+      <th><button type="button" data-sort="cpu_percent">CPU</button></th>
+      <th><button type="button" data-sort="memory_bytes">Memory</button></th>
+      <th><button type="button" data-sort="disk_bytes">Disk</button></th>
+    </tr></thead><tbody></tbody></table></div>
+    <p>100% CPU equals one core. A dash means no reading is available.</p>
+    <button type="button" data-refresh>Refresh</button>`;
+  document.body.appendChild(dialog);
+  const helpers = dialog.querySelector('input'), refresh = dialog.querySelector('[data-refresh]');
+  helpers.checked = includeHelpers;
+  const samples = new Map();
+  const metrics = ['cpu_percent', 'memory_bytes', 'disk_bytes'];
+  let sort = metrics[0], load = 0, note = '';
+  const rows = () => families.flatMap(f => helpers.checked ? f.live : f.live.filter(s => s.id === f.id));
+  function render() {
+    const list = rows();
+    const value = (s, k) => samples.get(s.id)?.[k] ?? -1;
+    const max = metrics.map(k => Math.max(1, ...list.map(s => value(s,k))));
+    const lines = list.sort((a,b) => value(b,sort) - value(a,sort)).map(session => {
+      const row = samples.get(session.id);
+      const project = [session.project?.name || session.project, session.tool].filter(Boolean).join(' / ');
+      return `<tr><td><a href="session?id=${encodeURIComponent(session.id)}">${esc(title(session))}</a>
+        <small>${esc(project)}</small></td><td>${esc(row?.device || session.execution_node || 'Local')}</td>
+        ${metrics.map((k,i) => {
+          const raw = row?.[k], stale = i === 2 ? row?.disk_stale : row?.stale;
+          const label = i === 0 ? cpuText(raw) : compactBytes(raw);
+          const pct = Number.isFinite(raw) ? 100 * raw / max[i] : 0;
+          return `<td><span style="--bar:${pct}%" title="${age(i === 2 ? row?.disk_checked_at : row?.checked_at, Date.now())}">${label}${stale ? ' *' : ''}</span></td>`;
+        }).join('')}</tr>`;
+    });
+    dialog.querySelector('tbody').innerHTML = lines.join('');
+    dialog.querySelector('[role=status]').textContent = `${list.length} ${list.length === 1 ? 'session' : 'sessions'}${refresh.disabled ? ' · Measuring…' : note}`;
+    for (const button of dialog.querySelectorAll('[data-sort]')) {
+      button.parentElement.setAttribute('aria-sort', button.dataset.sort === sort ? 'descending' : 'none');
+    }
+  }
+  async function measure() {
+    const current = ++load;
+    refresh.disabled = true;
+    const list = rows();
+    render();
+    let failed = false, stale = false;
+    for (let i = 0; i < list.length; i += 80) {
+      const ids = list.slice(i, i + 80).map(s => s.id);
+      let data;
+      try { data = await request(`api/product/resources/sessions?ids=${encodeURIComponent(ids.join(','))}`); }
+      catch { failed = true; }
+      if (current !== load || !dialog.open) return;
+      for (const id of ids) samples.delete(id);
+      for (const row of data?.sessions || []) {
+        const sample = data.stale ? { ...row, stale: true } : row;
+        if (sample.stale || sample.disk_stale) stale = true;
+        samples.set(row.id, sample);
+      }
+    }
+    refresh.disabled = false;
+    note = (failed ? ' · Some readings unavailable' : '') + (stale ? ' · * Stale reading' : '');
+    render();
+  }
+  dialog.addEventListener('click', event => {
+    const key = event.target.closest('[data-sort]')?.dataset.sort;
+    if (key) { sort = key; render(); }
+    if (event.target.closest('a')) dialog.close();
+  });
+  dialog.addEventListener('close', () => { load++; dialog.remove(); });
+  helpers.onchange = refresh.onclick = measure;
+  if (families.length && !rows().length) helpers.checked = true;
+  dialog.showModal();
+  void measure();
 }

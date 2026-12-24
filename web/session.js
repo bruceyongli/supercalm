@@ -1,3 +1,6 @@
+import { sessionFamilies } from './session-family.js';
+import { compareSessionResources } from './session-resources.js';
+import { glyph, installQuote, installTemplates, installPageDrop, installDivider } from './workspace-ui.js';
 import { $, api, escapeHtml, wireMic, registerSW, isInteracting, setSessionBrowserIdentity, renderMarkdown, randomClientId } from './common.js';
 import { initAgentPanel } from './agents/host.js';
 import { getHome, getLaunchOptions, mountShell, openLaunch, pinLabel, togglePin, subscribeSessionEvents, upsertSession } from './shell.js';
@@ -24,23 +27,38 @@ import { sessionIndicator } from './session-indicator.js';
 // `.session-shell.embedded` (added in mountSession) collapses the rail column to 0.
 export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
       <header>
-        <div class="brand"><a href=".">←</a> <span id="s-badge"></span></div>
+        <button type="button" data-rail-toggle aria-controls="dk-side" aria-expanded="false" aria-label="Show sidebar" title="Show sidebar">
+          <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12h5l3-8 4.5 16 3.3-11 2.2 3H23"/></svg>
+        </button>
+        <div class="brand"><a href=".">←</a></div>
         <span class="title" id="s-title"></span>
-        <span class="status-txt" id="s-status"></span>
-        <div class="spacer"></div>
-        <nav class="agent-tab-strip" id="side-tabs" aria-label="Session tools"></nav>
-      </header>
-
-      <main class="session-main">
+        <span id="s-badge"></span>
+        <div id="session-details" role="group" aria-label="Session details" hidden>
+          <div class="session-summary"><strong></strong><span></span><small></small></div>
+          <a data-session-project>${glyph('folder')}Project settings</a>
+          <button type="button" data-session-rename>${glyph('edit')}Rename session</button>
+          <button type="button" data-session-resources>${glyph('pulse')}Resources and helpers</button>
+          <button type="button" data-session-switch>${glyph('search')}Switch session</button>
+          <button type="button" data-session-new>${glyph('plus')}New session</button>
+          <button type="button" data-session-tools>${glyph('tools')}Workspace tools</button>
+        </div>
         <div class="session-toolbar" id="session-toolbar">
           <div class="story-toggle workspace-tabs" data-story-toggle role="group" aria-label="Session workspace">
-            <button data-mode="story" type="button" title="Plain-language story of the session">Story</button>
-            <button data-mode="terminal" type="button" title="Raw terminal">Terminal</button>
+            <button data-mode="story" type="button" title="Plain-language story of the session" aria-label="Story">${glyph('story')}<span>Story</span></button>
+            <button data-mode="terminal" type="button" title="Raw terminal" aria-label="Terminal">${glyph('terminal')}<span>Terminal</span></button>
+            <button type="button" id="workspace-split" title="Compare Story and the live terminal" aria-label="Split" aria-pressed="false">${glyph('split')}<span>Split</span></button>
             <button data-mode="files" data-optional-workspace type="button" title="Files changed or referenced by this session" hidden>Files</button>
             <button data-mode="preview" data-optional-workspace type="button" title="Preview session-produced files" hidden>Preview</button>
+          </div>
+          <div class="view-actions">
+            <button type="button" id="story-find" class="story-find-toggle" aria-expanded="false" aria-controls="story-search-bar" aria-label="Find in Story" title="Find in Story">${glyph('search')}</button>
+            <button type="button" id="term-keys" aria-label="Terminal shortcuts" title="Terminal shortcuts" aria-pressed="false">${glyph('keyboard')}</button>
+            <button type="button" id="term-draft" aria-label="Message composer" title="Message composer" aria-pressed="false">${glyph('draft')}</button>
+          </div>
             <span class="workspace-add-wrap">
-              <button class="workspace-add" id="workspace-add" type="button" title="Open a workspace tool" aria-label="Open workspace tool" aria-expanded="false">+</button>
+              <button class="workspace-add" id="workspace-add" type="button" title="Workspace tools" aria-label="Workspace tools" aria-controls="workspace-menu" aria-expanded="false">${glyph('tools')}</button>
               <span class="workspace-menu" id="workspace-menu" role="menu" hidden>
+                <span class="workspace-label">Workspace tools</span>
                 <button type="button" data-workspace-add="files" role="menuitem"><b>Files</b><span>Browse the session worktree</span></button>
                 <button type="button" data-workspace-add="preview" role="menuitem"><b>Preview</b><span>See images, markdown, and HTML</span></button>
                 <button type="button" data-studio-action="changes" role="menuitem"><b>Changes</b><span>Review a diff and leave line comments</span></button>
@@ -48,17 +66,18 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
                 <button type="button" data-workspace-agent="review" role="menuitem"><b>Council review</b><span>Ask Council, then decide what to send</span></button>
                 <button type="button" id="peer-review" role="menuitem" hidden><b>Independent review</b><span>Draft a review for the other CLI</span></button>
                 <button type="button" data-workspace-agent="inspector" role="menuitem"><b>Evidence</b><span>Inspect a failed check on demand</span></button>
+                <span class="workspace-label">Session views</span>
+                <span id="workspace-more-views"></span>
+                <span class="workspace-label">Agent panels</span>
+                <nav class="agent-tab-strip" id="side-tabs" aria-label="Session tools"></nav>
               </span>
             </span>
-          </div>
-          <div class="spacer"></div>
-          <button type="button" id="workspace-split" title="Compare Story and the live terminal" aria-pressed="false" hidden>
-            <svg width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M10 3v14"/></svg>Split
-          </button>
           <button class="btn sm" id="b-resume" title="Resume this stopped session" hidden>Resume</button>
           <span class="session-actions">
             <button class="btn ghost sm session-more" id="session-more" type="button" title="Session actions" aria-label="Session actions" aria-expanded="false">•••</button>
             <span class="session-actions-menu" id="session-actions-menu" role="menu" hidden>
+              <span class="workspace-label" id="session-rollup" hidden></span>
+              <span class="status-txt" id="s-status"></span>
               <button type="button" id="session-pin" role="menuitem"><b>Pin session</b></button>
               <button type="button" data-copy-session="link" role="menuitem"><b>Copy session link</b></button>
               <button type="button" data-copy-session="id" role="menuitem"><b>Copy session ID</b><code></code></button>
@@ -71,6 +90,10 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
             </span>
           </span>
         </div>
+      </header>
+
+      <main class="session-main">
+        <div id="workspace-divider" role="separator" aria-label="Resize Story and Terminal" aria-orientation="vertical" aria-valuemin="32" aria-valuemax="68" aria-valuenow="50" tabindex="0"></div>
         <div id="term" class="term main-view-panel" data-main-panel="terminal"></div>
         <section id="story-panel" class="story-panel main-view-panel" data-main-panel="story" data-story-panel hidden aria-live="polite"></section>
         <section id="scrollback" class="scrollback-view main-view-panel" data-main-panel="scrollback" hidden aria-live="polite">
@@ -131,8 +154,13 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
           </div>
         </div>
         <div class="message-box footer-composer" id="message-box" aria-label="Message composer">
+          <div id="composer-quote" hidden>${glyph('quote')}<button type="button" data-quote-text aria-expanded="false"></button><button type="button" data-unquote aria-label="Remove quote">×</button></div>
+          <div id="composer-add-menu" hidden>
+            <button type="button" data-choose-files>${glyph('attach')}Add files or images</button>
+            <span class="workspace-label">Task templates</span>
+          </div>
           <div class="attachment-list" id="attachments" hidden></div>
-          <textarea id="reply" rows="1" placeholder="Ask anything, paste or attach files/images…"></textarea>
+          <textarea id="reply" rows="1" aria-label="Message" placeholder="Ask a follow-up, or type / for commands…"></textarea>
           <div class="composer-notice" id="composer-notice" role="status" aria-live="polite" hidden></div>
           <div class="composer-bottom">
             <div class="composer-options">
@@ -235,6 +263,8 @@ export function mountSession(hostEl, { id: startId = '', embedded = true } = {})
 
 // ---- split layout -----------------------------------------------------------
 const shell = $('#session-shell');
+if (params.get('from') === 'phone') shell.classList.add('from-phone');
+$('#composer-settings-popover').append($('#composer-hint'));
 const rail = $('#session-rail'); // null now: the sidebar is provided by the surrounding app-shell
 shell.classList.add('embedded'); // collapse the shell's own rail column to 0 (the sidebar lives outside it)
 
@@ -249,7 +279,6 @@ const RESIZE_CLIENT_KEY = 'aios.session.resizeClientId';
 const RESIZE_INTERACTIVE_WINDOW_MS = 30000;
 const PREF_USAGE_FRACTION = 'aios.session.usagePanelFraction'; // legacy single width — the fallback for tabs without their own
 const PREF_PANEL_FRACTIONS = 'aios.session.panelFractions'; // per-tab parked widths: {tabId: fraction}
-const RAIL_PINNED_W = 280; // keep in sync with --session-rail-width
 // The panel/main split is stored as a FRACTION of the available width (innerWidth minus the pinned
 // rail), so it scales across screen sizes and shifts proportionally when the rail is pinned/unpinned.
 // Width PARKS PER TAB: each agent tab remembers its own width (Graph wide, Council narrow, …); the
@@ -290,14 +319,14 @@ function automatedResizeClient() {
 }
 
 function syncHeaderHeight() {
-  const hh = document.querySelector('header')?.getBoundingClientRect().height || 52;
+  const hh = shell.querySelector('header')?.getBoundingClientRect().height || 52;
   document.documentElement.style.setProperty('--session-header-h', `${Math.ceil(hh)}px`);
 }
 syncHeaderHeight();
 if ('ResizeObserver' in window) {
   const headerObserver = new ResizeObserver(syncHeaderHeight);
   _obs.push(headerObserver);
-  headerObserver.observe(document.querySelector('header'));
+  headerObserver.observe(shell.querySelector('header'));
 }
 
 const openHandoff = installSessionHandoff($('#session-actions-menu'), id, _sig);
@@ -319,6 +348,7 @@ function setSessionActionsOpen(open) {
 }
 $('#session-more')?.addEventListener('click', (event) => {
   event.stopPropagation();
+  setComposerSettingsOpen(false);
   setSessionActionsOpen($('#session-more').getAttribute('aria-expanded') !== 'true');
 });
 $('#session-actions-menu')?.addEventListener('click', () => setSessionActionsOpen(false));
@@ -327,31 +357,31 @@ function setComposerSettingsOpen(open) {
   const composer = $('#message-box');
   const trigger = $('#composer-settings-toggle');
   if (!composer || !trigger) return;
+  if (open) updatePopoverSpace();
   composer.classList.toggle('settings-open', open);
   trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 $('#composer-settings-toggle')?.addEventListener('click', (event) => {
   event.stopPropagation();
+  setSessionActionsOpen(false);
   setComposerSettingsOpen(!$('#message-box')?.classList.contains('settings-open'));
 });
 $('#composer-settings-close')?.addEventListener('click', () => setComposerSettingsOpen(false));
 document.addEventListener('click', (event) => {
   if (!event.target.closest('.session-actions')) setSessionActionsOpen(false);
-  if (!event.target.closest('#message-box')) setComposerSettingsOpen(false);
+  if (!event.target.closest('#composer-settings-popover, #composer-settings-toggle')) setComposerSettingsOpen(false);
 }, { signal: _sig });
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
+  if ($('#message-box')?.classList.contains('settings-open')
+      || shell.classList.contains('workspace-menu-open') || shell.classList.contains('session-actions-open')) event.preventDefault();
   setSessionActionsOpen(false);
   setComposerSettingsOpen(false);
 }, { signal: _sig });
 
-function railWidth() {
-  return shell.classList.contains('rail-pinned') ? RAIL_PINNED_W : shell.classList.contains('rail-mini') ? 56 : 0;
-}
 function availableWidth() {
-  return Math.max(640, window.innerWidth - railWidth()); // no right rail — the agent menu lives in the header
+  return Math.max(640, shell.clientWidth || window.innerWidth);
 }
-// Clamp the fraction so neither pane becomes unusable (usage >= 320px, main >= 420px).
 function clampFraction(f) {
   const avail = availableWidth();
   const minF = Math.min(0.8, 320 / avail);
@@ -379,10 +409,10 @@ function setRailPinned(pinned, { save = true } = {}) {
 setRailPinned(true, { save: false });
 applyUsageWidth();
 
-// The session now hosts the shared app-shell sidebar (web/shell.js) instead of the old bare rail, so
-// the 56px mini-rail/collapse/peek system was removed with its markup. The shell stays docked
-// (rail-pinned) so grid column 1 is the 280px sidebar and railWidth() keeps reporting it for the
-// center/right resize math.
+// Opening the sidebar changes the width of the workspace even without a window resize.
+const panelObserver = new ResizeObserver(() => applyUsageWidth());
+panelObserver.observe(shell);
+_obs.push(panelObserver);
 
 let resizeDrag = null;
 usageResizer.addEventListener('pointerdown', (e) => {
@@ -433,8 +463,10 @@ let agentPanel = null;
 // ---- terminal ---------------------------------------------------------------
 const term = new Terminal({
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-  fontSize: 12,
-  theme: { background: '#0d1117', foreground: '#c9d1d9', cursor: '#58a6ff' },
+  fontSize: 13,
+  lineHeight: 1.14,
+  theme: { background: '#101215', foreground: '#e2e5e9', cursor: '#80d8c8', selectionBackground: '#36506e',
+    brightBlack: '#929aa7', blue: '#91b9f1', green: '#81d5b0', red: '#ff9f97', yellow: '#e6c48b' },
   scrollback: 8000,
   cursorBlink: false,
   // Cursor is hidden while the terminal is unfocused (calm idle viewing) and shows as a block only
@@ -597,12 +629,9 @@ jumpLatest.title = 'Jump to latest terminal output';
 jumpLatest.setAttribute('aria-label', 'Jump to latest terminal output');
 jumpLatest.hidden = true;
 termEl.appendChild(jumpLatest);
-// Cue (top-right, shown only while the terminal is focused) so it's clear this is the live input and
-// Enter — not the message box's ↑ button — submits it to the agent.
-const termHint = document.createElement('div');
-termHint.className = 'term-hint';
-termHint.textContent = '↵ Enter sends · this is the live terminal';
-termEl.appendChild(termHint);
+// Explain direct input without covering terminal output.
+termEl.setAttribute('aria-label', 'Live terminal. Enter sends directly to the agent.');
+shell.querySelector('[data-mode=terminal]').title = 'Live terminal · Enter sends directly to the agent';
 let followTail = true;
 let userPausedTail = false;
 let lastDims = '';
@@ -824,21 +853,48 @@ async function loadWorkspaceFiles({ refresh = false, view = activeMainView } = {
 const splitButton = $('#workspace-split');
 const mainColumn = shell.querySelector('.session-main');
 let split = false;
-function canSplit() { return mainColumn.clientWidth >= 880 && ['story', 'terminal'].includes(activeMainView); }
+const divider = $('#workspace-divider');
+installDivider(divider, mainColumn, shell, _sig);
 function terminalVisible() { return activeMainView === 'terminal' || split; }
 function storyVisible() { return activeMainView === 'story' || split; }
 function updateSplit() {
-  splitButton.hidden = !canSplit();
-  if (split && splitButton.hidden && !_sig.aborted) setMainView(activeMainView);
+  const stacked = mainColumn.clientWidth < 760;
+  shell.classList.toggle('stacked', stacked);
+  divider.setAttribute('aria-orientation', stacked ? 'horizontal' : 'vertical');
 }
-splitButton.onclick = () => setMainView(activeMainView, !split);
+splitButton.onclick = () => setMainView(['story', 'terminal'].includes(activeMainView) ? activeMainView : 'story', !split);
+$('#story-find').onclick = async () => {
+  if (!$('#story-panel .story-feed')) {
+    try { await loadStoryView(); } catch { return; }
+  }
+  if (!_sig.aborted) window.dispatchEvent(new CustomEvent('aios:story-find', { detail: { sessionId:id } }));
+};
+for (const [control, flag] of [['#term-keys','show-keys'], ['#term-draft','show-draft']]) {
+  const button = $(control);
+  function toggle(on) {
+    shell.classList.toggle(flag, on);
+    button.setAttribute('aria-pressed', String(on));
+  }
+  toggle(matchMedia('(pointer: coarse)').matches);
+  button.onclick = () => {
+    toggle(!shell.classList.contains(flag));
+    if (flag === 'show-draft' && shell.classList.contains(flag)) {
+      autoExpandReply();
+      reply.focus();
+    }
+  };
+}
+function revealDraft() {
+  if (shell.classList.contains('terminal-only') && !shell.classList.contains('show-draft')) $('#term-draft').click();
+}
 const splitObserver = new ResizeObserver(updateSplit);
 splitObserver.observe(mainColumn);
 _obs.push(splitObserver);
 function setMainView(view, compare = false) {
   activeMainView = MAIN_VIEWS.has(view) ? view : 'terminal';
-  split = compare && canSplit();
-  splitButton.hidden = !canSplit();
+  split = compare && ['story', 'terminal'].includes(activeMainView);
+  shell.classList.toggle('terminal-only', activeMainView === 'terminal' && !split);
+  updateSplit();
   splitButton.setAttribute('aria-pressed', String(split));
   splitButton.title = split ? 'Return to the single view' : 'Compare Story and the live terminal';
   shell.classList.toggle('story-split', split);
@@ -849,7 +905,7 @@ function setMainView(view, compare = false) {
   shell.classList.toggle('story-mode', storyVisible()); // no quick-keys over a shared composer
   shell.classList.toggle('workspace-mode', activeMainView === 'files' || activeMainView === 'preview');
   document.querySelectorAll('[data-story-toggle] [data-mode]').forEach((b) => {
-    const active = b.dataset.mode === activeMainView;
+    const active = !split && b.dataset.mode === activeMainView;
     b.classList.toggle('active', active);
     b.setAttribute('aria-pressed', String(active));
     b.classList.toggle('companion', split && !active && ['story', 'terminal'].includes(b.dataset.mode));
@@ -889,6 +945,21 @@ syncOptionalWorkspaceTabs();
 const workspaceAdd = $('#workspace-add');
 const workspaceMenu = $('#workspace-menu');
 const peerReview = $('#peer-review');
+const moreViews = $('#workspace-more-views');
+for (const button of shell.querySelectorAll('.main-tabs [data-main-view]:not([data-main-view=terminal])')) {
+  const view = document.createElement('button');
+  view.type = 'button';
+  view.textContent = button.getAttribute('aria-label').replace(/ view$/, '');
+  view.setAttribute('role', 'menuitem');
+  view.onclick = () => { closeWorkspaceMenu(); button.click(); };
+  moreViews.append(view);
+}
+$('#side-tabs').addEventListener('click', e => { if (e.target.closest('[data-tab]')) closeWorkspaceMenu(); });
+window.addEventListener('aios:story-rollup', ({ detail }) => {
+  if (detail?.sessionId !== id) return;
+  $('#session-rollup').textContent = detail.text;
+  $('#session-rollup').hidden = !detail.text;
+}, { signal:_sig });
 peerReview.onclick = () => {
   closeWorkspaceMenu();
   const s = latestSessionInfo;
@@ -901,11 +972,11 @@ function closeWorkspaceMenu() {
   workspaceAdd?.setAttribute('aria-expanded', 'false');
   shell.classList.remove('workspace-menu-open');
 }
-async function openSessionStudio(action) {
+async function openSessionStudio(action, selection) {
   closeWorkspaceMenu();
   try {
     const { openReview } = await import('./studio-review.js');
-    if (!_sig.aborted) openReview({ id, action, signal: _sig, openLaunch, trigger: workspaceAdd,
+    if (!_sig.aborted) openReview({ id, action, selection, signal: _sig, openLaunch, trigger: workspaceAdd,
       draft: () => histIdx === null ? reply.value : histStash });
   } catch { if (!_sig.aborted) alert('Could not load review tools. Reload this page and try again.'); }
 }
@@ -918,6 +989,8 @@ if (workspaceAdd && workspaceMenu) {
     queueMicrotask(() => { if (!_sig.aborted) openSessionStudio(action); });
   }
   workspaceAdd.onclick = (event) => {
+    setSessionActionsOpen(false);
+    setComposerSettingsOpen(false);
     event.stopPropagation();
     workspaceMenu.hidden = !workspaceMenu.hidden;
     workspaceAdd.setAttribute('aria-expanded', workspaceMenu.hidden ? 'false' : 'true');
@@ -940,6 +1013,12 @@ if (workspaceAdd && workspaceMenu) {
   });
   document.addEventListener('click', (event) => {
     if (!event.target.closest('.workspace-add-wrap')) closeWorkspaceMenu();
+  }, { signal: _sig, capture: true });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !workspaceMenu.hidden) {
+      closeWorkspaceMenu();
+      workspaceAdd.focus();
+    }
   }, { signal: _sig });
 }
 let storyInited = false;
@@ -1041,6 +1120,7 @@ function measuredTerminalCell() {
   }
   terminalCellProbe.style.fontFamily = term.options.fontFamily;
   terminalCellProbe.style.fontSize = `${term.options.fontSize}px`;
+  terminalCellProbe.style.lineHeight = String(term.options.lineHeight);
   const rect = terminalCellProbe.getBoundingClientRect();
   return { width: rect.width / 80, height: rect.height };
 }
@@ -1933,27 +2013,98 @@ function titleActionButton(id, html, label, extra = '') {
   return `<button class="btn ghost sm session-title-icon ${extra}" id="${id}" type="button" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${html}</button>`;
 }
 
+function sessionFamily() {
+  return sessionFamilies(getHome().sessions).find(f => f.members.some(row => row.id === id));
+}
+
+function setDetailsOpen(open, focus = false) {
+  const menu = $('#session-details');
+  const button = $('#session-identity');
+  menu.hidden = !open;
+  button?.setAttribute('aria-expanded', String(open));
+  if (!open) {
+    if (focus) button?.focus({ preventScroll: true });
+    return;
+  }
+  closeWorkspaceMenu();
+  setSessionActionsOpen(false);
+  setComposerSettingsOpen(false);
+  const s = latestSessionInfo;
+  const pid = s.project?.id || s.project_id;
+  const family = sessionFamily();
+  const count = family?.live.filter(row => row.id !== family.id).length || 0;
+  const device = $('#s-badge small')?.textContent;
+  const rollup = $('#session-rollup').textContent;
+  menu.querySelector('strong').textContent = s.title || s.project?.name || id;
+  menu.querySelector('span').textContent = [s.toolLabel || s.tool, device, s.modelLabel || s.model].filter(Boolean).join(' · ');
+  menu.querySelector('small').textContent = [rollup, count + (count === 1 ? ' helper' : ' helpers')].filter(Boolean).join(' · ');
+  menu.querySelector('a').href = pid ? 'projects?project=' + encodeURIComponent(pid) : 'projects';
+  menu.style.left = Math.min(button.offsetLeft, Math.max(6, shell.clientWidth - menu.offsetWidth - 8)) + 'px';
+  if (focus) menu.querySelector('a').focus();
+}
+
+$('#session-details').addEventListener('click', e => {
+  const target = e.target.closest('a,button');
+  if (!target) return;
+  setDetailsOpen(false);
+  if (target.matches('[data-session-rename]')) startTitleEdit();
+  if (target.matches('[data-session-switch]')) $('#dk-cmdk-row')?.click();
+  if (target.matches('[data-session-new]')) openLaunch({ projectId:latestSessionInfo.project?.id || latestSessionInfo.project_id, signal:_sig });
+  if (target.matches('[data-session-tools]')) {
+    workspaceAdd.click();
+    if (e.detail === 0) workspaceMenu.querySelector('button:not([hidden]):enabled')?.focus();
+  }
+  if (target.matches('[data-session-resources]')) {
+    const family = sessionFamily();
+    const members = family?.live.length ? family.live : [{ ...latestSessionInfo, id }];
+    compareSessionResources([{ id: family?.id || id, live:members }], s => s.title || s.id, api, { includeHelpers:true });
+  }
+});
+for (const type of ['click', 'focusin']) {
+  document.addEventListener(type, e => {
+    if (!$('#session-details').hidden && !e.target.closest('#session-identity, #session-details')) setDetailsOpen(false);
+  }, { signal:_sig, capture:true });
+}
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('#session-details').hidden) {
+    e.preventDefault();
+    setDetailsOpen(false, true);
+  }
+}, {signal:_sig});
+window.addEventListener('resize', () => setDetailsOpen(false), {signal:_sig});
+window.addEventListener('aios:rename-session', () => {
+  setDetailsOpen(false);
+  startTitleEdit();
+}, {signal:_sig});
+
 function renderHeaderTitle(s) {
   if (!s) return;
   latestSessionInfo = s;
   const el = $('#s-title');
   if (!el || titleEditing) return;
-  el.innerHTML = `
-    <span class="session-title-wrap">
-      <b>${escapeHtml(s.project?.name || '(adhoc)')}</b>
-      ${s.parent_session_id && s.parent_session_id !== s.id ? `<a class="session-parent-link" href="session?id=${escapeHtml(s.parent_session_id)}" title="${escapeHtml(getHome().sessions?.find(parent => parent.id === s.parent_session_id)?.title || 'Return to the parent agent')}">↑ Parent agent</a>` : ''}
-      <span class="session-title-value" id="session-title-value" role="button" tabindex="0" title="Rename session">${escapeHtml(s.title || '')}</span>
-    </span>`;
-  // Design match: no visible rename/AI-title icon buttons in the header — the title itself is
-  // click-to-rename (session-title-value below), so the icons were redundant clutter the design omits.
-  const value = $('#session-title-value');
-  value?.addEventListener('click', startTitleEdit);
-  value?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      startTitleEdit();
-    }
-  });
+  // Keep the disclosure mounted across live patches so the open menu and keyboard focus survive.
+  const parent = s.parent_session_id && s.parent_session_id !== s.id ? s.parent_session_id : '';
+  if (!el.querySelector('#session-identity') || el.dataset.parent !== parent) {
+    el.dataset.parent = parent;
+    el.innerHTML = `
+      <button id="session-identity" type="button" aria-controls="session-details" aria-expanded="false">
+        <b></b><span class="slash" aria-hidden="true">/</span>
+        <span class="session-title-value" id="session-title-value"></span>${glyph('down')}
+      </button>
+      ${parent ? `<a class="session-parent-link" href="session?id=${encodeURIComponent(parent)}" aria-label="Parent agent">↑<span> Parent agent</span></a>` : ''}`;
+    $('#session-identity').onclick = e => setDetailsOpen($('#session-details').hidden, e.detail === 0);
+    $('#session-identity').onkeydown = e => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setDetailsOpen(true, true); }
+    };
+  }
+  const project = s.project?.name || (typeof s.project === 'string' && s.project) || 'Ad hoc';
+  const name = s.title || 'Untitled session';
+  const button = $('#session-identity');
+  button.title = [project, s.toolLabel || s.tool, $('#s-badge small')?.textContent].filter(Boolean).join(' · ') + ' / ' + name;
+  button.setAttribute('aria-label', project + ' / ' + name + ' · Session details and rename');
+  button.querySelector('b').textContent = project;
+  $('#session-title-value').textContent = name;
+  if (parent) el.querySelector('.session-parent-link').title = getHome().sessions?.find(row => row.id === parent)?.title || 'Return to the parent agent';
 }
 
 function applySessionInfo(s) {
@@ -1977,9 +2128,10 @@ function applySessionInfo(s) {
     if (terminalVisible()) ensureTerminalData(true);
   }
   updateJumpLatest();
-  if (merged.toolColor && merged.toolLabel) {
-    $('#s-badge').innerHTML = `<span class="badge" style="border-color:${merged.toolColor}99;color:${merged.toolColor}">${merged.toolLabel}</span>${merged.execution_node && merged.execution_node !== 'local' ? ` <small title="Execution device">${escapeHtml(merged.execution_node)}</small>` : ''}`;
-  }
+  const provider = merged.toolLabel || merged.tool || 'Agent';
+  const device = merged.execution_node && merged.execution_node !== 'local' ? merged.execution_node : 'Local';
+  $('#story-panel').dataset.agent = provider;
+  $('#s-badge').innerHTML = `<small title="${escapeHtml(provider)} · Execution device · ${escapeHtml(device)}">${glyph('device')}<span>${escapeHtml(device)}</span></small>`;
   renderHeaderTitle(merged);
   peerReview.hidden = !(merged.project_id || merged.project?.id) || !['claude', 'codex'].includes(merged.tool);
   peerReview.querySelector('span').textContent = `Draft a separate review with ${merged.tool === 'codex' ? 'Claude Code' : 'Codex'}`;
@@ -2445,7 +2597,7 @@ function timeLabel(ts) {
   if (!ts) return '';
   const t = Date.parse(ts) || Number(ts);
   if (!Number.isFinite(t)) return String(ts);
-  return new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
 function statusClass(s) {
@@ -2792,7 +2944,7 @@ function renderSettings(s, tmeta) {
       groupedModelOptions(tmeta.models, { selected: activeModel }) +
       `</select></label>`;
   }
-  if (s.tool === 'codex' && (s.fastCapable || activeModelMeta?.supportsFast)) html += toggle('fast', 'fastMode', !!s.fastMode);
+  if (s.tool === 'codex' && (s.fastCapable || activeModelMeta?.supportsFast)) html += toggle('Fast mode', 'fastMode', !!s.fastMode);
   if ((tmeta.orchestrations || []).length) html += sel('Orchestration', 'orchestration', tmeta.orchestrations.map((v) => ({ v, l: v })), s.orchestration || 'off');
   if (pending) {
     const why = {working:'After the current Codex reply finishes.',draft:'Send or clear the draft in the terminal.',menu:'Close the open Codex menu to apply.',input:'Waiting for terminal input to settle.'};
@@ -2826,12 +2978,18 @@ function renderSettings(s, tmeta) {
   if (runSettings) {
     const activeLabel = activeModelMeta ? modelOptionLabel(activeModelMeta) : (s.modelLabel || activeModel || '');
     const compactModel = String(activeLabel).replace(/\s*\(\s*vision\s*\)\s*$/i, '');
-    runSettings.textContent = [s.autonomy, s.effort, compactModel].filter(Boolean).join(' · ') || 'Run settings';
+    runSettings.innerHTML = glyph('shield') + '<span>' + escapeHtml(compactModel || 'Run settings') + '</span>' + glyph('down');
+    runSettings.setAttribute('aria-label', ['Run settings', compactModel, s.autonomy, s.effort].filter(Boolean).join(', '));
     runSettings.title = 'Change permissions, effort, model, and run settings';
   }
+  const setUpdating = busy => {
+    box.setAttribute('aria-busy', String(busy));
+    for (const control of box.querySelectorAll('select[data-set],button[data-toggle]')) control.disabled = busy;
+  };
   box.querySelectorAll('select[data-set]').forEach((el) => {
     fitSettingSelect(el);
     const wrap = el.closest('.setting-select');
+    wrap?.prepend(el.getAttribute('aria-label'));
     if (wrap) {
       wrap.onclick = (e) => {
         if (e.target === el) return;
@@ -2847,7 +3005,7 @@ function renderSettings(s, tmeta) {
       const requestToken = requestScope.capture();
       const previous = s[el.dataset.set] ?? '';
       fitSettingSelect(el);
-      el.disabled = true;
+      setUpdating(true);
       try {
         const r = await api(`api/session/${requestToken.id}/settings`, {
           method: 'POST',
@@ -2868,7 +3026,7 @@ function renderSettings(s, tmeta) {
         void loadSettings();
         alert('Update failed: ' + e.message);
       } finally {
-        el.disabled = false;
+        setUpdating(false);
       }
     };
   });
@@ -2876,7 +3034,7 @@ function renderSettings(s, tmeta) {
     el.onclick = async () => {
       const requestToken = requestScope.capture();
       const next = el.getAttribute('aria-pressed') !== 'true';
-      el.disabled = true;
+      setUpdating(true);
       try {
         const r = await api(`api/session/${requestToken.id}/settings`, {
           method: 'POST',
@@ -2894,7 +3052,7 @@ function renderSettings(s, tmeta) {
         if (isSessionAbort(e)) return;
         alert('Update failed: ' + e.message);
       } finally {
-        el.disabled = false;
+        setUpdating(false);
       }
     };
   });
@@ -2960,6 +3118,7 @@ const micBtn = $('#mic');
 const attachBtns = [...document.querySelectorAll('.attach-btn')];
 const fileInput = $('#file-input');
 const messageBox = $('#message-box');
+const quote = installQuote($('#composer-quote'), id, reply);
 const attachmentBox = $('#attachments');
 const MAX_ATTACHMENTS = 20;
 let attachments = [];
@@ -2969,10 +3128,13 @@ let sendInFlight = false;
 const SEND_ID_KEY = `aios_pending_send_${id}`;
 let pendingSendIdentity = null;
 try { pendingSendIdentity = JSON.parse(sessionStorage.getItem(SEND_ID_KEY) || 'null'); } catch {}
-function composerSendIdentity(text, assets) {
-  const fingerprint = JSON.stringify([text, assets.map(asset => [asset.path, asset.name, asset.type, asset.size])]);
-  if (pendingSendIdentity?.fingerprint !== fingerprint || !/^[A-Za-z0-9_-]{8,128}$/.test(pendingSendIdentity?.id || '')) {
-    pendingSendIdentity = { id: randomClientId(), fingerprint, at: Date.now() };
+function composerSendFingerprint(text, assets) {
+  return JSON.stringify([text, assets.map(asset => [asset.path, asset.name, asset.type, asset.size])]);
+}
+function composerSendIdentity(text, assets, resend = false) {
+  const fingerprint = composerSendFingerprint(text, assets);
+  if (!!pendingSendIdentity?.resend !== resend || pendingSendIdentity?.fingerprint !== fingerprint || !/^[A-Za-z0-9_-]{8,128}$/.test(pendingSendIdentity?.id || '')) {
+    pendingSendIdentity = { id: randomClientId(), fingerprint, at: Date.now(), resend };
     try { sessionStorage.setItem(SEND_ID_KEY, JSON.stringify(pendingSendIdentity)); } catch {}
   }
   return pendingSendIdentity.id;
@@ -2998,6 +3160,7 @@ async function checkComposerReceipt() {
     if (!response.ok) { if (response.status >= 500) scheduleComposerReceipt(4000); return; }
     requestScope.guard(token);
     if (pendingSendIdentity?.id !== identity.id) return;
+    if (sendInFlight) return scheduleComposerReceipt();
     if (!result.accepted) {
       // A POST can still be in transit when the first GET arrives. Absence is not rejection.
       const age = Date.now() - (identity.at || 0);
@@ -3008,15 +3171,28 @@ async function checkComposerReceipt() {
     // Exact send identity, not "agent is working" or an old equal-looking Story bubble. A manual
     // Terminal Enter or a lost HTTP acknowledgement can now finish this same composer transaction.
     storyClient?.confirmComposerReceipt?.(identity.id, { ...result, duplicate: true });
-    consumeComposerSend(identity.id, text, assets.map(([path]) => path), reply.value.trim() === text);
+    consumeComposerSend(identity.id, text, assets.map(([path]) => path), quote.format(reply.value.trim()) === text);
   } catch (error) {
     if (requestScope.isCurrent(token)) scheduleComposerReceipt(4000);
   } finally { receiptCheckInFlight = false; }
 }
 function consumeComposerSend(clientMessageId, text, paths, clearText) {
+  if (pendingSendIdentity?.id !== clientMessageId) return;
+  const resend = pendingSendIdentity.resend;
   acknowledgeComposerSend(clientMessageId);
-  pushHistory(text);
-  if (clearText) reply.value = '';
+  if (resend) {
+    rememberHistory(text);
+    showComposerNotice('');
+    return;
+  }
+  if (clearText && histIdx === null) {
+    pushHistory(text);
+    quote.set(null);
+    reply.value = '';
+  } else {
+    // An acknowledgement can arrive while browsing another entry. Leave the parked draft intact.
+    rememberHistory(text);
+  }
   const sentPaths = new Set(paths);
   const skipped = explicitlySkippedFiles?.id === clientMessageId ? explicitlySkippedFiles.ids : null;
   if (skipped) explicitlySkippedFiles = null;
@@ -3117,14 +3293,23 @@ function replyHeightCap() {
     : Math.max(160, Math.min(360, Math.round(viewportHeight * 0.42)));
 }
 
+function updatePopoverSpace() {
+  const top = messageBox.getBoundingClientRect().top - (window.visualViewport?.offsetTop || 0);
+  messageBox.style.setProperty('--menu-space', Math.max(88, top - 15) + 'px');
+}
+
 function autoExpandReply() {
   reply.style.height = 'auto';
   // Grow until the composer has used a useful share of the viewport, then scroll the text itself.
   // Unbounded growth pushed the action row (including Send) below the iPhone viewport.
-  const desired = Math.max(compactComposerQuery.matches ? 28 : 42, reply.scrollHeight);
+  messageBox.classList.remove('long-draft');
+  reply.style.overflowY = 'hidden';
+  if (reply.value && (reply.value.includes('\n') || reply.scrollHeight > 36)) messageBox.classList.add('long-draft');
+  const desired = reply.value ? Math.max(34, reply.scrollHeight) : 34;
   const cap = replyHeightCap();
   reply.style.height = Math.min(desired, cap) + 'px';
   reply.style.overflowY = desired > cap ? 'auto' : 'hidden';
+  updatePopoverSpace();
   updateSendState();
   clearTimeout(rzTimer);
   rzTimer = setTimeout(syncSize, 80);
@@ -3529,6 +3714,7 @@ function referenceFromTransfer(dt) {
 }
 
 function insertComposerReference(text) {
+  revealDraft();
   const ref = String(text || '').trim();
   if (!ref) return;
   histIdx = null;
@@ -3554,6 +3740,7 @@ function installFileTarget(target) {
     if (e.defaultPrevented) return;
     if (!hasFilePayload(e)) return;
     e.preventDefault();
+    revealDraft();
     void addTransfer(e.clipboardData);
   });
   target.addEventListener('dragover', (e) => {
@@ -3595,21 +3782,53 @@ window.addEventListener('aios:story-terminal', (e) => {
   if (e.detail?.sessionId === id) setMainView('terminal');
 }, { signal: _sig });
 
-async function sendInput() {
+window.addEventListener('aios:story-action', ({detail}) => {
+  if (detail?.sessionId !== id || typeof detail.text !== 'string' || (!detail.text.trim() && !(detail.action === 'resend' && detail.attachments?.length))) return;
+  if (detail.action === 'fork') return void openSessionStudio('handoff', detail);
+  revealDraft();
+  if (detail.action === 'quote') {
+    quote.set(detail);
+    reply.focus();
+  } else if (detail.action === 'resend' && detail.author === 'You') {
+    void sendInput({ resend: detail });
+  }
+}, { signal: _sig });
+
+async function sendInput({ resend } = {}) {
   // Button disabled alone is not a lock: keyboard sends bypass it, and input/viewport/upload
   // updates used to re-enable it during delivery. Claim synchronously before doing any async work.
   if (sendInFlight) return;
-  const text = reply.value.trim();
   const draftAtSend = reply.value;
-  const uploaded = readyAttachments();
-  if (!text && !uploaded.length) return;
-  if (uploadsPending()) return alert('Wait for attachments to finish uploading first.');
-  const missing = attachments.filter(a => a.status === 'error');
+  // Sending recalled text is an explicit choice. Make it the live draft before taking the snapshot.
+  if (!resend && histIdx !== null) {
+    histIdx = null;
+    histStash = '';
+    persistDraft();
+  }
+  const quoteAtSend = quote.get();
+  const uploaded = resend ? (resend.attachments || []) : readyAttachments();
+  if (!Array.isArray(uploaded) || uploaded.some(a => !a?.path || !a.name)) {
+    showComposerNotice('The original files are unavailable. Attach them again before sending.');
+    return;
+  }
+  const body = resend ? resend.text : draftAtSend.trim();
+  if (!body && !uploaded.length) return;
+  const text = resend ? body : quote.format(body);
+  if (pendingSendIdentity && (resend || pendingSendIdentity.resend) && Date.now() - pendingSendIdentity.at < 180000) {
+    const same = !!resend === !!pendingSendIdentity.resend && pendingSendIdentity.fingerprint === composerSendFingerprint(text, uploaded);
+    if (!same) {
+      scheduleComposerReceipt(0);
+      showComposerNotice('Confirming the previous delivery. Please try again shortly.');
+      return;
+    }
+  }
+  if (!resend && uploadsPending()) return alert('Wait for attachments to finish uploading first.');
+  const missing = resend ? [] : attachments.filter(a => a.status === 'error');
   if (missing.length && !confirm('Not attached: ' + missing.map(a => a.name).join(', ') + '.\n\nSend this message without ' + (missing.length === 1 ? 'that file' : 'those files') + '?')) return;
   const requestToken = requestScope.capture();
   // An accepted message can outlive a lost HTTP response. Retain its identity until acknowledged,
   // including through refresh, so retrying the kept draft queries the receipt instead of sending twice.
-  const clientMessageId = composerSendIdentity(text, uploaded);
+  const clientMessageId = composerSendIdentity(text, uploaded, !!resend);
   if (missing.length) explicitlySkippedFiles = {id:clientMessageId,ids:new Set(missing.map(a => a.localId))};
   sendInFlight = true;
   updateSendState();
@@ -3653,6 +3872,7 @@ async function sendInput() {
     const { r, json: j } = result;
     if (j.resumed?.session === requestToken.id) onSessionStatus(j.resumed);
     if (j.resumeFailed) {
+      acknowledgeComposerSend(clientMessageId);
       cancelEcho();
       showComposerNotice(j.error || 'The session could not start. Your draft was kept.');
       return;
@@ -3661,9 +3881,12 @@ async function sendInput() {
       throw new Error(j.error || `Delivery connection returned HTTP ${r.status}.`);
     }
     if (r.status === 409) {
+      // The CLI can still accept this message through native Enter after an uncertain submit.
+      if (j.reason !== 'submit-unconfirmed' && !j.inputBlocked) acknowledgeComposerSend(clientMessageId);
       cancelEcho();
       showComposerNotice(j.error || 'The agent did not accept the message. Your draft was kept.');
     } else if (!r.ok) {
+      acknowledgeComposerSend(clientMessageId);
       cancelEcho();
       alert('Send failed: ' + (j.error || r.status));
     } else {
@@ -3672,7 +3895,7 @@ async function sendInput() {
       if (preservedTerminalDraft) rememberHistory(preservedTerminalDraft);
       // The operator can prepare the next message while this one is delivering. Only consume the
       // submitted draft/assets; a late response must not erase newly typed text or new attachments.
-      consumeComposerSend(clientMessageId, text, uploaded.map(asset => asset.path), reply.value === draftAtSend);
+      consumeComposerSend(clientMessageId, text, uploaded.map(asset => asset.path), reply.value === draftAtSend && quoteAtSend === quote.get());
       // A displaced native draft is recoverable through the same per-session ↑/↓ history as sent
       // composer text. Do not turn that safety copy into a new visible draft or attention message.
       showComposerNotice('');
@@ -3687,7 +3910,7 @@ async function sendInput() {
     if (requestScope.isCurrent(requestToken)) {
       updateSendState();
       autoExpandReply();
-      reply.focus();
+      if (!resend) reply.focus();
     }
   }
 }
@@ -3713,7 +3936,7 @@ function paletteCommands() {
   const LABEL = { autonomy: 'permissions', effort: 'effort', model: 'model', orchestration: 'orchestration' };
   $('#s-settings')?.querySelectorAll('select[data-set]').forEach((sel) => {
     const cur = sel.options[sel.selectedIndex]?.text || '';
-    cmds.push({ name: LABEL[sel.dataset.set] || sel.dataset.set, hint: cur, run: () => { sel.focus(); try { sel.showPicker ? sel.showPicker() : sel.click(); } catch { sel.click(); } } });
+    cmds.push({ name: LABEL[sel.dataset.set] || sel.dataset.set, hint: cur, run: () => { setComposerSettingsOpen(true); sel.focus(); try { sel.showPicker ? sel.showPicker() : sel.click(); } catch { sel.click(); } } });
   });
   const fast = $('#s-settings')?.querySelector('button[data-toggle="fastMode"]');
   if (fast) cmds.push({ name: 'fast', hint: fast.getAttribute('aria-pressed') === 'true' ? 'on' : 'off', run: () => fast.click() });
@@ -3759,7 +3982,7 @@ function syncPalette() {
   paletteItems = matches.length ? matches : [{ name: reply.value.slice(1) || '…', hint: 'send to agent', send: true }];
   paletteSel = 0;
   renderPalette();
-  const r = reply.getBoundingClientRect(); // anchor just above the composer
+  const r = messageBox.getBoundingClientRect(); // anchor just above the composer
   palette.style.left = `${Math.round(r.left)}px`;
   palette.style.width = `${Math.round(r.width)}px`;
   palette.style.bottom = `${Math.round(window.innerHeight - r.top + 6)}px`;
@@ -3790,7 +4013,10 @@ function rememberHistory(text) {
   const t = String(text || '').trim();
   if (t && cmdHistory[cmdHistory.length - 1] !== t) { // dedupe consecutive repeats, like a shell
     cmdHistory.push(t);
-    if (cmdHistory.length > HIST_MAX) cmdHistory = cmdHistory.slice(-HIST_MAX);
+    if (cmdHistory.length > HIST_MAX) {
+      cmdHistory = cmdHistory.slice(-HIST_MAX);
+      if (histIdx !== null) histIdx = Math.max(0, histIdx - 1);
+    }
     try { localStorage.setItem(HIST_KEY, JSON.stringify(cmdHistory)); } catch {}
   }
 }
@@ -3847,7 +4073,8 @@ function renderSendHint() {
   if (!finePointer.matches) { hintEl.hidden = true; return; } // touch: Return = newline, send with the button
   const cmd = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || '') ? '⌘' : 'Ctrl';
   hintEl.hidden = false;
-  hintEl.textContent = enterSends ? '⏎ send · ⇧⏎ newline' : `${cmd}⏎ send · ⏎ newline`;
+  hintEl.setAttribute('aria-pressed', String(enterSends));
+  hintEl.textContent = enterSends ? 'Enter sends · Shift + Enter for a new line' : `${cmd} + Enter sends · Enter for a new line`;
 }
 if (hintEl)
   hintEl.onclick = () => {
@@ -3974,9 +4201,22 @@ reply.addEventListener('keydown', (e) => {
   }
 });
 reply.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== reply) closePalette(); }, 120));
-attachBtns.forEach((btn) => {
-  btn.onclick = () => fileInput.click();
+installTemplates($('#composer-add-menu'), $('#composer-prompts'), fileInput, attachBtns, _sig, () => {
+  updatePopoverSpace();
+  setComposerSettingsOpen(false);
 });
+installPageDrop(shell, _sig, hasFilePayload, transfer => {
+  void addTransfer(transfer);
+  reply.focus();
+}, revealDraft);
+let lastComposerWidth = -1;
+const composerObserver = new ResizeObserver(([entry]) => {
+  if (!entry || entry.contentRect.width === lastComposerWidth) return;
+  lastComposerWidth = entry.contentRect.width;
+  autoExpandReply();
+});
+composerObserver.observe(messageBox);
+_obs.push(composerObserver);
 fileInput.onchange = () => {
   addFiles(fileInput.files);
   fileInput.value = '';
@@ -4028,6 +4268,7 @@ if (finePointer.matches) {
     if (e.target.closest('.jump-latest')) return; // navigation must not open the phone keyboard
     if (terminalScrolling.isTouchScrolling()) return; // a swipe must not open the keyboard
     try { termTextarea?.blur(); } catch {}
+    revealDraft();
     if (document.activeElement !== reply) reply.focus();
   });
 }
@@ -4043,6 +4284,7 @@ addEventListener('keydown', (e) => {
     sendToPane(e.key); // restore the terminal you were using and forward the key to the live pane
     return;
   }
+  revealDraft();
   reply.focus();
   const start = reply.selectionStart ?? reply.value.length;
   const end = reply.selectionEnd ?? reply.value.length;

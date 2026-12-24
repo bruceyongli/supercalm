@@ -48,7 +48,7 @@ import { clearSessionLimit, getSessionLimit, markSessionLimitTriggered, setSessi
 import { buildAgentTimelinePayload } from './agui_session.js';
 import { flagOn } from './flags.js';
 import { claudeSettingsPath, claudeSupportsPromptSnapshot, codexNotifyArg } from './hookcfg.js';
-import { getContext, setContext, generateContext, contextBlock } from './context_doc.js';
+import { getContext, saveContextEdit, generateContext, contextBlock } from './context_doc.js';
 import { preflightSpec, composeTask, getPreflight } from './agents/preflight.js';
 import { retrieveLessons, formatLessons, noteLessonReuse } from './lessons.js';
 import { formatProjectStandards, noteStandardsUsed } from './agents/supervisor/project_memory.js';
@@ -4664,19 +4664,20 @@ route('POST', '/api/project/:id/context', async (req, res, { id: pid }) => {
   const b = await readJson(req).catch(() => ({}));
   const patch = {};
   if (typeof b.doc === 'string') {
-    if (b.doc.length > 20000) return json(res, 413, { error: 'doc too large (max 20000)' });
     patch.doc = b.doc; patch.source = 'manual';
   }
   if ('enabled' in b) patch.enabled = !!b.enabled;
-  json(res, 200, { ok: true, context: setContext(pid, patch) });
+  try { json(res, 200, { ok: true, context: saveContextEdit(pid, patch, b.expectedDoc) }); }
+  catch (e) { json(res, e.status || 500, { error: e.message }); }
 });
 route('POST', '/api/project/:id/context/generate', async (req, res, { id: pid }) => {
   const p = store.getProject(pid);
   if (!p) return json(res, 404, { error: 'no such project' });
   try {
-    json(res, 200, { ok: true, context: await generateContext(p) });
+    const b = await readJson(req);
+    json(res, 200, { ok: true, context: await generateContext(p, { preview: b.preview === true, expectedDoc: b.expectedDoc }) });
   } catch (e) {
-    json(res, 502, { error: 'generate failed: ' + (e?.message || e) });
+    json(res, e.status || 502, { error: 'generate failed: ' + (e?.message || e) });
   }
 });
 

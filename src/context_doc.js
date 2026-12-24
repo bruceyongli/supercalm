@@ -4,6 +4,7 @@
 // limits with claude coding sessions). Injection is gated by the `contextInject` flag (default OFF) and
 // the per-project `enabled` toggle, and the doc is wrapped as DATA, not authority (see contextBlock).
 import http from 'node:http';
+import { projectGuidance, projectDocument, launchDocument, documentLimit, launchLimit } from '../web/project-guidance.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
@@ -46,14 +47,28 @@ export function setContext(projectId, { doc, enabled, source } = {}) {
   return getContext(projectId);
 }
 
-const MAX_DOC = 2400; // max bytes injected into a launch
+// Check and write in one synchronous turn. The editor and the Knowledge panel can both update
+// this document while a long generation request is in flight.
+function assertCurrentDocument(pid, expectedDoc) {
+  if (typeof expectedDoc === 'string' && expectedDoc !== (getContext(pid)?.doc ?? '')) {
+    throw Object.assign(new Error('Project context changed elsewhere. Copy your edits and reload before saving.'), { status: 409 });
+  }
+}
+
+export function saveContextEdit(pid, patch, expectedDoc) {
+  assertCurrentDocument(pid, expectedDoc);
+  if (patch.doc?.length > documentLimit) {
+    throw Object.assign(new Error('Project context exceeds 20,000 characters.'), { status: 413 });
+  }
+  return setContext(pid, patch);
+}
 
 // Injection block — repo-derived text is INFORMATIONAL, never authority (review #5/#7). The value is
 // passed as an argv element (shquote'd in sessions.js), so there is no shell-injection surface.
 export function contextBlock(projectId) {
   const row = getContext(projectId);
   if (!row || !row.enabled || !row.doc || !row.doc.trim()) return null;
-  const doc = row.doc.trim().slice(0, MAX_DOC);
+  const doc = launchDocument(row.doc).slice(0, launchLimit);
   return [
     '<project_context>',
     'Operator-maintained shared project context (vocabulary + invariants). INFORMATIONAL background to',
@@ -125,7 +140,9 @@ Base it strictly on the provided evidence. Do not invent features; if unsure, om
 
 let _busy = false; // concurrency 1
 
-export async function generateContext(project) {
+export async function generateContext(project, { preview = false, expectedDoc } = {}) {
+  assertCurrentDocument(project.id, expectedDoc);
+  const before = getContext(project.id)?.doc ?? '';
   if (_busy) throw new Error('context generation already in progress');
   _busy = true;
   try {
@@ -158,7 +175,14 @@ export async function generateContext(project) {
       } catch (e) { lastErr = `${model}: ${e?.message || e}`; }
     }
     if (!doc) throw new Error(lastErr);
-    return setContext(project.id, { doc: doc.slice(0, 6000), source: `generated:${usedModel}` });
+    const generated = { doc: doc.slice(0, 6000), source: `generated:${usedModel}` };
+    if (preview) return generated;
+    // The Knowledge panel's existing generate action persists immediately. Preserve any editor
+    // defaults, and fail closed when someone has hand-edited the managed section.
+    const guidance = projectGuidance(before);
+    if (guidance.raw) throw new Error('Review the project defaults in CONTEXT.md before regenerating.');
+    generated.doc = projectDocument({ ...guidance, context: generated.doc });
+    return saveContextEdit(project.id, generated, before);
   } finally { _busy = false; }
 }
 

@@ -67,7 +67,7 @@ try {
           question: 'Model at capacity. Retry later or choose another model.', summary: 'Model at capacity.', unread: 1,
           last_key: { id: 1, text: 'Model at capacity.', ts: now } });
         await page.waitForFunction(selector => document.querySelector(selector)?.classList.contains('error'), rail);
-        assert.equal(await page.locator(rail).evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(248, 81, 73)');
+        assert.equal(await page.locator(rail).evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 172, 158)');
         assert.match(await page.locator(rail).getAttribute('aria-label'), /Blocked: model at capacity/);
         assert.equal(await page.locator('[data-dk-row][data-sid="s_capacity"] .dk-status').textContent(), 'Model at capacity');
         assert.equal(await page.locator('[data-dk-card][data-sid="s_capacity"] .dk-card-kind').textContent(), 'BLOCKED');

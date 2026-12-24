@@ -19,6 +19,15 @@ const fixtures = [
   {id:'s_fresh_child',parent_session_id:'s_old_parent',title:'Report layout',project:'Morph',tool:'codex',status:'working',last_activity:now},
   ...Array.from({length:12},(_,i)=>({id:`s_history_${i}`,title:`Historical task ${i}`,project:'Fixture',tool:'codex',status:'exited',last_activity:old})),
 ];
+const projects = [
+  {id:'p_first',name:'Elevate',path:'/fixture/first'},
+  {id:'p_main',name:'Elevate',path:'/fixture/main'},
+  {id:'p_morph',name:'Morph',path:'/fixture/morph'},
+];
+for (const s of fixtures) {
+  if (s.project === 'Elevate') s.project_id = s.id === 's_other' ? 'p_first' : 'p_main';
+  if (s.project === 'Morph') s.project_id = 'p_morph';
+}
 Object.assign(fixtures.find(s=>s.id==='s_history_0'),{status:'error',status_reason:'execution-launch-failed',started_at:now,last_activity:now});
 const resourceIds = [], sends = [], dismissals = [];
 const mime = {'.js':'text/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
@@ -26,6 +35,7 @@ const json = (res, body) => {res.writeHead(200, {'content-type':'application/jso
 const server = createServer(async (req,res) => {
   const url = new URL(req.url,'http://localhost'), path = url.pathname;
   if(path === '/aios/api/phone/home') return json(res,{sessions:fixtures,counts:{working:3,waiting:3,live:6}});
+  if(path === '/aios/api/launch-options') return json(res,{projects,tools:[{id:'codex',label:'Codex',models:[]}]});
   if(path === '/aios/api/version') return json(res,{version:'test',channel:'every'});
   if(path === '/aios/api/auth/status') return json(res,{mode:'cli'});
   const detail=path.match(/^\/aios\/api\/session\/([^/]+)$/);
@@ -72,21 +82,41 @@ try {
       const group=rail.locator('[data-agent-family="s_main"]');
       await group.waitFor({state:'attached'});
       if(width<721)await page.locator('#dk-menu-btn').click();
+      assert.equal(await rail.getAttribute('data-view'),'project');
+      const project=rail.locator('.rail-project').filter({has:page.locator('[data-agent-family="s_main"]')});
+      assert.equal(await project.locator('.rail-project-name').getAttribute('href'),'projects?project=p_main');
+      assert.equal(await project.locator('[data-sid=s_other]').count(),0,'same project name cannot merge separate project IDs');
+      await page.locator('.rail-system').click();
+      const bounds=await page.locator('#rail-system-menu').evaluate(menu=>{
+        const rail=menu.closest('aside').getBoundingClientRect(), box=menu.getBoundingClientRect();
+        return box.width>0 && box.left>=rail.left && box.right<=rail.right && box.top>=rail.top && box.bottom<=rail.bottom;
+      });
+      assert(bounds,'System must remain inside the sidebar');
+      await page.keyboard.press('Escape');
+      assert(await page.locator('#rail-system-menu').isHidden());
+      if(width===390)assert(await page.locator('body').evaluate(el=>el.classList.contains('dk-drawer')),'Escape closes only the topmost panel');
+      await project.locator('summary [data-rail-new]').click();
+      await page.locator('#nl-project').waitFor();
+      assert.equal(await page.locator('#nl-project').inputValue(),'p_main','new session targets the exact registered project');
+      await page.locator('#nl-cancel').click();
+      if(width<721)await page.locator('#dk-menu-btn').click();
       assert.equal(await group.locator('.dk-agent-helpers').getAttribute('open'),null,'helpers collapse by default');
       assert.equal(await group.locator('[data-helper-count]').textContent(),'4 helpers');
       assert.equal(await group.locator('[data-helper-needs]').textContent(),'1 needs you');
       assert.equal(await group.locator('[data-helper-blocked]').textContent(),'1 blocked');
-      assert.equal(await rail.locator(':scope > [data-sid="s_other"]').count(),1,'same project is not grouped');
-      assert.equal(await rail.locator(':scope > [data-agent-family="s_old_parent"]').count(),1,'fresh child keeps a stopped/old parent reachable');
+      assert.equal(await rail.locator('[data-project-rows] > .rail-line [data-sid="s_other"]').count(),1,'same project does not imply an agent family');
+      assert.equal(await rail.locator('[data-project-rows] > [data-agent-family="s_old_parent"]').count(),1,'fresh child keeps a stopped/old parent reachable');
       await page.waitForFunction(()=>document.querySelector('#dk-sessions [data-sid="s_main"] [data-resource="cpu"] .dk-res-value')?.textContent==='6.2%');
       assert(!resourceIds.includes('s_child'),'collapsed helpers do not cause telemetry polling');
-      await group.locator('.dk-agent-helpers > summary').click();
+      await group.locator('[data-helper-count]').click();
       assert.equal(page.url(),base+'?desktop=1','the middle of the group toggles helpers without opening an alert');
       const child=group.locator('[data-dk-sess][data-sid="s_child"]');
       await child.scrollIntoViewIfNeeded();
       await page.waitForFunction(()=>document.querySelector('#dk-sessions [data-sid="s_child"] [data-resource="cpu"] .dk-res-value')?.textContent==='6.2%');
       assert.equal(await child.locator('.dk-agent').textContent(),'claude');
-      assert.match(await child.locator('.dk-sess-l2').innerText(),/Elevate[\s\S]*CPU[\s\S]*6\.2%[\s\S]*RAM[\s\S]*512M[\s\S]*Disk[\s\S]*2G/);
+      await rail.locator('[data-rail-actions="s_child"]').click();
+      assert.match(await page.locator('#rail-session-menu').innerText(),/Elevate[\s\S]*CPU[\s\S]*6\.2%[\s\S]*RAM[\s\S]*512M[\s\S]*Disk[\s\S]*2G/);
+      await page.keyboard.press('Escape');
       assert(await child.locator('.dk-sess-age').textContent());
       await page.evaluate(async()=>{
         window.keptRow=document.querySelector('#dk-sessions [data-sid="s_child"]');
@@ -101,7 +131,7 @@ try {
       assert(await page.evaluate(()=>keptRow===document.querySelector('#dk-sessions [data-sid="s_child"]')),'moving to Stopped retains the row');
       assert.equal(await group.locator('[data-helper-stopped-count]').textContent(),'2');
       assert(await page.evaluate(()=>[...document.querySelectorAll('#dk-sessions .dk-sess-l2')].filter(e=>e.getBoundingClientRect().width).every(e=>e.scrollWidth<=e.clientWidth+1)),'all resource values fit nested rows');
-      await group.locator('.dk-agent-helpers > summary').click();
+      await group.locator('[data-helper-count]').click();
       await page.evaluate(async()=>{const {upsertSession}=await import('/aios/shell.js');upsertSession({id:'s_child',title:'Readable updated name'});});
       assert.equal(await group.locator('.dk-agent-helpers').getAttribute('open'),null,'SSE cannot reopen a collapsed group');
       await group.locator('.dk-agent-helpers > summary').focus();
@@ -149,6 +179,12 @@ try {
       console.log(JSON.stringify({engine:engine.name(),width,grouping:true,metrics:'all retained',nodes:'stable',expansion:'persistent',reply:'exact child',dismiss:'exact report'}));
       await page.goto(base+'session?id=s_child');
       const parentLink=page.locator('#s-title .session-parent-link');await parentLink.waitFor();
+      if(width<=1194){
+        await page.locator('[data-rail-toggle]').click();
+        await rail.locator('[data-sid="s_child"]').waitFor();
+        await page.locator('.dk-drawer-backdrop').click({position:{x:width-8,y:90}});
+        assert(await page.locator('#dk-side').isHidden());
+      }
       assert.equal(await parentLink.getAttribute('href'),'session?id=s_main');
       const header=await parentLink.evaluate(el=>({right:el.getBoundingClientRect().right,container:document.querySelector('#s-title').getBoundingClientRect().right,titleWidth:document.querySelector('#session-title-value').getBoundingClientRect().width}));
       assert(header.right<=header.container && header.titleWidth>0,`parent navigation cannot hide the child title: ${JSON.stringify(header)}`);

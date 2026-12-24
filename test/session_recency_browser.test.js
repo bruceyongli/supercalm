@@ -51,6 +51,7 @@ try {
     page.on('pageerror', error => errors.push(error.message));
     await page.route('https://fonts.**/*', route => route.abort());
     await page.addInitScript(() => { window.EventSource = class { addEventListener() {} close() {} }; });
+    await page.addInitScript(() => localStorage.setItem('aios.rail.group.v1', 'recent'));
     await page.goto(base + '?desktop=1');
     try { await page.locator('#dk-older-needs:not([hidden])').waitFor({ timeout: 10000 }); }
     catch (error) { throw new Error(JSON.stringify({ errors, content: await page.evaluate(() => document.querySelector('#view')?.innerText || document.title) }) + '\n' + error.message); }
@@ -108,7 +109,7 @@ try {
     });
     await page.locator('#dk-cards [data-sid="s_old"]').waitFor();
     assert.equal(await page.locator('#dk-cards [data-sid="s_old"] textarea').inputValue(), 'Keep this draft when a fresh report arrives.', 'promoting a card preserves its draft and focus');
-    assert.equal(await page.locator('#dk-sessions > [data-sid="s_old"]').count(), 1, 'new reports promote sidebar and Needs You together');
+    assert.equal(await page.locator('#dk-sessions > .rail-line [data-sid="s_old"]').count(), 1, 'new reports promote sidebar and Needs You together');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     await page.close();
   }

@@ -10,10 +10,10 @@ import { groupedModelOptions } from './model-select.js';
 import { attentionCopy, cleanAttentionText } from './attention-preview.js';
 import { observeOnTheGoNeeds } from './on-the-go.js';
 import { renderGroupedSessionList } from './session-groups.js';
-import { resourceLineHtml, mountSessionResources } from './session-resources.js';
+import { resourceLineHtml, mountSessionResources, compareSessionResources } from './session-resources.js';
 import { sessionIndicator, sessionsByStatus } from './session-indicator.js';
 import { providerIssueInfo } from './provider-issue.js';
-import { needsSessionAttention, isLiveSession } from './session-family.js';
+import { needsSessionAttention, isLiveSession, sessionFamilies } from './session-family.js';
 import { splitSessionRecency } from './session-recency.js';
 import { bindPrompts, jumpOrder, reportKind, sessionMatch } from './workspace-actions.js';
 
@@ -85,6 +85,7 @@ function normalizeSession(s) {
   if (!s?.id) return null;
   const out = {};
   for (const [k, v] of Object.entries(s)) if (v !== undefined) out[k] = v;
+  if (s.project?.id) out.project_id = s.project.id;
   if (Object.hasOwn(s, 'project')) out.project = typeof s.project === 'object' ? (s.project?.name || '') : (s.project || '');
   return out;
 }
@@ -319,8 +320,146 @@ function reconcileKeyed(container, specs) {
   });
 }
 
+// The SPA owns the compact project rail. Other shell consumers keep the existing recent list.
+const RAIL_GROUP_KEY = 'aios.rail.group.v1';
+let railGroup = 'project', railFilter = 'all', railFamily = null, lastRailSelection = '';
+try { if (localStorage.getItem(RAIL_GROUP_KEY) === 'recent') railGroup = 'recent'; } catch {}
+
+function revealRailSelection() {
+  const scroll = $('#rail-scroll');
+  const selected = scroll?.querySelector('[data-dk-sess][aria-current]');
+  if (!selected || !scroll.clientHeight) return;
+  const box = scroll.getBoundingClientRect(), row = selected.getBoundingClientRect();
+  if (row.top < box.top) scroll.scrollTop -= box.top - row.top + 4;
+  else if (row.bottom > box.bottom) scroll.scrollTop += row.bottom - box.bottom + 4;
+}
+
+function mountRail(side) {
+  const scroll = $('#rail-scroll');
+  if (!side || !scroll) return;
+  let owner, menu;
+  function close(restore = false) {
+    if (!owner) return;
+    menu.hidden = true;
+    owner.setAttribute('aria-expanded', 'false');
+    if (restore && owner.isConnected) owner.focus({ preventScroll: true });
+    owner = menu = null;
+  }
+  function position() {
+    if (!owner) return;
+    if (!owner.isConnected || !owner.offsetWidth) return close();
+    const bounds = side.getBoundingClientRect(), target = owner.getBoundingClientRect();
+    const below = bounds.bottom - target.bottom - 10, above = target.top - bounds.top - 10;
+    const up = owner.matches('.rail-system') || (below < menu.scrollHeight && above > below);
+    menu.style.maxHeight = `${Math.max(0, up ? above : below)}px`;
+    menu.style.top = `${up ? target.top - bounds.top - menu.offsetHeight - 3 : target.bottom - bounds.top + 3}px`;
+  }
+  function sessionActions(id) {
+    const session = sessionsById.get(id);
+    if (!session) return false;
+    const family = sessionFamilies(home.sessions).find(f => f.members.some(s => s.id === id));
+    const parent = family?.root;
+    const title = [session.project, session.tool, session.execution_node].filter(Boolean).join(' / ');
+    const link = sid => `session?id=${encodeURIComponent(sid)}`;
+    const helpers = parent?.id === id ? family.helpers : [];
+    const needs = helpers.filter(s => needsSessionAttention(s) && !sessionIndicator(s).blocked);
+    const isCurrent = new URLSearchParams(location.search).get('id') === id;
+    menu.innerHTML = `<div class="rail-preview"><b>${esc(railTitle(session))}</b><span>${esc(title)}</span>
+      <span>${esc(sessionIndicator(session).label)} · ${esc(fmtAgo(session.last_activity))}</span>
+      ${resourceLineHtml()}</div><hr>
+      <a href="${link(id)}">${isCurrent ? 'Back to conversation' : 'Open session'}</a>
+      <button type="button" data-rail-pin="${esc(id)}">${pinLabel(id)}</button>
+      ${session.project_id ? `<a href="projects?project=${encodeURIComponent(session.project_id)}">Project settings</a>` : ''}
+      ${parent && parent.id !== id ? `<a href="${link(parent.id)}">Parent session</a>` : ''}
+      ${helpers.length ? `<button type="button" data-rail-family="${esc(id)}" data-rail-filter="all">All helpers <span>${helpers.length}</span></button>` : ''}
+      ${needs.length ? `<button type="button" data-rail-family="${esc(id)}" data-rail-filter="needs">Needs you <span>${needs.length}</span></button>` : ''}
+      <button type="button" data-rail-compare>Compare resources</button>
+      ${isCurrent && $('#session-title-value') ? '<button type="button" data-rail-rename>Rename session</button>' : ''}`;
+    menu.dataset.resourceId = id;
+    return true;
+  }
+  function open(button, keyboard) {
+    if (button === owner) return close(true);
+    close();
+    owner = button;
+    menu = document.getElementById(button.getAttribute('aria-controls'));
+    if (button.dataset.railActions && !sessionActions(button.dataset.railActions)) return close();
+    owner.setAttribute('aria-expanded', 'true');
+    menu.hidden = false;
+    if (button.dataset.railActions) railResources?.refresh();
+    menu.scrollTop = 0;
+    position();
+    if (keyboard) menu.querySelector('a,button')?.focus({ preventScroll: true });
+  }
+  side.addEventListener('click', event => {
+    const button = event.target.closest('a,button');
+    if (!button) return;
+    if (button.hasAttribute('data-rail-menu')) return open(button, !event.detail);
+    const data = button.dataset;
+    close(menu?.contains(button) && button.tagName === 'BUTTON');
+    if (data.railNew) return openLaunch({ projectId: data.railNew, fromRail: true });
+    if ('railAdd' in data) return openLaunch({ newProject: true });
+    if ('railCompare' in data) {
+      compareSessionResources(sessionFamilies(home.sessions).filter(f => f.live.length), railTitle);
+      return;
+    }
+    if ('railRename' in data) {
+      document.body.classList.remove('dk-drawer');
+      window.dispatchEvent(new CustomEvent('aios:rename-session'));
+    }
+    if (data.railPin) togglePin(data.railPin);
+    if (data.railGroup || data.railFilter) {
+      if (data.railGroup) {
+        railGroup = data.railGroup;
+        try { localStorage.setItem(RAIL_GROUP_KEY, railGroup); } catch {}
+      }
+      railFilter = data.railFilter || 'all';
+      railFamily = data.railFamily || null;
+      scroll.scrollTop = 0;
+      renderSide();
+      if (railFilter === 'all' && !railFamily) revealRailSelection();
+      if (!event.detail) (side.querySelector('.rail-back') || side.querySelector('.rail-view'))?.focus();
+    }
+  });
+  side.addEventListener('contextmenu', event => {
+    const row = event.target.closest('.rail-line');
+    if (!row || event.shiftKey) return;
+    event.preventDefault();
+    open(row.querySelector('[data-rail-actions]'), false);
+  });
+  scroll.addEventListener('scroll', () => { if (owner?.dataset.railActions) close(); }, { passive: true });
+  window.addEventListener('resize', position);
+  window.addEventListener('aios:navigate', () => {
+    close(); railFilter = 'all'; railFamily = null;
+    document.body.classList.remove('dk-drawer');
+    renderSide();
+  });
+  document.addEventListener('pointerdown', event => {
+    if (owner && !menu.contains(event.target) && !owner.contains(event.target)) close();
+  }, true);
+  document.addEventListener('focusin', event => {
+    if (owner && !menu.contains(event.target) && !owner.contains(event.target)) close();
+  });
+  document.addEventListener('keydown', event => {
+    if (owner && event.key === 'Escape' && !event.isComposing) {
+      event.preventDefault(); event.stopPropagation(); close(true);
+    }
+  });
+}
+
+function updateSidebarTrigger(button, expanded) {
+  const count = needsYou().length;
+  const summary = count === 1 ? '1 session needs attention' : count + ' sessions need attention';
+  button.dataset.count = count ? String(count) : '';
+  button.setAttribute('aria-expanded', String(expanded));
+  button.setAttribute('aria-label', button.title = (expanded ? 'Hide sidebar' : 'Show sidebar') + (count ? ' · ' + summary : ''));
+}
+
 function renderSide() {
+  const trigger = $('[data-rail-toggle]');
+  if (trigger) updateSidebarTrigger(trigger, trigger.getAttribute('aria-expanded') === 'true');
   if (!$('#dk-counters')) return; // page without the shell mounted
+  const workspace = !!$('#rail-scroll');
   const c = home.counts || {};
   const onHome = /\/(?:aios\/)?(?:index\.html)?$/.test(location.pathname);
   const activeFilter = onHome ? new URLSearchParams(location.search).get('status') : '';
@@ -336,8 +475,13 @@ function renderSide() {
   if (badge) {
     const { recent, older } = splitSessionRecency(needsYou());
     badge.hidden = !recent.length && !older.length;
-    badge.textContent = recent.length ? `${recent.length} recent` : `${older.length} older`;
+    badge.textContent = workspace ? String(recent.length || older.length) : recent.length ? `${recent.length} recent` : `${older.length} older`;
     badge.title = `Needs you: ${recent.length} in the last 24 hours, ${older.length} older`;
+    if (workspace) {
+      const inbox = badge.closest('a');
+      inbox.title = `Inbox · ${badge.title}`;
+      inbox.setAttribute('aria-label', inbox.title);
+    }
   }
   const cur = new URLSearchParams(location.search).get('id');
   // Live tasks own the rail. Their parent remains reachable even if it stopped, and stopped helpers
@@ -352,16 +496,41 @@ function renderSide() {
       <span class="dk-sess-l1"><i class="dk-dot ${sessionIndicator(s).dot}" role="img" aria-label="${esc(sessionIndicator(s).detail)}" title="${esc(sessionIndicator(s).detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
       <span class="dk-sess-l2">${s.project ? `<span class="dk-sess-proj" title="${esc(s.project)}">${esc(s.project)}</span>` : ''}${resourceLineHtml()}</span>
     </a>` });
+  if (workspace) {
+    const filtered = railFilter !== 'all' || !!railFamily;
+    $('#dk-sessions').dataset.view = filtered ? 'filtered' : railGroup;
+    $('#rail-view-label').textContent = railGroup === 'project' ? 'By project' : 'Recent';
+    $('#dk-proj-plus').hidden = filtered || railGroup !== 'project';
+    $('#rail-needs-count').textContent = home.sessions.filter(needsSessionAttention).length;
+    $('#rail-pin-count').textContent = home.sessions.filter(s => isLiveSession(s) && pins.has(s.id)).length;
+    for (const button of document.querySelectorAll('[data-rail-group]')) button.setAttribute('aria-pressed', String(button.dataset.railGroup === railGroup));
+    for (const button of document.querySelectorAll('#rail-filter-menu [data-rail-filter]')) button.setAttribute('aria-pressed', String(!railFamily && button.dataset.railFilter === railFilter));
+    $('[aria-controls="rail-filter-menu"]').classList.toggle('active', !!activeFilter || filtered);
+  }
   renderGroupedSessionList($('#dk-sessions'), home.sessions || [], {
+    groupBy: workspace ? railGroup : null, filter: railFilter, familyId: railFamily,
+    onHelperFilter(family, filter) {
+      railFamily = family;
+      railFilter = filter;
+      $('#rail-scroll').scrollTop = 0;
+      renderSide();
+      $('#dk-sessions .rail-back')?.focus({ preventScroll: true });
+    },
+    projects: hasSessionSnapshot ? stateCache?.projects || [] : [],
     rowSpec: railSpec, patchRow: patchRailSession, mode: 'rail', activeId: cur, pins,
   });
+  if (workspace) {
+    const active = $('#dk-sessions [aria-current]')?.dataset.sid || '';
+    if (active && active !== lastRailSelection) revealRailSelection();
+    lastRailSelection = active;
+  }
   railResources?.refresh();
   // Footer = the important stuff only (operator): the running build (version, was the hostname) + the
   // REAL auth mode (fetched below; the old chip was a hardcoded green "proxy" dot). The wall clock is
   // gone — the OS shows the time.
   const am = authMode; // fetched once per page (fetchAuthMode below); null until known
   const chip = am == null ? '' : am.badge;
-  $('#dk-foot').innerHTML = `<button class="dk-version" type="button" data-aios-update data-aios-version title="Check for an app update">${appVersion ? 'v' + esc(appVersion) : esc(location.hostname)}</button><span class="dk-foot-sp"></span><span class="dk-foot-proxy">${chip}</span>`;
+  if (!$('#dk-foot .dk-version')) $('#dk-foot').innerHTML = `<button class="dk-version" type="button" data-aios-update data-aios-version title="Check for an app update">${appVersion ? 'v' + esc(appVersion) : esc(location.hostname)}</button><span class="dk-foot-sp"></span><span class="dk-foot-proxy">${chip}</span>`;
 }
 
 // Auth-mode footer chip: one fetch per page load (a footer status, not a live feed). proxy (external
@@ -512,7 +681,12 @@ export function getLaunchOptions({ refresh = false } = {}) {
   if (!refresh && stateCache && Date.now() - launchOptionsAt < 30000) return Promise.resolve(stateCache);
   if (launchOptionsPromise) return launchOptionsPromise;
   const revision = deviceRevision;
-  launchOptionsPromise = api('api/launch-options').then((r) => { stateCache = r; launchOptionsAt = revision === deviceRevision ? Date.now() : 0; return r; })
+  launchOptionsPromise = api('api/launch-options').then((r) => {
+    stateCache = r;
+    launchOptionsAt = revision === deviceRevision ? Date.now() : 0;
+    if (hasSessionSnapshot && $('#rail-scroll')) renderSide();
+    return r;
+  })
     .catch(() => refresh ? null : stateCache).finally(() => { launchOptionsPromise = null; });
   return launchOptionsPromise;
 }
@@ -535,6 +709,9 @@ export async function openLaunch(opts = {}) {
   const devices = (stateCache.executionDevices || [{ id: 'local', label: 'This Mac', online: true }]).filter(d => d.launchable !== false);
   const review = opts.review;
   const handoff = opts.handoff;
+  if (opts.fromRail && !projects.some(p => p.id === opts.projectId)) {
+    m.remove(); toast('This project is unavailable. Open the project catalog to check it.'); return;
+  }
   if ((handoff || opts.tool) && (!projects.some(p => p.id === opts.projectId) || !devices.some(d => d.id === opts.device && d.online) || !tools.some(t => t.id === opts.tool))) {
     m.remove(); toast('The selected project, device or agent is unavailable. No session started.'); return;
   }
@@ -657,9 +834,7 @@ export async function openLaunch(opts = {}) {
     q('#nl-ref').value = review.branch || '';
     q('#nl-example').hidden = true;
     q('#nl-go').textContent = 'Launch review';
-    q('#nl-task').value = /^zh\b/i.test(navigator.language)
-      ? '独立审查指定版本已提交的改动。先核实目标、比较基线和实际提交号。若目标不可用或基线不清楚，先询问，不要改审当前分支。按影响列出问题、文件行号和遗漏的测试。不要修改、提交或部署。'
-      : 'Independently review the committed changes. Verify the requested ref, base and exact commit first. If unavailable or ambiguous, ask; do not substitute the current branch. Prioritize concrete issues with file and line references and missing tests. Do not edit, commit or deploy.';
+    q('#nl-task').value = 'Independently review the committed changes. Verify the requested ref, base and exact commit first. If anything is unclear, ask before choosing another branch. Prioritize concrete issues with file and line references and missing tests. Do not edit, commit or deploy.';
   }
   if (opts.tool) {
     q('#nl-device').value = opts.device;
@@ -743,7 +918,10 @@ export async function openLaunch(opts = {}) {
       if (isNew && q('#nl-kb').checked) body.kb = true;
       const r = await api('api/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       if (!r?.id) throw new Error(r?.error || 'launch failed');
-      if (isNew) launchOptionsAt = 0;
+      if (isNew) {
+        launchOptionsAt = 0;
+        void getLaunchOptions({ refresh: true });
+      }
       upsertSession(r);
       if (!m.isConnected || opts.signal?.aborted) return;
       closeLaunch();
@@ -789,13 +967,48 @@ export async function refreshHome() {
 // main content there). `activeNav` marks the matching SYSTEM/Inbox nav row active.
 export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
   onData = cb;
-  window.addEventListener('aios:navigate', renderSide);
+  if ($('#rail-scroll')) mountRail($('#dk-side'));
+  else window.addEventListener('aios:navigate', renderSide);
   if (activeNav) for (const a of document.querySelectorAll('.dk-nav-item')) a.classList.toggle('active', a.dataset.nav === activeNav);
   // One persisted transition owns every collapse entry point (button, restore tab, shortcut). CSS turns
   // this class into --rail-width:0, so every geometry consumer releases the space together.
   const COLLAPSE_KEY = 'aios.rail.collapsed';
-  const setCollapsed = (v) => { document.body.classList.toggle('dk-collapsed', v); try { localStorage.setItem(COLLAPSE_KEY, v ? '1' : '0'); } catch {} };
+  const compactSession = () => document.body.classList.contains('session-page') && matchMedia('(max-width:1194px)').matches;
+  const useDrawer = () => compactSession() || matchMedia('(max-width:720px)').matches;
+  let wasExpanded = false;
+  const syncToggle = () => {
+    const expanded = useDrawer() ? document.body.classList.contains('dk-drawer') : !document.body.classList.contains('dk-collapsed');
+    for (const button of document.querySelectorAll('[data-rail-toggle], #dk-menu-btn')) {
+      updateSidebarTrigger(button, expanded);
+    }
+    const side = $('#dk-side');
+    if (side) side.inert = !expanded;
+    if (expanded && !wasExpanded) revealRailSelection();
+    wasExpanded = expanded;
+  };
+  const setDrawer = v => {
+    document.body.classList.toggle('dk-drawer', v);
+    syncToggle();
+    if (v) $('#dk-cmdk-row')?.focus({ preventScroll: true });
+  };
+  const setCollapsed = (v) => {
+    if (useDrawer()) return setDrawer(!v);
+    document.body.classList.toggle('dk-collapsed', v);
+    try { localStorage.setItem(COLLAPSE_KEY, v ? '1' : '0'); } catch {}
+    syncToggle();
+  };
+  const toggleRail = () => useDrawer() ? setDrawer(!document.body.classList.contains('dk-drawer')) : setCollapsed(!document.body.classList.contains('dk-collapsed'));
   try { document.body.classList.toggle('dk-collapsed', localStorage.getItem(COLLAPSE_KEY) === '1'); } catch {}
+  document.addEventListener('click', event => { if (event.target.closest('[data-rail-toggle]')) toggleRail(); });
+  window.addEventListener('resize', () => {
+    if (!useDrawer()) document.body.classList.remove('dk-drawer');
+    syncToggle();
+  });
+  window.addEventListener('aios:navigate', () => requestAnimationFrame(syncToggle));
+  const railObserver = new MutationObserver(syncToggle);
+  railObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  if ($('#view')) railObserver.observe($('#view'), { childList: true });
+  requestAnimationFrame(syncToggle);
   document.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || document.querySelector('dialog[open]')) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !$('#dk-launch')) {
@@ -804,7 +1017,7 @@ export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
     // Documented session shortcut: Cmd/Ctrl+\ toggles the same persisted collapse path as the buttons.
     if (document.body.classList.contains('session-page') && (e.metaKey || e.ctrlKey) && (e.code === 'Backslash' || e.key === '\\')) {
       e.preventDefault();
-      setCollapsed(!document.body.classList.contains('dk-collapsed'));
+      toggleRail();
       return;
     }
     if ($('#dk-palette') && !$('#dk-palette').hidden) {
@@ -837,7 +1050,11 @@ export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
   const shortcut = $('#dk-cmdk-row kbd');
   if (shortcut && !/Mac|iPhone|iPad/.test(navigator.platform)) shortcut.textContent = 'Ctrl K';
   $('#dk-palette')?.addEventListener('click', (e) => { if (e.target === $('#dk-palette')) closePalette(); });
-  const cmdk = $('#dk-cmdk-row'); if (cmdk) cmdk.onclick = openPalette;
+  const cmdk = $('#dk-cmdk-row');
+  if (cmdk) {
+    cmdk.onclick = openPalette;
+    cmdk.title = `Search sessions and commands · ${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}`;
+  }
   const sessPlus = $('#dk-sess-plus'); // the "+" on the Sessions nav opens the launcher (don't navigate)
   if (sessPlus) sessPlus.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openLaunch(); };
   // Prefetch a session's story on hover so opening it paints instantly (delegated — the list re-renders).
@@ -864,7 +1081,10 @@ export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
   // discoverable one-tap route to the phone companion (mirrors the phone view's "Desktop site" link).
   // Phone view always opens the triage inbox. Individual phone cards return to the canonical responsive
   // session with `from=phone`, where the shared Back control returns here.
-  // The phone-companion route lives in the drawer's SYSTEM nav (`.dk-nav-phone`, ≤720 only) — the old
+  // Classic is a separate HTML document. An absolute href bypasses the SPA's same-route query update.
+  const classic = $('#dk-side [data-rail-classic]');
+  if (classic) classic.href = new URL('./?classic=1', document.baseURI).href;
+  // The phone-companion route lives in the drawer's System nav (`.dk-nav-phone`) — the old
   // floating bottom-right pill sat OVER table values / provider controls at every scroll end (judge-
   // blocking twice). A nav row can't cover content.
   document.querySelectorAll('.dk-nav-phone').forEach((pv) => {
@@ -873,16 +1093,20 @@ export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
   // Mobile drawer controls (SYSTEM pages / desktop dashboard on a phone): a ☰ button opens the off-canvas
   // sidebar, a backdrop or any nav tap closes it. CSS gates visibility to ≤720px non-session pages.
   if (!document.getElementById('dk-menu-btn')) {
-    const setDrawer = (v) => document.body.classList.toggle('dk-drawer', v);
     const mb = document.createElement('button');
     mb.id = 'dk-menu-btn'; mb.className = 'dk-menu-btn'; mb.type = 'button';
     mb.setAttribute('aria-label', 'Open menu'); mb.textContent = '☰';
-    mb.onclick = () => setDrawer(!document.body.classList.contains('dk-drawer'));
+    mb.onclick = toggleRail;
     const bd = document.createElement('div'); bd.className = 'dk-drawer-backdrop';
     bd.onclick = () => setDrawer(false);
     document.body.appendChild(mb); document.body.appendChild(bd);
     document.querySelector('.dk-side')?.addEventListener('click', (e) => { if (e.target.closest('a,[data-nav]')) setDrawer(false); });
-    window.addEventListener('keydown', (e) => { if (e.key === 'Escape') setDrawer(false); });
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !e.defaultPrevented && document.body.classList.contains('dk-drawer') && !document.querySelector('dialog[open]')) {
+        setDrawer(false);
+        $(compactSession() ? '[data-rail-toggle]' : '#dk-menu-btn')?.focus({ preventScroll: true });
+      }
+    });
   }
   load();
   // Open the live-update stream immediately for interactive users. It is a permanent in-flight request,

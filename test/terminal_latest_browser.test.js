@@ -73,6 +73,7 @@ try {
       if (!alternate) assert.equal(result.lines[0], 'Saved history');
       assert.ok(terminalSnapshot('a\r\n\r\n', alternate).endsWith('a\r\n'), 'preserve a real blank last row');
       await page.locator('.workspace-tabs [data-mode="terminal"]').click();
+      if (await page.locator('#reply').isHidden()) await page.locator('#term-draft').click();
       await page.locator('#reply').fill('Keep this unsent draft.');
       await page.evaluate(() => {
         document.activeElement.blur();

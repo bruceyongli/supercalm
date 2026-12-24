@@ -2,6 +2,7 @@
 // against the raw terminal. DOM contract + exact tokens from the handoff's spec.tokens.json;
 // verify_story_view.mjs asserts them. Events come from GET api/session/:id/story (src/story.js).
 import { api, renderMarkdown, renderLinkedText } from './common.js';
+import { markdownChartValues, markdownCodeHtml } from './markdown-inline.js';
 import { localFilePath, isFileReference } from './file-reference.js';
 import { unlockAudio } from './tts-player.js';
 import { requestStory, interruptedStoryRequest } from './story-request.js';
@@ -26,6 +27,8 @@ let refreshFlight = null;
 let storyGeneration = 0;
 let storyAbort = new AbortController();
 let mountSignal = null;
+let actionListeners = null;
+let sessionState = null;
 let liveUpdates = null;
 let catchup = null;
 let catchupFlight = null;
@@ -192,7 +195,7 @@ function restoreScrollPreference() {
   } catch {}
 }
 function visibleFeed(feed) { return feed?.isConnected && !panelEl?.hidden && feed.clientHeight > 0; }
-const READING_BLOCKS = '.story-body p, .story-body li, .story-body pre, .story-body h1, .story-body h2, .story-body h3, .story-body h4, .story-body tr, .story-body figure, .story-shot-wrap';
+const READING_BLOCKS = '.story-body p, .story-body li, .story-body pre, .story-body h1, .story-body h2, .story-body h3, .story-body h4, .story-body tr, .story-body .story-chart-line, .story-body figure, .story-shot-wrap';
 const blockText = element => normText(element.textContent).slice(0, 160);
 function captureFeedAnchor(feed) {
   const top = feed.getBoundingClientRect().top + feed.clientTop;
@@ -345,7 +348,7 @@ function restoreStoryVideoState() {
 function fmtClock(ts) {
   if (!ts) return '';
   const d = new Date(ts);
-  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 }
 
 function resolvesFailure(event) {
@@ -378,14 +381,9 @@ function rollup(evs) {
   if (mins) parts.push(mins >= 90 ? `${Math.round(mins / 6) / 10} hr active` : `${mins} min active`);
   if (files.size) parts.push(`${files.size} file${files.size > 1 ? 's' : ''} touched this round`);
   if (fails) parts.push(`${fails} snag${fails > 1 ? 's' : ''} this round`);
-  else if (checks) parts.push('checks green');
+  else if (checks) parts.push(`${checks} check${checks > 1 ? 's' : ''} this round`);
   if (asks.length) parts.push(`${asks.length} question${asks.length > 1 ? 's' : ''} for you`);
-  // Fallback for very young sessions: "session starting" only while actually working — a session
-  // that already reported and sits Waiting must not claim it's starting (E2E finding #4).
-  return parts.join(' · ')
-    || (mins ? `${mins} min active · working`
-      : working ? 'session starting'
-        : evs.some((e) => e.kind === 'report') ? 'report in — waiting for you' : 'waiting for you');
+  return parts.join(' · ');
 }
 
 function stepsBodyHtml(steps) {
@@ -458,7 +456,7 @@ function askHtml(ev) {
 // One report entry point into the same interactive Voice Assistant used by Needs You and PWA.
 function listenRowHtml(ev) {
   if (ev.kind !== 'report' || !String(ev.body || ev.text || '').trim()) return '';
-  return `<div class="story-listen-row"><button type="button" class="story-listen" data-story-listen data-evkey="${esc(evKey(ev))}" title="Explain this report and ask follow-up questions">▶ Explain</button></div>`;
+  return `<button type="button" class="story-listen" data-story-listen data-evkey="${esc(evKey(ev))}" title="Explain this report and ask follow-up questions">${storyIcon('listen')}Listen</button>`;
 }
 
 // A compact outcome entry point, not a second transcript. It appears only on events that can prove,
@@ -495,6 +493,251 @@ async function onListenTap(key) {
   if (sid !== selectedSession || explainingSession !== selectedSession) return;
   stopVoiceMode();
   await startVoiceMode({ focusSessionId: selectedSession, source: 'session-explain', reportTs: Number(ev.ts) || null });
+}
+
+// Story message tools are delegated once per mount. A selected excerpt belongs to
+// a single rendered row. Never send it to another session after navigation.
+const storyIcons = {
+  copy: 'M9 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM16 4V3a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h1',
+  markdown: 'M3 5h18q1 0 1 1v12q0 1-1 1H3q-1 0-1-1V6q0-1 1-1ZM5.5 15V9l3 4 3-4v6M17 9v6l-2-2m2 2 2-2',
+  quote: 'M4 5h6v7l-4 6H4l2-6H4zM14 5h6v7l-4 6h-2l2-6h-2z',
+  fork: 'M6 3v12m0 0a3 3 0 1 1 0 6 3 3 0 0 1 0-6Zm2 1c0-6 10-1 10-7m0 0a3 3 0 1 1 0-6 3 3 0 0 1 0 6Z',
+  resend: 'M3 10a9 9 0 1 1 1 7M3 4v6h6',
+  read: 'm1.7 12.5 5 5L18 6.3m-8.4 8.3 3 2.9L23 7',
+  checks: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7.5 12l3 3L17 8',
+  code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+  listen: 'M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v7H5a2 2 0 0 1-2-2zM21 13h-4v7h2a2 2 0 0 0 2-2z',
+  download: 'M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4',
+  next: 'm9 6 6 6-6 6',
+};
+function storyIcon(name, size = 16) {
+  return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${storyIcons[name]}"/></svg>`;
+}
+
+function messageButton(action, label) {
+  return `<button type="button" data-story-action="${action}" aria-label="${label}" title="${label}">${storyIcon(action)}</button>`;
+}
+
+function messageTools(ev, state) {
+  const text = ev.body || ev.text;
+  // Fallback rows may be shortened display previews, not the original prompt.
+  const canResend = ev.kind === 'you' && !ev.indent && !ev._echo && storySource === 'transcript'
+    && (!state || state === 'read') && !ev.chips?.includes('attachments')
+    && (text || ev.attachments?.length)
+    && (!ev.images?.length || ev.images.every(name => ev.attachments?.some(file => file.path.split('/').at(-1) === name)));
+  return `<div class="story-tools" role="group" aria-label="Message actions">
+    <time class="story-ts">${fmtClock(ev.ts)}</time>
+    ${text ? messageButton('copy', 'Copy plain text') + messageButton('markdown', 'Copy Markdown')
+      + messageButton('quote', 'Quote in reply') + messageButton('fork', 'New session with context') : ''}
+    ${canResend ? messageButton('resend', 'Send this message again') : ''}
+  </div>`;
+}
+
+function plainMessage(body) {
+  const copy = body.cloneNode(true);
+  copy.querySelectorAll('.story-code-head,.story-chart,.story-table-head,.story-video-preview,.story-imgs,.story-chips,.story-sendstate').forEach(el => el.remove());
+  for (const input of copy.querySelectorAll('input[type="checkbox"]')) input.replaceWith(input.checked ? '[x]' : '[ ]');
+  for (const cell of copy.querySelectorAll('tr > :not(:last-child)')) cell.after('\t');
+  for (const li of copy.querySelectorAll('li')) li.prepend(li.parentElement.tagName === 'OL' ? `${Array.prototype.indexOf.call(li.parentElement.children, li) + 1}. ` : '• ');
+  for (const el of copy.querySelectorAll('li,tr,blockquote,p,h1,h2,h3,h4,h5,h6,pre,br')) el.after('\n');
+  return copy.textContent.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+async function copyStoryText(button, text) {
+  const notice = button.closest('.story-panel')?.querySelector('[data-story-notice]');
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } else {
+      const field = document.createElement('textarea');
+      field.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+      field.value = text;
+      document.body.append(field);
+      try { field.select(); copied = document.execCommand('copy'); }
+      finally { field.remove(); button.focus({ preventScroll: true }); }
+    }
+  } catch { /* A denied clipboard must never claim success. */ }
+  if (!notice?.isConnected) return;
+  notice.textContent = copied ? 'Copied' : 'Could not copy. Select the text and copy it manually.';
+  clearTimeout(notice.timer);
+  notice.timer = setTimeout(() => { notice.textContent = ''; }, 2200);
+}
+
+function bindStoryActions(panel, sessionId, signal) {
+  const selectionTools = () => panel.querySelector('.story-selection');
+  const options = { signal };
+  let selection = null;
+  function closeSelection() {
+    selection = null;
+    const bar = selectionTools();
+    if (bar) bar.hidden = true;
+  }
+  function revealSelection() {
+    const selected = window.getSelection();
+    const bar = selectionTools();
+    if (!bar || !selected?.rangeCount || selected.isCollapsed || panel.hidden) return closeSelection();
+    const range = selected.getRangeAt(0);
+    const node = range.startContainer;
+    const body = (node.nodeType === 1 ? node : node.parentElement)?.closest('.story-body');
+    if (!body || !panel.contains(body) || !body.contains(range.endContainer)) return closeSelection();
+    const text = selected.toString();
+    if (!text.trim()) return closeSelection();
+    selection = { row: body.closest('[data-story-key]'), text };
+    const rect = range.getBoundingClientRect(), container = panel.getBoundingClientRect();
+    bar.hidden = false;
+    const x = (rect.left + rect.right - bar.offsetWidth) / 2 - container.left;
+    const y = rect.top - container.top - bar.offsetHeight - 6;
+    bar.style.left = `${Math.max(4, Math.min(x, container.width - bar.offsetWidth - 4))}px`;
+    bar.style.top = `${Math.max(4, Math.min(y > 0 ? y : rect.bottom - container.top + 6, container.height - bar.offsetHeight - 4))}px`;
+  }
+  document.addEventListener('selectionchange', revealSelection, options);
+  panel.addEventListener('scroll', closeSelection, { capture: true, signal });
+  window.addEventListener('resize', closeSelection, options);
+  window.addEventListener('aios:story-find', e => {
+    if (e.detail?.sessionId === sessionId) panel.querySelector('.story-feed')?.toggleFind();
+  }, options);
+  panel.addEventListener('pointerdown', e => {
+    if (e.target.closest('.story-selection button')) e.preventDefault();
+  }, options);
+  panel.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && selection) closeSelection();
+  }, options);
+  panel.addEventListener('click', e => {
+    const target = e.target;
+    const row = target.closest('[data-story-key]');
+    if (target.closest('[data-copy-code]')) {
+      const block = target.closest('.story-code');
+      void copyStoryText(target, block.querySelector('code').textContent);
+      return;
+    }
+    const tableView = target.closest('[data-table-view]');
+    if (tableView) {
+      const wrapper = tableView.closest('.story-table');
+      wrapper.querySelector('.story-table-scroll').hidden = tableView.dataset.tableView !== 'table';
+      wrapper.querySelector('.story-chart').hidden = tableView.dataset.tableView !== 'chart';
+      for (const button of wrapper.querySelectorAll('[data-table-view]')) button.setAttribute('aria-pressed', String(button === tableView));
+      return;
+    }
+    const detail = target.closest('[data-report-action]');
+    if (detail) { toggleReportDetail(row, detail); return; }
+    const button = target.closest('[data-story-action]');
+    if (!button) {
+      if (row && !selection && !target.closest('button,a,summary,input,video,select,textarea,[tabindex]:not([data-story-key])')) row.focus({ preventScroll: true });
+      return;
+    }
+    const selected = button.closest('.story-selection') ? selection : null;
+    const source = selected?.row || row;
+    if (!source || !panel.contains(source) || !source._storyEvent) return;
+    const ev = source._storyEvent;
+    const text = selected?.text || ev.body || ev.text || '';
+    const action = button.dataset.storyAction;
+    if (action === 'copy' || action === 'markdown') {
+      const plain = !selected && action === 'copy' && (['report', 'note'].includes(ev.kind) || source.querySelector('.story-quoted'));
+      void copyStoryText(button, plain ? plainMessage(source.querySelector('.story-body')) : text);
+    } else {
+      const detail = { sessionId, action, text, author: ev.kind === 'you' && !ev.indent ? 'You' : 'Agent',
+        question: source._storyQuestion || '', ts: ev.ts, attachments: action === 'resend' ? ev.attachments || [] : [] };
+      window.dispatchEvent(new CustomEvent('aios:story-action', { detail }));
+    }
+    closeSelection();
+  }, options);
+}
+
+function decorateMarkdown(row, text) {
+  const body = row.querySelector('.story-body.md');
+  if (!body) return;
+  // Use the already parsed Markdown DOM. This preserves file destinations and
+  // lets selections, search, and the source copy all operate on the same row.
+  const blocks = body.querySelectorAll('pre > code');
+  const languages = [];
+  let inFence = false;
+  if (blocks.length) for (const match of text.matchAll(/^(?:[ \t]*> ?)*```([^\s`]*)/gm)) {
+    if (!inFence) languages.push(match[1].slice(0, 30));
+    inFence = !inFence;
+  }
+  blocks.forEach((code, i) => {
+    const pre = code.parentElement;
+    const language = languages[i] || '';
+    const wrapper = document.createElement('section');
+    wrapper.className = 'story-code';
+    wrapper.innerHTML = `<div class="story-code-head"><span>${esc(language || 'Code')}</span>
+      <button type="button" data-copy-code title="Copy code">${storyIcon('copy', 14)}Copy</button></div>`;
+    pre.replaceWith(wrapper);
+    wrapper.append(pre);
+    code.innerHTML = markdownCodeHtml(code.textContent, language);
+  });
+  for (const table of body.querySelectorAll('table')) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'story-table';
+    const scroll = document.createElement('div');
+    scroll.className = 'story-table-scroll';
+    table.replaceWith(wrapper);
+    wrapper.append(scroll);
+    scroll.append(table);
+    if (table.rows[0]?.cells.length !== 2 || table.rows.length > 21 || table.querySelector('a,code')) continue;
+    const rows = Array.from(table.rows).slice(1);
+    const values = markdownChartValues(rows.map(r => r.cells[1].textContent));
+    if (!values) continue;
+    const percentage = rows[0].cells[1].textContent.trim().endsWith('%');
+    const max = Math.max(percentage ? 100 : 0, ...values);
+    const title = esc(table.rows[0].cells[1].textContent);
+    const chart = rows.map((r, i) => `<div class="story-chart-line"><span>${esc(r.cells[0].textContent)}</span>
+      <span class="story-chart-track"><i style="width:${100 * values[i] / max}%"></i></span>
+      <b>${esc(r.cells[1].textContent)}</b></div>`).join('');
+    wrapper.insertAdjacentHTML('afterbegin', `<div class="story-table-head"><strong>${title}</strong>
+      <button type="button" data-table-view="chart" aria-pressed="true">Chart</button>
+      <button type="button" data-table-view="table" aria-pressed="false">Table</button></div><div class="story-chart" role="group" aria-label="${title}">${chart}</div>`);
+    scroll.hidden = true;
+  }
+  if ([...blocks].some(code => code.textContent.trim())) {
+    row.querySelector('.story-report-actions [data-story-listen]')?.insertAdjacentHTML('beforebegin', reportAction('code', 'Key code'));
+  }
+}
+
+function reportAction(key, label) {
+  return `<button type="button" data-report-action="${key}" aria-expanded="false">${storyIcon(key)}${label}${storyIcon('next', 13)}</button>`;
+}
+
+function toggleReportDetail(row, button) {
+  const details = row.querySelector('.story-report-details');
+  const show = button.getAttribute('aria-expanded') !== 'true';
+  for (const btn of row.querySelectorAll('[data-report-action]')) btn.setAttribute('aria-expanded', String(show && btn === button));
+  details.replaceChildren();
+  if (!show) return;
+  if (button.dataset.reportAction === 'code') {
+    // Copy on demand, never on each streaming tick.
+    for (const code of row.querySelectorAll('.story-body .story-code')) details.append(code.cloneNode(true));
+    return;
+  }
+  details.innerHTML = row._storyEvent._checks.map(check => `<section><strong>${esc(check.title || 'Code check')}</strong>
+    ${check.body ? `<p>${esc(check.body)}</p>` : ''}
+    ${stepsBodyHtml(check.steps || [])}</section>`).join('');
+}
+
+// Use the original transcript, including checks hidden from the calm feed.
+// Command invocation alone cannot prove that a test passed.
+function withReportChecks(source) {
+  let checks = [];
+  return source.map((event, index) => {
+    const ev = { ...event, _sourceIndex: index };
+    if (event.indent) return ev;
+    if (event.kind === 'you') checks = [];
+    if (event.kind === 'check') checks.push(event);
+    if (event.kind === 'report') {
+      if (checks.length) ev._checks = checks;
+      checks = [];
+    }
+    return ev;
+  });
+}
+
+function operatorText(text, linkHref) {
+  const quoted = text.match(/^> \*\*(Agent|You)\*\*\n((?:>[^\n]*\n)+)\n([\s\S]*)$/);
+  if (!quoted) return renderLinkedText(text, { linkHref });
+  const excerpt = quoted[2].slice(0, -1).replace(/^> ?/gm, '');
+  return `<blockquote class="story-quoted">${storyIcon('quote')}<span><strong>${quoted[1]}</strong> ${esc(excerpt)}</span></blockquote>${renderLinkedText(quoted[3], { linkHref })}`;
 }
 
 function eventHtml(ev, i, previewVideo = false) {
@@ -541,9 +784,10 @@ function eventHtml(ev, i, previewVideo = false) {
     }
     return fileHref(destination);
   };
-  const linkedBody = rich ? renderMarkdown(bodyText, { linkHref }) : renderLinkedText(bodyText, { linkHref });
+  const linkedBody = rich ? renderMarkdown(bodyText, { linkHref })
+    : ev.kind === 'you' ? operatorText(bodyText, linkHref) : renderLinkedText(bodyText, { linkHref });
   const exportLink = ev.kind === 'report' && ev.ts && bodyText
-    ? `<div class="story-export"><a class="btn ghost sm" download href="api/session/${encodeURIComponent(sid)}/report.zip?ts=${encodeURIComponent(ev.ts)}&amp;key=${encodeURIComponent(ev.reportKey || '')}" title="Download the report and linked local files">Download ZIP</a></div>` : '';
+    ? `<div class="story-export"><a download href="api/session/${encodeURIComponent(sid)}/report.zip?ts=${encodeURIComponent(ev.ts)}&amp;key=${encodeURIComponent(ev.reportKey || '')}" title="Download the report and linked local files">${storyIcon('download')}Download ZIP</a></div>` : '';
   const videosHtml = videoPaths ? storyVideoPreviews(videoPaths) : '';
   // Files not already linked in the operator's text remain accessible, including
   // names with spaces. Images retain their existing inline previews.
@@ -553,27 +797,31 @@ function eventHtml(ev, i, previewVideo = false) {
     `<a href="${esc(fileHref(a.path))}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a>`).join(' ')}</div>` : '';
   const body = (bodyText || imgsHtml || uploadsHtml)
     ? `<div class="story-body${rich ? ' md' : ''}">${linkedBody}${imgsHtml}${uploadsHtml}${videosHtml}</div>` : '';
-  // S3: one baseline row — title · meta · time (time right-aligned); untitled events keep the
-  // time in the block's top-right corner instead.
-  const head = untitled
-    ? `<span class="story-ts corner">${fmtClock(ev.ts)}</span>`
+  const heading = ev._author ? `<div class="story-author">${storyIcon('code', 18)}${esc(ev._author)}</div>` : '';
+  const head = untitled || (ev.kind === 'report' && !ev.title)
+    ? heading
     : `<div class="story-title-row" data-story-title-row>
         <span class="story-title">${esc(ev.title || ev.kind)}</span>
         ${ev.meta ? `<span class="story-meta${metaCls}">${esc(ev.meta)}</span>` : ''}
-        <span class="story-ts">${fmtClock(ev.ts)}</span>
       </div>`;
   // Delivery survives refresh and device changes; only a consumed native turn may claim Read.
   const sendState = ev.kind !== 'you' ? null : (ev.delivery || (ev._echo ? (ev._delivery || 'pending') : (readMarks.has(evKey(ev)) ? 'read' : null)));
-  const sendLabel = { pending: 'Sending…', checking: 'Checking delivery…', sent: '✓ sent · awaiting agent', queued: '✓ queued · awaiting agent', read: '✓ read' };
-  const stateChip = sendState
-    ? `<span class="story-sendstate ${sendState}" data-story-sendstate="${sendState}">${sendLabel[sendState]}</span>`
-    : '';
+  const sendLabel = { pending: 'Sending…', checking: 'Checking delivery…', sent: '✓ sent · awaiting agent', queued: '✓ queued · awaiting agent' };
+  const stateChip = sendState === 'read'
+    ? `<span class="story-sendstate read" data-story-sendstate="read" role="img" aria-label="Read by the system" title="Read by the system">${storyIcon('read', 18)}</span>`
+    : sendLabel[sendState] ? `<span class="story-sendstate ${sendState}" data-story-sendstate="${sendState}">${sendLabel[sendState]}</span>` : '';
+  const checks = ev._checks?.reduce((count, check) => count + (check.steps?.length || 1), 0);
+  const report = ev.kind === 'report' && bodyText ? `<div class="story-report-actions">
+    ${checks ? reportAction('checks', `${checks} code check${checks === 1 ? '' : 's'}`) : ''}
+    ${listenRowHtml(ev)}
+    ${exportLink}
+  </div><div class="story-report-details"></div>` : '';
   const inner = `
+    ${messageTools(ev, sendState)}
     ${head}
     ${body}
     ${stateChip}
-    ${exportLink}
-    ${listenRowHtml(ev)}
+    ${report}
     ${evidenceResultHtml(ev)}
     ${ev.kind === 'plan' ? planHtml(ev) : ''}
     ${(ev.chips || []).length ? `<div class="story-chips">${ev.chips.map((c) => `<span class="story-chip">${esc(c)}</span>`).join('')}</div>` : ''}
@@ -581,7 +829,7 @@ function eventHtml(ev, i, previewVideo = false) {
     ${stepsHtml(ev, i)}
     ${isAsk ? askHtml(ev) : ''}`;
   return `
-    <div class="story-ev${ev.indent ? ' sub-indent' : ''}" data-story-ev="${ev.kind}" data-kind="${ev.kind}">
+    <div class="story-ev${ev.indent ? ' sub-indent' : ''}" tabindex="0" data-story-ev="${esc(ev.kind)}" data-kind="${esc(ev.kind)}">
       <div class="story-icon" style="color:${color};border-color:${color}44;background:${color}14">${GLYPH[ev.kind] || '·'}</div>
       <div class="story-main">
         ${isAsk ? `<div class="story-card">${inner}</div>` : inner}
@@ -593,15 +841,14 @@ function eventHtml(ev, i, previewVideo = false) {
 // "Roosting… (1m 57s · ↓ 6.8k tokens)", codex "Working (10s) · 5 background terminals running") show THAT,
 // styled to the story: gerund in sans, the elapsed/tokens detail as a mono chip, background count as a chip.
 function renderWorking() {
-  if (!working) return '';
-  const dots = '<span class="story-working-dots"><i></i><i></i><i></i></span>';
-  const ls = liveStatus;
-  // The global header already says Working. Only add a foot-of-story status when the CLI contributes
-  // useful detail (elapsed time, background jobs, or a specific verb).
-  if (!ls) return '';
-  const detail = ls.detail ? `<span class="story-working-detail">${esc(ls.detail)}</span>` : '';
+  if (sessionState === 'error') return `<div class="story-session-error" role="alert">The session stopped with an error. <button type="button" data-story-terminal>Open terminal</button></div>`;
+  if (sessionState === 'exited') return '<div class="story-session-ended">Session stopped</div>';
+  if (!working && sessionState !== 'starting') return '';
+  const dots = '<span aria-hidden="true" class="story-working-dots"><i></i><i></i><i></i></span>';
+  const ls = liveStatus || {};
+  const detail = ls.detail ? `<span class="story-working-detail" aria-live="off">${esc(ls.detail)}</span>` : '';
   const bg = ls.bg ? `<span class="story-working-bg">${esc(ls.bg)}</span>` : '';
-  return `<div class="story-working" data-story-working>${dots}<span class="story-working-verb">${esc(ls.verb)}</span>${detail}${bg}</div>`;
+  return `<div class="story-working" data-story-working>${dots}<span class="story-working-verb">${esc(ls.verb || (working ? 'Working…' : 'Starting…'))}</span>${detail}${bg}</div>`;
 }
 
 // The rendered feed = server events + still-pending composer echoes (as 'you' bubbles at their send
@@ -648,7 +895,7 @@ function feedList() {
   const stored = new Map(pending.filter(e => e.matchedKey).map(e => [e.matchedKey, e]));
   const pend = pending.filter(e => !e.matchedKey).map(e => ({ kind: 'you', ts: e.acceptedAt || e.ts, body: e.text, _echo: true, _delivery: e.delivery }));
   const latest = events.findLast(ev => ev.kind !== 'gap' && ev.kind !== 'sys');
-  const base = calmEvents(events.map((ev, index) => ({ ...ev, _sourceIndex: index, _echo: stored.has(evKey(ev)), _delivery: stored.get(evKey(ev))?.delivery })).filter(ev =>
+  const base = calmEvents(withReportChecks(events).map(ev => ({ ...ev, _echo: stored.has(evKey(ev)), _delivery: stored.get(evKey(ev))?.delivery })).filter(ev =>
     !(liveProviderIssue && latest && evKey(ev) === evKey(latest) && !ev.indent && ev.providerIssue?.code === liveProviderIssue.code)));
   const liveAsk = pendingQuestion ? [{
     kind: 'ask', title: 'Needs your answer', ts: pendingQuestion.ts,
@@ -661,7 +908,9 @@ function feedList() {
 // history, or re-parsing agent Markdown. The same key stays selected across live row replacements.
 function installStoryFind(panel, feed) {
   const bar = panel.querySelector('.story-find');
-  const toggle = panel.querySelector('.story-find-toggle');
+  const toggle = document.getElementById('story-find');
+  toggle?.setAttribute('aria-expanded', 'false');
+  toggle?.setAttribute('aria-controls', bar.id);
   const input = bar.querySelector('input'), kind = bar.querySelector('select');
   let selectedKey = null;
   const refresh = (step = 0, reveal = false) => {
@@ -689,14 +938,16 @@ function installStoryFind(panel, feed) {
       rememberFeedScroll(feed); // record synchronously: a Find jump must not trigger infinite paging
     }
   };
+  let opener = null;
   function setOpen(open) {
+    if (open) opener = document.activeElement;
     bar.hidden = !open;
-    toggle.setAttribute('aria-expanded', String(open));
+    toggle?.setAttribute('aria-expanded', String(open));
     restoreFeedScroll();
     if (open) { input.focus(); input.select(); refresh(0, true); }
-    else { feed.querySelector('.story-match')?.classList.remove('story-match'); toggle.focus(); }
+    else { feed.querySelector('.story-match')?.classList.remove('story-match'); (opener?.isConnected ? opener : toggle)?.focus(); }
   }
-  toggle.onclick = () => setOpen(bar.hidden);
+  feed.toggleFind = () => setOpen(bar.hidden);
   bar.querySelector('[data-close-find]').onclick = () => setOpen(false);
   bar.onkeydown = event => {
     if (event.isComposing || event.keyCode === 229) return;
@@ -723,19 +974,19 @@ function render() {
     <div class="story-head">
       <span class="story-rollup" data-story-rollup></span>
       <button class="story-latest-btn" data-story-latest hidden>↓ Latest</button>
-      <button class="story-find-toggle" type="button" aria-expanded="false" aria-controls="story-find" title="Find in loaded conversation">
-        <svg width="15" height="15" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.7" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="m12 12 5.5 5.5"/></svg>Find
-      </button>
     </div>
-    <div class="story-find" id="story-find" role="search" aria-label="Find in loaded conversation" hidden>
+    <div class="story-find" id="story-search-bar" role="search" aria-label="Find in loaded conversation" hidden>
       <select aria-label="Event type"><option value="">All events</option><option value="you">My requests</option><option value="ask">Questions</option><option value="report">Reports</option><option value="evidence">Changes & checks</option><option value="fail">Failures</option></select>
       <input type="search" placeholder="Search loaded events…" aria-label="Search loaded events" autocomplete="off" />
       <span role="status"></span>
       <button type="button" data-move="-1" aria-label="Previous match">↑</button><button type="button" data-move="1" aria-label="Next match">↓</button>
       <button type="button" data-close-find aria-label="Close search">×</button>
     </div>
-    <div class="story-feed"><div class="story-loadbar" hidden><button class="story-earlier" data-story-prev>Earlier conversation</button></div></div>
-    <div data-story-status-slot></div>`;
+    <div class="story-feed"><div class="story-loadbar" hidden><button class="story-earlier" data-story-prev>Earlier conversation</button></div><div data-story-status-slot></div></div>
+    <div class="story-selection" role="group" aria-label="Selected text actions" hidden>
+      ${messageButton('copy', 'Copy selection')}${messageButton('quote', 'Quote selection')}${messageButton('fork', 'New session with selection')}
+    </div>
+    <div class="story-notice" role="status" data-story-notice></div>`;
     feed = panelEl.querySelector('.story-feed');
     feed.refreshMatches = installStoryFind(panelEl, feed);
     feed.addEventListener('scroll', () => {
@@ -750,7 +1001,12 @@ function render() {
       if (feedTop < previous && feedTop < 100) void loadEarlierStory();
     }, { passive: true });
   }
-  panelEl.querySelector('[data-story-rollup]').textContent = rollup(feedEvents);
+  const totals = panelEl.querySelector('[data-story-rollup]');
+  const text = rollup(feedEvents);
+  if (totals.textContent !== text) {
+    totals.textContent = text;
+    window.dispatchEvent(new CustomEvent('aios:story-rollup', { detail: { sessionId: sid, text } }));
+  }
   const bar = feed.querySelector('.story-loadbar');
   bar.hidden = !trimmed;
   const historyButton = bar.querySelector('button');
@@ -758,9 +1014,16 @@ function render() {
   historyButton.textContent = historyLoading ? 'Loading earlier conversation…' : historyError || 'Earlier conversation';
   // Reconcile keyed rows, not the entire feed. Unchanged reports, selections, video playback and
   // accessibility focus survive live refreshes; markdown is rendered only for changed/new rows.
-  const old = new Map([...feed.querySelectorAll(':scope > [data-story-key]')].map(row => [row.dataset.storyKey, row]));
-  let previous = bar;
+  const old = new Map([...feed.children].filter(row => row.dataset.storyKey).map(row => [row.dataset.storyKey, row]));
+  let previous = bar, question = '', showAuthor = true;
   feedEvents.forEach((ev, i) => {
+    if (!ev.indent && ev.kind === 'you') {
+      question = ev.body || ev.text || '';
+      showAuthor = true;
+    } else if (!ev.indent && showAuthor && ['note', 'report'].includes(ev.kind)) {
+      ev._author = panelEl.dataset.agent || 'Agent';
+      showAuthor = false;
+    }
     const key = evKey(ev);
     const sourceIndex = Number.isInteger(ev._sourceIndex) ? ev._sourceIndex : i;
     const signature = JSON.stringify({ ...ev, _sourceIndex: undefined }) + `|${key === latestReportKey}|${openSteps.has(sourceIndex)}|${answeredAsks.get(askKey(ev))}|${readMarks.has(key)}|${learnedEvidence.has(ev.ts)}|${ev._echo ? working : ''}|${JSON.stringify([...(asyncChoices.get(ev.askId)?.get(ev.questionIndex) || [])])}|${asyncSending.has(ev.askId)}|${asyncErrors.get(ev.askId) || ''}`;
@@ -771,10 +1034,13 @@ function render() {
       template.innerHTML = eventHtml(ev, sourceIndex, evKey(ev) === latestReportKey).trim();
       const next = template.content.firstElementChild;
       next.dataset.storyKey = key;
+      if (['report', 'note'].includes(ev.kind)) decorateMarkdown(next, ev.body || ev.text || '');
       next._storySignature = signature;
       if (row) row.replaceWith(next);
       row = next;
     }
+    row._storyEvent = ev;
+    row._storyQuestion = question;
     const steps = row.querySelector('[data-story-steps-toggle]');
     if (steps) { steps.dataset.i = sourceIndex; steps._storySteps = ev.steps || []; }
     if (previous.nextElementSibling !== row) previous.after(row);
@@ -782,7 +1048,7 @@ function render() {
   });
   for (const row of old.values()) row.remove();
   feed.querySelector('.story-empty')?.remove();
-  if (!feedEvents.length) feed.insertAdjacentHTML('beforeend', '<div class="story-empty">Nothing to tell yet — the story appears as the agent works.</div>');
+  if (!feedEvents.length && !working && !liveProviderIssue && !['starting', 'exited', 'error'].includes(sessionState)) bar.insertAdjacentHTML('afterend', '<div class="story-empty">Nothing to tell yet — the story appears as the agent works.</div>');
   updateWorkingStatus();
   wire();
   feed.refreshMatches?.();
@@ -1117,6 +1383,7 @@ async function refreshStoryNow({ quiet, flight }) {
       const read = new Set(r.meta.readInputIds);
       events = events.map(event => read.has(event.inputMessageId) ? { ...event, delivery: 'read' } : event);
     }
+    sessionState = r.status;
     working = r.status === 'working';
     liveStatus = r.liveStatus || null;
     pendingQuestion = r.pendingQuestion || null;
@@ -1126,7 +1393,7 @@ async function refreshStoryNow({ quiet, flight }) {
     // re-render when anything user-visible changes: count, answers landing, a cluster/fail meta update
     // on the last events (count alone left stale ✓/recovered states), the live status line changing,
     // or a composer echo's unread→read state moving.
-    const sig = JSON.stringify(events) + ':' + working
+    const sig = JSON.stringify(events) + ':' + sessionState + ':' + panelEl.dataset.agent
       + ':' + JSON.stringify(liveProviderIssue)
       + ':' + sendEchoes.map(e => `${e.state}:${e.delivery || ''}:${e.matchedKey || ''}`).join('|') + readMarks.size
       + ':' + (pendingQuestion ? `${pendingQuestion.ts}|${pendingQuestion.body}|${(pendingQuestion.options || []).map((o) => o.label).join('|')}` : '');
@@ -1160,6 +1427,7 @@ export function destroyStoryView(sessionId) {
   liveUpdates?.close(); liveUpdates = null; pauseStoryRequests();
   storyGeneration++; panelEl = null; sid = null; catchup = null;
   mountSignal = null;
+  actionListeners?.abort(); actionListeners = null;
   liveProviderIssue = null; continueAttempt = null;
   clearTimeout(feedPersistT);
 }
@@ -1178,6 +1446,11 @@ export function initStoryView({ sessionId, panel, live = false, signal }) {
   sid = sessionId;
   panelEl = panel;
   mountSignal = signal;
+  if (remounting) {
+    actionListeners?.abort();
+    actionListeners = new AbortController();
+    bindStoryActions(panel, sessionId, actionListeners.signal);
+  }
   if (remounting && signal) {
     const generation = storyGeneration;
     signal.addEventListener('abort', () => {
@@ -1208,13 +1481,13 @@ export function initStoryView({ sessionId, panel, live = false, signal }) {
   }
   // A new session is a fresh story — reset accumulated state so session A's atoms never bleed into B.
   // Switching also STOPS any playing voice report (session A's audio must not narrate session B).
-  if (switching) { stopListen(); storyVideoState.clear(); sendEchoes = []; readMarks.clear(); events = []; working = false; liveStatus = null; trimmed = false; pendingQuestion = null; liveProviderIssue = null; continueAttempt = null; answeredAsks.clear(); openSteps.clear(); learnedEvidence.clear(); showFull = false; rounds = 1; storySource = null; storyIdentity = null; lastSig = ''; historyCursor = null; historyLoading = false; historyError = ''; catchup = null; panelEl.innerHTML = ''; }
+  if (switching) { stopListen(); storyVideoState.clear(); sendEchoes = []; readMarks.clear(); events = []; working = false; sessionState = null; liveStatus = null; trimmed = false; pendingQuestion = null; liveProviderIssue = null; continueAttempt = null; answeredAsks.clear(); openSteps.clear(); learnedEvidence.clear(); showFull = false; rounds = 1; storySource = null; storyIdentity = null; lastSig = ''; historyCursor = null; historyLoading = false; historyError = ''; catchup = null; panelEl.innerHTML = ''; }
   if (remounting) restoreScrollPreference();
   // Instant first paint from the cross-nav cache (hover-prefetched or last-visited), then refresh live.
   if (remounting && !showFull) {
     const cached = readStoryCache(sid);
     if (cached && Array.isArray(cached.events) && cached.events.length) {
-      events = cached.events; trimmed = !!cached.trimmed; working = !!cached.working; liveStatus = cached.liveStatus || null;
+      events = cached.events; trimmed = !!cached.trimmed; working = false; liveStatus = null; // History is cached. Live status must come from a fresh response.
       historyCursor = cached.cursor || null;
       storySource = cached.storySource || null; storyIdentity = cached.storyIdentity || null;
       lastSig = ''; render();

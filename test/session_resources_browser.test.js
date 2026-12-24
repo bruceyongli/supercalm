@@ -56,10 +56,13 @@ for (const engine of [chromium, webkit]) {
       assert.equal(requests.length, 0, 'closed mobile drawer makes no resource requests');
       await page.locator('#dk-menu-btn').click();
     }
-    const line = page.locator('[data-dk-sess][data-sid="s_one"] .dk-sess-l2');
+    const line = page.locator('#rail-session-menu .rail-preview');
     await page.waitForFunction(() => document.querySelector('[data-sid="s_one"] [data-resource="cpu"] .dk-res-value')?.textContent === '4.7%');
+    await page.locator('[data-rail-actions="s_one"]').click();
     assert.doesNotMatch(await line.innerText(), /Repeated grey/);
     assert.match(await line.innerText(), /aios[\s\S]*CPU[\s\S]*4\.7%[\s\S]*RAM[\s\S]*Disk/);
+    assert.equal(await line.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, 'preview metrics fit the narrow rail');
+    await page.keyboard.press('Escape');
     assert.ok(requests[0].length >= 3, 'one request batches the visible sessions');
     assert.equal(requests.flat().includes('s_old'), false, 'closed older group is not measured');
     await page.evaluate(() => {
@@ -79,14 +82,23 @@ for (const engine of [chromium, webkit]) {
       && beforeDot === beforeRow.querySelector('.dk-dot') && beforeValue === beforeRow.querySelector('[data-resource="cpu"] .dk-res-value')
       && beforeValue.textContent === '62%' && order === [...document.querySelectorAll('[data-dk-sess]')].map(el => el.dataset.sid).join(',')), true,
     'resource ticks and session SSE preserve row, pulse, value nodes and list order');
+    await page.locator('[aria-controls="rail-group-menu"]').click();
+    await page.locator('[data-rail-group="recent"]').click();
     await page.locator('#dk-older-side > summary').click();
     await page.waitForFunction(() => document.querySelector('[data-sid="s_old"] [data-resource="cpu"] .dk-res-value')?.textContent !== '—');
     assert.equal(requests.flat().includes('s_old'), true);
+    await page.locator('.rail-bottom [data-rail-compare]').click();
+    await page.locator('.rail-compare [data-refresh]:enabled').waitFor();
+    assert.equal(await page.locator('.rail-compare tbody tr').count(), 4, 'comparison includes older live sessions');
+    await page.locator('.rail-compare [data-sort="memory_bytes"]').click();
+    assert.equal(await page.locator('.rail-compare [aria-sort="descending"] button').textContent(), 'Memory');
+    await page.locator('.rail-compare [aria-label="Close resource comparison"]').click();
+    await page.locator('.rail-compare').waitFor({ state: 'detached' });
     assert.equal(await page.evaluate(() => [...document.querySelectorAll('.dk-sess-l2')].every(el => el.scrollWidth <= el.clientWidth + 1)), true, 'metrics fit the narrow rail without clipping');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     failed = true;
     await page.evaluate(() => { offset += 16_000; window.dispatchEvent(new Event('focus')); });
-    await page.waitForSelector('[data-sid="s_one"] .dk-res-metric.is-stale');
+    await page.waitForSelector('[data-sid="s_one"] .dk-res-metric.is-stale', { state: 'attached' });
     assert.equal(await page.locator('[data-sid="s_one"] [data-resource="cpu"] .dk-res-value').first().innerText(), '62%', 'network failure retains last value and marks stale');
     const beforeHide = requests.length;
     await page.evaluate(() => { window.dispatchEvent(new Event('pagehide')); offset += 16_000; window.dispatchEvent(new Event('focus')); });

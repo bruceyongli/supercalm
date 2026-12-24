@@ -444,8 +444,26 @@ function wire() {
       if (a.viewUrl) e.dataTransfer.setData('text/uri-list', a.viewUrl);
     };
   });
-  onClk('kn-ctx-save', async (e) => { const doc = $('#kn-ctx-doc')?.value || ''; e.target.disabled = true; try { await post(`api/project/${pid}/context`, { doc }); dirty = false; P.clearDirty?.(); await load(); render(); } catch { e.target.textContent = 'Save failed'; e.target.disabled = false; } });
-  onClk('kn-ctx-gen', async (e) => { e.target.disabled = true; e.target.textContent = 'Generating…'; try { await post(`api/project/${pid}/context/generate`, {}); dirty = false; P.clearDirty?.(); await load(); render(); } catch { e.target.textContent = 'Generate failed'; e.target.disabled = false; } });
+  // Compare against the exact version that populated this editor, even if another view has
+  // saved development or acceptance defaults since the panel opened.
+  const expectedDoc = data.ctx?.doc ?? '';
+  async function writeContext(button, generate) {
+    button.disabled = true;
+    if (generate) button.textContent = 'Generating…';
+    try {
+      await post(`api/project/${pid}/context${generate ? '/generate' : ''}`,
+        generate ? { expectedDoc } : { doc: ta?.value || '', expectedDoc });
+      dirty = false;
+      P.clearDirty?.();
+      await load();
+      render();
+    } catch (error) {
+      button.textContent = error.status === 409 ? 'Context changed · reopen panel' : generate ? 'Generate failed' : 'Save failed';
+      button.disabled = false;
+    }
+  }
+  onClk('kn-ctx-save', (e) => writeContext(e.target, false));
+  onClk('kn-ctx-gen', (e) => writeContext(e.target, true));
   onClk('kn-wiki-rebuild', async (e) => { e.target.disabled = true; e.target.textContent = 'Rebuilding…'; try { await post(`api/project/${pid}/wiki/rebuild`, {}); await load(); render(); } catch { e.target.textContent = 'Rebuild failed'; e.target.disabled = false; } });
 }
 

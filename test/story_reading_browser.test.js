@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright';
+
+// Everything is served by page.route, including the Story endpoint. No local
+// listener, microphone or real session is required to exercise the controls.
+const report = [
+  '## Reconnect', '', 'The **offline draft** survived.', '', '> Replayed the update.',
+  '', '| Step | Time |', '| --- | --- |', '| Open | 2 s |', '| Sync | 10 s |',
+  '', '```js', 'const value = "<script>bad()</script>";', '```',
+].join('\n');
+const events = [
+  { kind: 'you', ts: 1, body: 'Preserve drafts.', delivery: 'read' },
+  { kind: 'note', ts: 2, body: 'Replaying the reconnect.' },
+  { kind: 'check', ts: 3, title: 'Ran the checks', steps: [{ human: 'Run tests', cmd: 'node --test' }] },
+  { kind: 'report', ts: 4, body: report, reportKey: 'first' },
+  { kind: 'you', ts: 5, body: '> **Agent**\n> The offline draft survived.\n\nHow?', delivery: 'queued' },
+];
+const payload = { sessionId: 's_reading', events, status: 'working', meta: { source: 'transcript' } };
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 1100 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/session/s_reading/story') return route.fulfill({ json: payload });
+    if (/^\/[\w-]+\.(js|css)$/.test(path)) return route.fulfill({
+      body: await readFile(new URL('../web' + path, import.meta.url)),
+      contentType: path.endsWith('.js') ? 'text/javascript' : 'text/css',
+    });
+    if (path !== '/') return route.abort();
+    return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html lang="en">
+      <link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/story-reading.css">
+      <style>body{margin:0;display:block}#story-panel{height:95vh;width:100%}</style>
+      <button id="story-find">Find</button><section class="story-panel" id="story-panel" data-agent="Codex"></section>
+      <script type="module">
+        window.story = await import('/story-view.js');
+        window.actions = [];
+        window.addEventListener('aios:story-action', e => actions.push(e.detail));
+        Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => window.copied = text}});
+        const sessionId = 's_reading';
+        document.querySelector('#story-find').onclick = () => dispatchEvent(new CustomEvent('aios:story-find', {detail:{sessionId}}));
+        await story.initStoryView({sessionId,panel: document.querySelector('#story-panel')});
+      </script></html>` });
+  });
+  await page.goto('https://workspace.test/');
+  const user = page.locator('[data-kind=you]').first();
+  const answer = page.locator('[data-kind=report]');
+  await answer.waitFor();
+  assert.equal(await page.locator('.story-feed > [data-story-status-slot]:last-child [data-story-working]').count(), 1);
+  assert.equal(await page.locator('[data-story-sendstate=read] svg').count(), 1);
+  assert.equal(await page.locator('[data-story-action=resend]').count(), 1);
+  assert.equal(await page.locator('.story-quoted').count(), 1);
+  assert.equal(await user.locator('time').isVisible(), false);
+  await user.hover();
+  assert.equal(await user.locator('time').isVisible(), true);
+  await user.locator('[data-story-action=resend]').click();
+  assert.equal(await page.evaluate(() => actions.at(-1).text), 'Preserve drafts.');
+  await answer.hover();
+  await answer.locator('[data-story-action=copy]').click();
+  assert.match(await page.evaluate(() => copied), /The offline draft survived/);
+  await answer.locator('[data-story-action=markdown]').click();
+  assert.equal(await page.evaluate(() => copied), report);
+  await answer.locator('[data-story-action=quote]').click();
+  assert.equal(await page.evaluate(() => actions.at(-1).action), 'quote');
+  await answer.locator('p strong').evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
+  await page.locator('.story-selection [data-story-action=fork]').click();
+  const fork = await page.evaluate(() => actions.at(-1));
+  assert.equal(fork.text, 'offline draft');
+  assert.equal(fork.question, 'Preserve drafts.');
+  assert.equal(fork.author, 'Agent');
+  assert.equal(await answer.locator('.story-chart-line').count(), 2);
+  await answer.locator('[data-table-view=table]').click();
+  assert.equal(await answer.locator('table').isVisible(), true);
+  assert.equal(await answer.locator('script').count(), 0);
+  await answer.locator('[data-copy-code]').click();
+  assert.equal(await page.evaluate(() => copied), 'const value = "<script>bad()</script>";');
+  await answer.locator('[data-report-action=checks]').click();
+  assert.match(await answer.locator('.story-report-details').textContent(), /node --test/);
+  await answer.locator('[data-report-action=code]').click();
+  assert.equal(await answer.locator('.story-report-details code').count(), 1);
+  await page.locator('#story-find').click();
+  await page.locator('.story-find input').fill('preserve');
+  assert.equal(await page.locator('.story-find [role=status]').textContent(), '1/1');
+  await page.locator('.story-find input').press('Escape');
+  assert.equal(await page.locator('#story-find').getAttribute('aria-expanded'), 'false');
+  payload.status = 'waiting';
+  await page.evaluate(() => story.refreshStory());
+  assert.equal(await page.locator('[data-story-status-slot]').textContent(), '');
+  assert.equal(await answer.locator('.story-report-details code').count(), 1, 'status updates preserve opened details');
+  for (const width of [760, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.equal(await page.locator('.story-feed').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  }
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}
+console.log('Story reading controls passed');

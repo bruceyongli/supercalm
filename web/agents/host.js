@@ -361,7 +361,7 @@ export function initAgentPanel({ sessionId, tabsEl, panelsEl, legacy = {}, onTab
     // esc closes the drawer; a scrim tap (compact overlay) or the drawer's own ✕ (compact
     // widths — CSS-hidden on desktop) closes it. All scoped to dock mode.
     document.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape' || !open) return;
+      if (e.key !== 'Escape' || !open || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       e.stopPropagation();
       close();
     }, { signal: dockAc.signal });

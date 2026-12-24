@@ -223,6 +223,39 @@ try {
     assert.equal(await page.locator('#b-resume').evaluate(el => el.hidden), true);
     assert.equal(await page.locator('#reply').inputValue(), 'Do not clear this later draft.');
     assert.doesNotMatch(await page.locator('body').innerText(), /Resume this session to send|separate local recovery copy/);
+    // An explicit resend has a new delivery ID and does not consume the parked quote, text or files.
+    const action = detail => page.evaluate(payload => window.dispatchEvent(new CustomEvent('aios:story-action', {
+      detail: { sessionId:'s_send_fixture', ...payload },
+    })), detail);
+    await action({action:'quote',author:'Agent',text:'First line\nSecond line'});
+    const file = await page.evaluateHandle(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['proof'], 'sidebar.txt', { type:'text/plain' }));
+      return transfer;
+    });
+    await page.locator('header').first().dispatchEvent('drop', {dataTransfer:file});
+    await page.locator('#attachments .ready').waitFor();
+    await action({action:'resend',author:'You',text:'One explicit operator send.'});
+    await releasePending(page);
+    await page.waitForFunction(() => !document.querySelector('#send').disabled);
+    assert.notEqual(deliveries.at(-1).client_message_id, deliveries[0].client_message_id);
+    assert.equal(deliveries.at(-1).text, 'One explicit operator send.');
+    assert.deepEqual(deliveries.at(-1).attachments, []);
+    assert.equal(await page.locator('#reply').inputValue(), 'Do not clear this later draft.');
+    assert(await page.locator('#composer-quote').isVisible());
+    await page.locator('#send').click();
+    await releasePending(page);
+    await page.waitForFunction(() => !document.querySelector('#reply').value);
+    assert.equal(deliveries.at(-1).text, '> **Agent**\n> First line\n> Second line\n\nDo not clear this later draft.');
+    assert.deepEqual(deliveries.at(-1).attachments.map(a => a.name), ['sidebar.txt']);
+    assert(await page.locator('#composer-quote').isHidden());
+    await page.locator('#reply').fill('Message before history navigation.');
+    await page.locator('#send').click();
+    await page.locator('#reply').fill('Unsent text in history stash.');
+    await page.locator('#reply').press('ArrowUp');
+    await releasePending(page);
+    await page.waitForFunction(() => !sessionStorage.getItem('aios_pending_send_s_send_fixture'));
+    assert.equal(await page.evaluate(() => localStorage.getItem('aios_draft_s_send_fixture')), 'Unsent text in history stash.');
     assert.deepEqual(errors, [], 'actual session mount has no uncaught browser errors');
     console.log(JSON.stringify({ width, scenario: 'tap/keyboard/input re-entry, receipt reconciliation, draft preservation and retry', firstSendRequests: 1, firstSendBubbles: 1 }));
     await page.close();
