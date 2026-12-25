@@ -471,18 +471,12 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       assert.ok(ok, id + ' must advance playback in a sandboxed report');
     }
   };
-  const safari = await webkit.launch({ headless: true });
-  try {
-    const page = await safari.newPage();
+  // Run the same controls through the direct URL and the real sandboxed preview
+  // in both engines, including WebKit's initial two-byte media probe.
+  const checkAudioViews = async page => {
     page.setDefaultTimeout(15000);
     await page.goto(`${base}/aios/${listeningRoom.renderUrl}`);
     await checkPlayers(page);
-  } finally { await safari.close(); }
-
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const page = await browser.newPage();
-    page.setDefaultTimeout(15000);
     const fixture = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
       <link rel="stylesheet" href="styles.css"><div id="preview" class="file-preview-host"></div>
       <script type="module">
@@ -497,6 +491,17 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     await page.route('**/__file-preview-test', route => route.fulfill({ contentType: 'text/html', body: fixture }));
     await page.goto(`${base}/aios/__file-preview-test`);
     await page.waitForFunction(() => window.mountPreview);
+    await page.evaluate(meta => window.mountPreview(meta), listeningRoom);
+    await checkPlayers(page.frameLocator('.file-render-frame'));
+  };
+  const webkitBrowser = await webkit.launch({ headless: true });
+  try { await checkAudioViews(await webkitBrowser.newPage()); }
+  finally { await webkitBrowser.close(); }
+
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await checkAudioViews(page);
     const csvMeta = await (await fileRequest(managedCsv)).json();
     await page.evaluate(meta => window.mountPreview(meta), csvMeta);
     assert.equal(await page.locator('[data-file-body] pre').textContent(), csvText, 'the real CSV source is visible in the shared browser preview');
@@ -547,8 +552,6 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       await page.mouse.click(2, 2);
       assert.equal(await dialog.count(), 0);
     }
-    await page.evaluate(meta => window.mountPreview(meta), listeningRoom);
-    await checkPlayers(page.frameLocator('.file-render-frame'));
     const audioMeta = await (await fileRequest('preview.wav')).json();
     assert.equal(audioMeta.contentKind, 'audio');
     assert.equal(audioMeta.truncated, false);
