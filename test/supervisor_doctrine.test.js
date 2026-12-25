@@ -5,6 +5,8 @@ import { join } from 'node:path';
 
 process.env.AIOS_DATA = await mkdtemp(join(tmpdir(), 'aios-doctrine-'));
 
+const activeTimers = () => process.getActiveResourcesInfo().filter(kind => kind === 'Timeout').length;
+const timersBeforeImport = activeTimers();
 const {
   distillFromDecision, validateCandidate, isTrivialReply, findSimilar,
   listDoctrine, updateDoctrine, deleteDoctrine, retrieveDoctrine, formatDoctrine, noteDoctrineReuse,
@@ -12,6 +14,7 @@ const {
   auditRules, auditEvidence, parseAuditResult, buildDoctrineAuditUserText, SYS_DOCTRINE_AUDIT, sweepStaleDoctrine,
   triageDoctrine, applyTriage, validateTriage, buildTriageUserText, SYS_DOCTRINE_TRIAGE,
 } = await import('../src/agents/doctrine.js');
+assert.equal(activeTimers(), timersBeforeImport, 'background sweeps must allow short-lived commands to exit');
 const { buildAnswerUserText } = await import('../src/agents/answer_prompt.js');
 
 // ---- prompt + validation basics ---------------------------------------------

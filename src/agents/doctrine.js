@@ -482,5 +482,6 @@ export function sweepStaleDoctrine({ maxIdleMs = Number(process.env.AIOS_DOCTRIN
     return stale.length;
   } catch { return 0; }
 }
-setTimeout(() => sweepStaleDoctrine(), 45_000);
+// Both sweeps run while the service is alive. CLI imports can exit when their work ends.
+setTimeout(() => sweepStaleDoctrine(), 45_000).unref?.();
 setInterval(() => sweepStaleDoctrine(), 24 * 3600 * 1000).unref?.();

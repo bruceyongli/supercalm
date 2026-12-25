@@ -67,14 +67,8 @@ const {
 // Cleanup on EXIT, not at the end of the happy path: `check` rethrows, so a single failing assertion
 // would otherwise leak a sqlite dir into /tmp on every red run.
 process.on('exit', () => { try { rmSync(DATA_DIR, { recursive: true, force: true }); } catch {} });
-// The import graph arms its own timers, and they are PRE-EXISTING import behaviour outside this
-// patch's scope — not something this test may claim to be harmless. Two of them are load-bearing here:
-//   • decision_records' import-time `setImmediate` — pending at this line, so it must be allowed to
-//     settle before a baseline is taken, or it vanishes mid-test and a later exact compare reds out
-//     on work this test never did.
-//   • doctrine.js:487 `setTimeout(() => sweepStaleDoctrine(), 45_000)` — NOT unref'd, so a bare
-//     `node test/…` genuinely lingers ~45s after the last check. That is the module's behaviour; this
-//     bounded correction does not touch a production timer to make its own test exit sooner.
+// Let decision_records' import-time setImmediate settle before sampling the baseline.
+// The doctrine sweeps are unref'd and do not keep the process alive.
 // So the contract is narrow and honest: TIMER-CLASS handles must not GROW past the settled baseline —
 // §8 drives real ticks and must add no timer of its own. Non-timer classes (FSReqPromise, PipeWrap)
 // float with in-flight stdout/sqlite I/O at the sampling instant and are deliberately not asserted.
