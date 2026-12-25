@@ -66,6 +66,25 @@ export function renderGroupedSessionList(container, sessions, {
   if (!container) return;
   if (!mounted.has(container)) {
     mounted.add(container);
+    // Touch browsers can retarget a tap in the gutter to the nearest link or
+    // disclosure, even adjusting click.clientX. Check the original pointer instead.
+    let gutter = null;
+    container.addEventListener('pointerdown', event => {
+      gutter = null;
+      if (event.pointerType !== 'touch') return;
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      if (hit?.matches('.rail-family-line,.rail-family-line .dk-helper-alerts')) {
+        gutter = hit.closest('[data-agent-family]');
+      }
+    }, true);
+    container.addEventListener('click', event => {
+      const missed = gutter;
+      gutter = null;
+      if (event.detail && missed?.contains(event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }, true);
     // Native `toggle` is queued: an immediate navigation can happen before it saves.
     // Commit the user's choice in the click (also emitted by Enter/Space), while
     // retaining toggle for programmatic opening and the telemetry visibility hook.
@@ -121,11 +140,12 @@ export function renderGroupedSessionList(container, sessions, {
     const active = family.helpers.filter(isLiveSession), inactive = family.helpers.filter(s => !isLiveSession(s));
     const needs = family.helpers.filter(s => needsSessionAttention(s) && !sessionIndicator(s).blocked);
     const blocked = family.helpers.filter(s => sessionIndicator(s).blocked);
+    const alerts = '<span class="dk-helper-alerts"><button type="button" data-helper-needs></button><button type="button" data-helper-blocked></button></span>';
     return {
       key: `family:${family.id}`,
       html: `<section class="dk-agent-group" data-agent-family="${esc(family.id)}">
-        <div data-agent-root></div>
-        <details class="dk-agent-helpers"><summary><span data-helper-count></span><span class="dk-helper-alerts"><button type="button" data-helper-needs></button><button type="button" data-helper-blocked></button></span></summary>
+        ${workspace ? `<div class="rail-family-line"><div data-agent-root></div>${alerts}</div>` : '<div data-agent-root></div>'}
+        <details class="dk-agent-helpers"><summary><span data-helper-count></span>${workspace ? '' : alerts}</summary>
           <div class="dk-agent-children" data-agent-active></div>
           <details class="dk-agent-stopped"><summary>Stopped helpers <span data-helper-stopped-count></span></summary><div class="dk-agent-children" data-agent-stopped></div></details>
         </details>
@@ -138,9 +158,11 @@ export function renderGroupedSessionList(container, sessions, {
         if (workspace) {
           const count = node.querySelector('[data-helper-count]');
           count.dataset.count = family.helpers.length;
-          count.title = `Show or hide ${family.helpers.length} ${family.helpers.length === 1 ? 'helper' : 'helpers'}`;
-          count.parentElement.setAttribute('aria-label', count.title);
-          node.dataset.alerts = Number(!!needs.length) + Number(!!blocked.length);
+          const summary = count.parentElement;
+          summary.title = `Show or hide ${family.helpers.length} ${family.helpers.length === 1 ? 'helper' : 'helpers'}`;
+          summary.setAttribute('aria-label', summary.title);
+          node.querySelector('.dk-helper-alerts').hidden = !needs.length && !blocked.length;
+          node.toggleAttribute('data-multiple-alerts', !!needs.length && !!blocked.length);
         }
         node.querySelector('[data-helper-count]').textContent = `${family.helpers.length} ${family.helpers.length === 1 ? 'helper' : 'helpers'}`;
         for (const [type, rows, label] of [['needs', needs, 'needs you'], ['blocked', blocked, 'blocked']]) {
@@ -149,8 +171,9 @@ export function renderGroupedSessionList(container, sessions, {
           button.hidden = !rows.length;
           if (workspace) button.dataset.count = rows.length;
           const showGroup = workspace && rows.length > 1 && onHelperFilter;
-          button.title = showGroup ? `Show ${rows.length} helpers · ${label}` : rows.length ? `Open ${rows[0].title || rows[0].id}` : '';
-          if (workspace) button.setAttribute('aria-label', `${rows.length} ${label}`);
+          const action = showGroup ? 'Show helpers' : rows.length ? `Open ${rows[0].title || rows[0].id}` : '';
+          button.title = workspace && rows.length ? `${type === 'needs' ? 'Needs you' : 'Blocked'} · ${action}` : action;
+          if (workspace) button.setAttribute('aria-label', `${rows.length} ${label} · ${action}`);
           button.onclick = event => {
             event.preventDefault(); event.stopPropagation();
             if (showGroup) return onHelperFilter(family.id, type);

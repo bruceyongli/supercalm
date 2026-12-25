@@ -104,6 +104,14 @@ try {
       assert.equal(await group.locator('[data-helper-count]').textContent(),'4 helpers');
       assert.equal(await group.locator('[data-helper-needs]').textContent(),'1 needs you');
       assert.equal(await group.locator('[data-helper-blocked]').textContent(),'1 blocked');
+      const controls = await group.evaluate(el => {
+        const box = selector => el.querySelector(selector).getBoundingClientRect();
+        const title = box('[data-agent-root] b'), needs = box('[data-helper-needs]');
+        const blocked = box('[data-helper-blocked]'), disclosure = box('.dk-agent-helpers > summary');
+        return title.width > 90 && title.bottom <= needs.top && needs.right + 5 <= blocked.left &&
+          blocked.right + 5 <= disclosure.left && Math.abs(needs.top - disclosure.top) < 1;
+      });
+      assert(controls,'two alerts share a separate line with the disclosure, preserving the title');
       assert.equal(await rail.locator('[data-project-rows] > .rail-line [data-sid="s_other"]').count(),1,'same project does not imply an agent family');
       assert.equal(await rail.locator('[data-project-rows] > [data-agent-family="s_old_parent"]').count(),1,'fresh child keeps a stopped/old parent reachable');
       await page.waitForFunction(()=>document.querySelector('#dk-sessions [data-sid="s_main"] [data-resource="cpu"] .dk-res-value')?.textContent==='6.2%');
