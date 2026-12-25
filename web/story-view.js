@@ -1,7 +1,7 @@
 // Story view (design handoff phase 1) — plain-language rendering of the session log, toggled
 // against the raw terminal. DOM contract + exact tokens from the handoff's spec.tokens.json;
 // verify_story_view.mjs asserts them. Events come from GET api/session/:id/story (src/story.js).
-import { api, renderMarkdown, renderLinkedText } from './common.js';
+import { api, createPreview, renderMarkdown, renderLinkedText } from './common.js';
 import { markdownChartValues, markdownCodeHtml } from './markdown-inline.js';
 import { localFilePath, isFileReference } from './file-reference.js';
 import { unlockAudio, textForTts } from './tts-player.js';
@@ -731,7 +731,7 @@ function bindStoryActions(panel, sessionId, signal) {
       const dialog = storyDialog(panel,'Chart');
       const copy = expand.closest('.story-table').cloneNode(true);
       copy.querySelector('[data-expand-chart]').remove();
-      dialog.append(copy);
+      dialog.content.append(copy);
       return;
     }
     const documentButton = target.closest('[data-report-document]');
@@ -835,22 +835,13 @@ function decorateMarkdown(row, text) {
 }
 
 function storyDialog(panel,title) {
-  const dialog = document.createElement('dialog');
-  dialog.className = 'story-reader';
-  dialog.setAttribute('aria-label',title);
-  dialog.innerHTML = `<header><strong>${esc(title)}</strong><small role="status"></small><button type="button" aria-label="Close">×</button></header>`;
-  dialog.querySelector('button').onclick = () => dialog.close();
-  dialog.onclose = () => dialog.remove();
-  panel.append(dialog);
-  dialog.showModal();
-  return dialog;
+  return createPreview(title, { parent: panel, className: 'story-reader', signal: actionListeners?.signal });
 }
 
 function openReport(panel,row) {
-  const dialog = storyDialog(panel,'Report');
+  const { content, actions } = storyDialog(panel,'Report');
   const text = row._storyEvent.body || row._storyEvent.text;
-  const header = dialog.querySelector('header');
-  header.lastChild.insertAdjacentHTML('beforebegin','<button type="button" aria-pressed="false" data-source>Source</button><button type="button" data-copy-report>Copy Markdown</button>');
+  actions.innerHTML = '<button type="button" aria-pressed="false" data-source>Source</button><button type="button" data-copy-report>Copy Markdown</button>';
   const nav = document.createElement('nav');
   const doc = row.querySelector('.story-body').cloneNode(true);
   const source = document.createElement('pre');
@@ -863,17 +854,17 @@ function openReport(panel,row) {
     nav.append(link);
   }
   doc.querySelectorAll('[data-expand-chart],video').forEach(el => el.remove());
-  dialog.append(nav,doc,source);
-  dialog.querySelector('[data-source]').onclick = e => {
+  content.append(nav,doc,source);
+  actions.querySelector('[data-source]').onclick = e => {
     doc.hidden = nav.hidden = !doc.hidden;
     source.hidden = !doc.hidden;
     e.target.textContent = doc.hidden ? 'Rendered' : 'Source';
     e.target.setAttribute('aria-pressed', String(doc.hidden));
-    dialog.scrollTop = 0;
+    content.scrollTop = 0;
   };
-  dialog.querySelector('[data-copy-report]').onclick = e => copyStoryText(e.target,text);
+  actions.querySelector('[data-copy-report]').onclick = e => copyStoryText(e.target,text);
   const zip = row.querySelector('.story-export');
-  if (zip) dialog.append(zip.cloneNode(true));
+  if (zip) content.append(zip.cloneNode(true));
 }
 
 function reportAction(key, label) {
@@ -1533,13 +1524,17 @@ function wire() {
   }
   for (const img of panelEl.querySelectorAll('[data-story-shot]')) {
     img.onclick = () => {
-      const lb = document.createElement('div');
-      lb.className = 'story-lightbox';
-      lb.innerHTML = `<img src="${img.src}" alt="screenshot" />`;
-      lb.onclick = () => lb.remove();
-      const esc2 = (e) => { if (e.key === 'Escape') { lb.remove(); document.removeEventListener('keydown', esc2); } };
-      document.addEventListener('keydown', esc2);
-      document.body.appendChild(lb);
+      const { content, actions } = createPreview(img.alt || 'Screenshot', { signal: actionListeners?.signal });
+      const image = new Image();
+      image.src = img.src;
+      image.alt = img.alt;
+      image.className = 'asset-detail-image';
+      content.append(image);
+      const save = document.createElement('a');
+      save.href = img.src;
+      save.download = '';
+      save.textContent = 'Download';
+      actions.append(save);
     };
   }
   const openEvidence = (card) => {

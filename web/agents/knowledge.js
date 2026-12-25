@@ -1,4 +1,4 @@
-import { api, $, escapeHtml } from '../common.js';
+import { api, $, createPreview, escapeHtml } from '../common.js';
 import { groupedModelOptions } from '../model-select.js';
 
 // "Project Knowledge" panel — manages #2 CONTEXT.md (shared vocabulary, injected into launches) and
@@ -248,8 +248,13 @@ function metaRows(rows) {
   return rows.filter(([, v]) => v != null && String(v) !== '').map(([k, v]) => `<div><span>${esc(k)}</span><code>${esc(v)}</code></div>`).join('');
 }
 
+let assetPreview;
 async function openAssetDetail(a) {
   if (!a) return;
+  assetPreview?.close();
+  const preview = assetPreview = createPreview(a.title || a.name || a.path || a.id);
+  preview.signal.addEventListener('abort', () => { assetPreview = null; });
+  preview.content.textContent = 'Loading…';
   let body = '';
   if (a.contentKind === 'image' && a.viewUrl) {
     body = `<img class="asset-detail-image" src="${esc(a.viewUrl)}" alt="${esc(a.title || a.name || a.id)}" />`;
@@ -258,20 +263,16 @@ async function openAssetDetail(a) {
   } else if (a.contentKind === 'video' && a.viewUrl) {
     body = `<video class="asset-detail-video" controls playsinline preload="metadata" src="${esc(a.viewUrl)}"></video>`;
   } else if ((a.contentKind === 'text' || a.kind === 'wiki') && a.viewUrl) {
-    const text = await fetch(a.viewUrl).then((r) => (r.ok ? r.text() : '')).catch(() => '');
+    const text = await fetch(a.viewUrl, { signal: preview.signal }).then((r) => (r.ok ? r.text() : '')).catch(() => '');
     body = `<pre class="asset-detail-text">${esc(text || a.preview || '')}</pre>`;
   } else {
     body = `<div class="asset-detail-file">${esc(assetBadge(a))}</div>`;
   }
-  const title = a.title || a.name || a.path || a.id;
-  const overlay = document.createElement('div');
-  overlay.className = 'asset-detail-backdrop';
-  overlay.innerHTML = `
-    <div class="asset-detail" role="dialog" aria-modal="true" aria-label="${esc(title)}">
-      <button class="asset-detail-close" type="button" aria-label="Close">×</button>
-      <h3>${esc(title)}</h3>
-      <div class="asset-detail-body">${body}</div>
-      <div class="asset-detail-meta">${metaRows([
+  if (preview.signal.aborted) return;
+  preview.actions.innerHTML = `<button type="button" aria-expanded="false">Details</button>
+    ${a.downloadUrl ? `<a href="${esc(a.downloadUrl)}" download>Download</a>` : ''}`;
+  preview.content.innerHTML = `<div class="asset-detail-body">${body}</div>
+      <div class="asset-detail-meta" hidden>${metaRows([
         ['id', a.id],
         ['kind', a.kind],
         ['type', a.type || a.contentKind],
@@ -283,12 +284,12 @@ async function openAssetDetail(a) {
         ['view', a.viewUrl],
         ['download', a.downloadUrl],
         ['reference', a.refText || a.composerText],
-      ])}</div>
-    </div>`;
-  const close = () => { overlay.querySelectorAll('audio, video').forEach(media => media.pause()); overlay.remove(); };
-  overlay.onclick = (e) => { if (e.target === overlay) close(); };
-  overlay.querySelector('.asset-detail-close').onclick = close;
-  document.body.appendChild(overlay);
+      ])}</div>`;
+  const info = preview.content.querySelector('.asset-detail-meta');
+  preview.actions.querySelector('button').onclick = event => {
+    info.hidden = !info.hidden;
+    event.currentTarget.setAttribute('aria-expanded', String(!info.hidden));
+  };
 }
 
 function render() {
@@ -470,5 +471,5 @@ function wire() {
 export const panel = {
   async mount(el, papi) { P = papi; host = el; await load(); render(); },
   async update() { if (dirty || P?.isDirty?.()) return; await load(); render(); },
-  unmount() { host = null; },
+  unmount() { assetPreview?.close(); host = null; },
 };

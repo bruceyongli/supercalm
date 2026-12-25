@@ -110,6 +110,8 @@ try {
     await page.getByRole('link', { name: 'Local file', exact: true }).click();
     await page.locator('[data-file-body]').filter({ hasText: 'Local preview still works.' }).waitFor();
     assert.deepEqual(fileRequests, ['/tmp/report.md'], 'legacy local file preview is unchanged');
+    if (width < 1000) await page.locator('.preview-reveal').tap();
+    else await page.locator('.preview-content').hover();
     await page.locator('.asset-detail-close').click();
 
     const uploads = page.locator('[data-kind="you"] a').filter({ hasText: 'iteration-49-brief.md' });
@@ -123,12 +125,16 @@ try {
       if (width < 1000) await link.tap(); else await link.click();
       await page.locator('[data-file-body]').filter({ hasText: 'Local preview still works.' }).waitFor();
       assert.equal(fileRequests.at(-1), expected, 'in-app preview receives the stored upload path');
+      if (width < 1000) await page.locator('.preview-reveal').tap();
+      else await page.locator('.preview-content').hover();
       await page.locator('.asset-detail-close').click();
     }
     const spaced = page.getByRole('link', { name: '计划 (最终).md', exact: true }).first();
     await spaced.click();
     await page.locator('[data-file-body]').filter({ hasText: 'Local preview still works.' }).waitFor();
     assert.equal(fileRequests.at(-1), spacedAttachment, 'unmentioned attachment is accessible with Unicode/spaces');
+    if (width < 1000) await page.locator('.preview-reveal').tap();
+    else await page.locator('.preview-content').hover();
     await page.locator('.asset-detail-close').click();
 
     await page.locator('.workspace-tabs [data-mode="terminal"]').click();

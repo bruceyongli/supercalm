@@ -71,6 +71,8 @@ try {
     await cards.nth(1).locator('.asset-card-open').click();
     await page.waitForFunction(text => document.querySelector('[role=dialog] .asset-detail-text')?.textContent === text, contents);
     assert.equal(await page.locator('#send').isDisabled(), true, 'preview before upload acknowledgement');
+    if (mobile) await page.locator('.preview-reveal').tap();
+    else await page.locator('.preview-content').hover();
     await page.locator('.asset-detail-close').click(); release();
     await page.waitForFunction(() => document.querySelectorAll('#attachments .ready').length === 2);
     await reply.fill('Review the attached files.\nKeep the originals.');
@@ -93,6 +95,8 @@ try {
     await cards.first().locator('.asset-card-open').click();
     await page.waitForFunction(() => document.querySelector('img.asset-detail-image')?.naturalWidth === 1);
     assert.equal(await page.locator('[data-save-attachment]').getAttribute('download'), pngName);
+    if (mobile) await page.locator('.preview-reveal').tap();
+    else await page.locator('.preview-content').hover();
     await page.locator('.asset-detail-close').click();
     await reply.fill('Review the attached files.\nKeep the originals.');
     await page.locator('#send').click();
@@ -149,12 +153,16 @@ try {
       if (preview) assert.ok((await page.locator('.asset-detail-text').innerText()).includes(preview));
       else await page.waitForFunction(() => document.querySelector('audio.asset-detail-audio')?.duration > 0);
       assert.ok(await page.locator('[data-save-attachment]').isVisible());
+      if (mobile) await page.locator('.preview-reveal').tap();
+      else await page.locator('.preview-content').hover();
       await page.locator('.asset-detail-close').click();
     }
     await cards.nth(4).locator('.asset-card-open').click();
     const pdfDialog = page.getByRole('dialog',{name:'报告.pdf'});
     assert.equal(await pdfDialog.locator('.attachment-pdf').count(), await page.evaluate(() => navigator.pdfViewerEnabled === false ? 0 : 1));
     assert.equal(await pdfDialog.locator('[data-save-attachment]').evaluate(async a => (await fetch(a.href)).text()),pdf);
+    if (mobile) await page.locator('.preview-reveal').tap();
+    else await page.locator('.preview-content').hover();
     await page.locator('.asset-detail-close').click();
     const count = uploads;
     await page.evaluate(() => {

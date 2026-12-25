@@ -641,3 +641,122 @@ export function renderMarkdown(md, options = {}) {
   closeList();
   return out.join('\n');
 }
+
+// A single preview surface for modal readers and the inline Files workspace.
+// Keep controls outside the scroller. Never reparent a live iframe or video on resize.
+export function createPreview(title, { parent = document.body, inline = false, className = '', signal } = {}) {
+  const dialog = inline ? null : document.createElement('dialog');
+  const surface = document.createElement('div');
+  surface.className = 'preview-surface' + (inline ? ' preview-inline' : '');
+  surface.innerHTML = `
+    <div class="preview-bar" role="group" aria-label="Preview controls">
+      <span class="preview-label"><strong></strong><span class="asset-detail-sub"></span></span>
+      <div class="preview-actions"></div>
+      <button type="button" data-file-full aria-label="Fullscreen" title="Fullscreen" aria-pressed="false">
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/>
+          <path d="M8 3v5H3m14 0h-5V3m0 14v-5h5M3 12h5v5"/>
+        </svg>
+      </button>
+      ${inline ? '' : '<button class="asset-detail-close" type="button" aria-label="Close" title="Close (Esc)">×</button>'}
+    </div>
+    <button type="button" class="preview-reveal" aria-label="Preview controls">•••</button>
+    <small role="status"></small>
+    <div class="preview-content" tabindex="-1" autofocus></div>`;
+  const bar = $('.preview-bar', surface), actions = $('.preview-actions', surface);
+  const full = $('[data-file-full]', bar), content = $('.preview-content', surface);
+  const label = $('strong', bar), detail = $('.asset-detail-sub', bar);
+  label.textContent = String(title).split('/').filter(Boolean).pop() || title;
+  label.title = title;
+
+  // Pointer events inside a sandboxed document don't bubble. The top edge
+  // remains reachable even after inactivity, and touch has an explicit trigger.
+  let timeout;
+  function hide() {
+    clearTimeout(timeout);
+    surface.classList.remove('show-tools');
+  }
+  function reveal() {
+    clearTimeout(timeout);
+    surface.classList.add('show-tools');
+    timeout = setTimeout(hide, 1900);
+  }
+  surface.onpointerenter = surface.onpointermove = event => {
+    if (event.pointerType !== 'touch') reveal();
+  };
+  surface.onpointerleave = event => {
+    if (event.pointerType === 'touch') return;
+    // Allow crossing the narrow gap to the floating controls.
+    clearTimeout(timeout);
+    timeout = setTimeout(hide, 300);
+  };
+  const trigger = $('.preview-reveal', surface);
+  trigger.onclick = () => {
+    reveal();
+    if (trigger.matches(':focus-visible')) $('button,a', bar).focus();
+  };
+  const setFull = active => {
+    surface.classList.toggle('full', active);
+    full.title = active ? 'Exit fullscreen' : 'Fullscreen';
+    full.setAttribute('aria-label', full.title);
+    full.setAttribute('aria-pressed', String(active));
+  };
+  surface.onfullscreenchange = () => setFull(document.fullscreenElement === surface);
+  full.onclick = async () => {
+    if (document.fullscreenElement === surface) return document.exitFullscreen();
+    if (surface.classList.contains('full')) return setFull(false);
+    try { await surface.requestFullscreen(); }
+    catch { if (surface.isConnected) setFull(true); } // e.g. iPhone or restricted embedding
+  };
+  surface.onkeydown = event => {
+    if (event.key !== 'Escape' || !surface.classList.contains('full')) return;
+    event.preventDefault();
+    if (document.fullscreenElement === surface) void document.exitFullscreen();
+    else setFull(false);
+  };
+
+  const lifetime = new AbortController();
+  function close() {
+    if (lifetime.signal.aborted) return;
+    hide();
+    lifetime.abort();
+    signal?.removeEventListener('abort', close);
+    surface.querySelectorAll('video,audio').forEach(media => media.pause());
+    dialog?.close();
+    (dialog || surface).remove();
+  }
+  signal?.addEventListener('abort', close, { once: true });
+  if (dialog) {
+    dialog.className = 'asset-detail-backdrop ' + className;
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-label', title);
+    dialog.append(surface);
+    parent.append(dialog);
+    $('.asset-detail-close', bar).onclick = close;
+    dialog.onclose = close;
+    dialog.oncancel = event => {
+      if (!surface.classList.contains('full')) return;
+      event.preventDefault();
+      full.click();
+    };
+    // A drag or selection that ends on the backdrop must not dismiss the reader.
+    const blank = target => target === dialog || target === surface ||
+      (target.matches('.preview-content, .asset-detail-body') && target.closest('dialog') === dialog &&
+        target.querySelector(':scope > :is(.asset-detail-image,.asset-detail-video,.asset-detail-audio)'));
+    let outside = false;
+    dialog.onpointermove = event => {
+      if (event.target !== dialog || event.pointerType === 'touch') return;
+      // Moving out of an embedded document can skip the surface entirely.
+      const rect = bar.getBoundingClientRect();
+      if (event.clientY >= rect.top && event.clientY <= rect.bottom &&
+          event.clientX >= rect.left && event.clientX <= rect.right) reveal();
+    };
+    dialog.onpointerdown = e => { outside = !!blank(e.target); };
+    dialog.onclick = e => { if (outside && blank(e.target)) close(); outside = false; };
+    dialog.showModal();
+  } else {
+    content.removeAttribute('autofocus');
+    parent.append(surface);
+  }
+  return { dialog, surface, content, actions, label, detail, close, signal: lifetime.signal };
+}

@@ -151,7 +151,20 @@ export async function serveRenderedFile(req, res, { session, token, asset, resol
       }
       return `/aios/api/session/${encodeURIComponent(session.id)}/file?path=${encodeURIComponent(absolute)}&open=1`;
     } });
-    res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(basename(target))}</title><style>body{font:16px/1.6 system-ui;max-width:960px;margin:24px auto;padding:0 20px;color:#20252b;background:#fff;overflow-wrap:anywhere}pre{overflow:auto;padding:16px;background:#f3f4f6}code{font-family:ui-monospace,monospace}table{border-collapse:collapse;display:block;overflow:auto}th,td{padding:8px;border:1px solid #ccc}img{max-width:100%}a{color:#0969da}</style>${html}<footer style="margin-top:2rem;border-top:1px solid #ddd;padding-top:1rem"><a href="?zip=1" download>Download ZIP</a> · Report and linked files</footer>`);
+    res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(basename(target))}</title><style>
+      :root{color-scheme:light dark}
+      body{font:16px/1.65 system-ui,sans-serif;max-width:880px;margin:28px auto;padding:0 20px;color:#20252b;background:#fff;overflow-wrap:anywhere}
+      pre{overflow:auto;padding:16px;border-radius:10px;background:#f3f4f6}
+      code{font: .88em/1.65 ui-monospace,monospace}
+      :not(pre)>code{background:#8882;padding:.1em .35em;border-radius:5px}
+      table{border-collapse:collapse;display:block;overflow:auto}
+      th,td{padding:8px;border:1px solid #8885}
+      img{max-width:100%}a{color:#0969da;text-underline-offset:3px}
+      footer{margin-top:2rem;padding-top:1rem;border-top:1px solid #8884;font-size:14px}
+      @media screen and (prefers-color-scheme:dark){
+        body{color:#e7e9ec;background:#171a1f}pre{background:#0e1014}a{color:#93baff}
+      }
+    </style>${html}<footer><a href="?zip=1" download>Download ZIP</a> · Report and linked files</footer>`);
     return;
   }
   // Stream full HTML (large dashboards commonly exceed the source viewer's 2 MB

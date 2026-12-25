@@ -1,7 +1,8 @@
+import { glyph } from './workspace-ui.js';
 import { escapeHtml, renderMarkdown } from './common.js';
 
 // Shared by clicked report/terminal links and the Files/Preview workspaces.
-export function mountFilePreview(host, meta, { signal, isCurrent = () => true, fullscreen } = {}) {
+export function mountFilePreview(host, meta, { signal, isCurrent = () => true, actions } = {}) {
   const stopMedia = () => host.querySelectorAll('audio, video').forEach(media => media.pause());
   stopMedia();
   signal?.addEventListener('abort', stopMedia, { once: true });
@@ -21,22 +22,31 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, f
     return r.text();
   }).catch(error => { textPromise = null; throw error; });
   const openUrl = meta.renderUrl || meta.viewUrl;
-  const zip = meta.renderUrl && /\.html?$/i.test(meta.path)
-    ? `<a class="btn ghost sm" href="${escapeHtml(meta.renderUrl)}?zip=1" download>Download ZIP</a>` : '';
-  host.innerHTML = `<div class="file-toolbar">
-    ${rendered ? '<button class="btn ghost sm" data-file-mode="rendered" type="button">Rendered</button><button class="btn ghost sm" data-file-mode="source" type="button">Source</button>' : ''}
-    ${textFile ? '<button class="btn ghost sm" data-file-copy type="button">Copy source</button>' : ''}
-    ${fullscreen ? '<button class="btn ghost sm" data-file-full type="button">⛶ Fullscreen</button>' : ''}
-    <a class="btn ghost sm" data-file-open href="${escapeHtml(openUrl)}" target="_blank" rel="noopener noreferrer">${meta.renderUrl ? 'Open rendered' : 'Open tab'} ↗</a>
-    <a class="btn ghost sm" href="${escapeHtml(meta.downloadUrl)}" download>Download</a>
-    ${zip}
-    <span class="count" data-file-message></span>
-  </div><div class="asset-detail-body" data-file-body></div>`;
+  const control = (name, icon, attributes, link = false) => {
+    const tag = link ? 'a' : 'button';
+    const style = actions ? '' : ' class="btn ghost sm"';
+    const label = actions ? (icon ? glyph(icon) : 'ZIP') : name;
+    return `<${tag}${style} ${attributes} title="${name}" aria-label="${name}">${label}</${tag}>`;
+  };
+  const toolbar = document.createElement('div');
+  toolbar.className = 'file-toolbar';
+  toolbar.innerHTML = [
+    rendered && control('Rendered', 'eye', 'type="button" data-file-mode="rendered"'),
+    rendered && control('Source', 'code', 'type="button" data-file-mode="source"'),
+    textFile && control('Copy source', 'copy', 'type="button" data-file-copy'),
+    control(meta.renderUrl ? 'Open rendered' : 'Open tab', 'external',
+      `data-file-open href="${escapeHtml(openUrl)}" target="_blank" rel="noopener noreferrer"`, true),
+    control('Download', 'download', `href="${escapeHtml(meta.downloadUrl)}" download`, true),
+    meta.renderUrl && /\.html?$/i.test(meta.path) && control('Download ZIP', null, `href="${escapeHtml(meta.renderUrl)}?zip=1" download`, true),
+    '<span data-file-message role="status"></span>',
+  ].filter(Boolean).join('');
+  host.innerHTML = '<div class="asset-detail-body" data-file-body></div>';
+  (actions || host).prepend(toolbar);
   const body = host.querySelector('[data-file-body]');
-  const message = host.querySelector('[data-file-message]');
+  const message = toolbar.querySelector('[data-file-message]');
   async function paint() {
     const rev = ++revision;
-    for (const button of host.querySelectorAll('[data-file-mode]')) {
+    for (const button of toolbar.querySelectorAll('[data-file-mode]')) {
       const on = button.dataset.fileMode === mode;
       button.classList.toggle('on', on);
       button.setAttribute('aria-pressed', String(on));
@@ -60,14 +70,15 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, f
       if (current() && rev === revision) body.innerHTML = `<div class="workspace-empty">${escapeHtml(error.message)}</div>`;
     }
   }
-  host.addEventListener('click', async event => {
+  toolbar.addEventListener('click', async event => {
     const button = event.target.closest('button');
     if (!button || !current()) return;
     if (button.dataset.fileMode) { mode = button.dataset.fileMode; void paint(); }
-    else if (button.hasAttribute('data-file-full')) fullscreen?.();
     else if (button.hasAttribute('data-file-copy')) {
       try { const text = await loadText(); if (!current()) return; await navigator.clipboard.writeText(text); message.textContent = 'Copied'; }
       catch { if (current()) message.textContent = 'Copy failed — select source manually'; }
+      clearTimeout(message.timer);
+      message.timer = setTimeout(() => { message.textContent = ''; }, 2200);
     }
   }, { signal });
   return paint();

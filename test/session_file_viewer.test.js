@@ -407,7 +407,17 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(15000);
-    const fixture = '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="styles.css"><div class="asset-detail-backdrop"><div class="asset-detail"><div id="preview" class="file-preview-host"></div></div></div><script type="module">import {mountFilePreview} from "./file-preview.js"; window.mountPreview = meta => mountFilePreview(document.querySelector("#preview"), meta);</script>';
+    const fixture = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+      <link rel="stylesheet" href="styles.css"><div id="preview" class="file-preview-host"></div>
+      <script type="module">
+        import {mountFilePreview} from "./file-preview.js";
+        import {createPreview} from "./common.js";
+        window.openPreview = meta => {
+          const preview = createPreview(meta.path);
+          return mountFilePreview(preview.content, meta, preview);
+        };
+        window.mountPreview = meta => mountFilePreview(document.querySelector("#preview"), meta);
+      </script>`;
     await page.route('**/__file-preview-test', route => route.fulfill({ contentType: 'text/html', body: fixture }));
     await page.goto(`${base}/aios/__file-preview-test`);
     await page.waitForFunction(() => window.mountPreview);
@@ -434,6 +444,32 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       assert.equal(await page.locator('.file-render-frame').count(), 0);
       await page.locator('[data-file-mode="rendered"]').click();
       await frame.locator('#data').filter({ hasText: 'Scripts and relative data loaded' }).waitFor();
+    }
+    // Exercise the exact same shared controls used in the real overlay. The
+    // sandbox must keep its browsing context across native and fallback resize.
+    await page.setViewportSize({ width: 1120, height: 760 });
+    await page.mouse.move(1, 1);
+    for (const native of [true, false]) {
+      if (!native) await page.evaluate(() => { Element.prototype.requestFullscreen = undefined; });
+      await page.evaluate(meta => window.openPreview(meta), meta);
+      const dialog = page.locator('dialog[open]');
+      const frame = dialog.locator('iframe');
+      await dialog.frameLocator('iframe').locator('#data').filter({hasText:'Scripts and relative data loaded'}).waitFor();
+      await frame.evaluate(el => { window.originalDocument = el.contentWindow; });
+      const initial = await frame.boundingBox();
+      await frame.hover();
+      const toggle = dialog.locator('[data-file-full]');
+      await toggle.click();
+      await page.waitForFunction(() => document.querySelector('dialog .full'));
+      assert.equal(await page.evaluate(() => Boolean(document.fullscreenElement)), native);
+      assert.deepEqual(await frame.boundingBox(), {x:0,y:0,width:1120,height:760});
+      await page.mouse.move(1110, 4);
+      await toggle.click();
+      await page.waitForFunction(() => !document.querySelector('dialog .full'));
+      assert.deepEqual(await frame.boundingBox(), initial);
+      assert.ok(await frame.evaluate(el => window.originalDocument === el.contentWindow));
+      await page.mouse.click(2, 2);
+      assert.equal(await dialog.count(), 0);
     }
     const audioMeta = await (await fileRequest('preview.wav')).json();
     assert.equal(audioMeta.contentKind, 'audio');

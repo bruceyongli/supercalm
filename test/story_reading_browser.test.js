@@ -107,9 +107,20 @@ try {
   await page.locator('.story-activity').click();
   assert.equal(await answer.locator('[data-report-action=checks]').textContent(),'Checks');
   await answer.locator('[data-report-document]').click();
+  const codeStyle = el => {
+    const style = getComputedStyle(el);
+    return [style.backgroundColor, style.paddingLeft, style.borderLeftWidth];
+  };
+  for (const code of [answer.locator('pre code'),page.locator('dialog pre code')]) {
+    assert.deepEqual(await code.evaluate(codeStyle), ['rgba(0, 0, 0, 0)','0px','0px']);
+  }
+  await page.locator('dialog .story-body').hover();
   await page.locator('dialog [data-source]').click();
-  assert.equal(await page.locator('dialog > pre').textContent(),report);
-  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('dialog .preview-content > pre').textContent(),report);
+  await page.locator('dialog .preview-content > pre').click();
+  assert.equal(await page.locator('dialog[open]').count(), 1);
+  await page.mouse.click(8, 8);
+  assert.equal(await page.locator('dialog[open]').count(), 0);
   await answer.locator('[data-expand-chart]').click();
   await page.locator('dialog [data-table-view=table]').click();
   assert(await page.locator('dialog table').isVisible());

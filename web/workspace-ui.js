@@ -1,5 +1,9 @@
 // Shared workspace controls. Icons have one weight and inherit their surrounding text color.
 const paths = {
+  eye: 'M2 12Q12 -3 22 12Q12 27 2 12ZM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
+  copy: 'M8 8h13v13H8zM4 16H3V3h13v1',
+  external: 'M13 4h7v7M20 4 10 14M9 5H4v15h15v-5',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   file: 'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h4',
   folder: 'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
   edit: 'M5 15 16 4l4 4L9 19l-5 1zM13 7l4 4',

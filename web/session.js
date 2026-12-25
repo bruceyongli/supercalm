@@ -1,7 +1,7 @@
 import { sessionFamilies } from './session-family.js';
 import { compareSessionResources } from './session-resources.js';
 import { glyph, installQuote, installTemplates, installPageDrop, installDivider } from './workspace-ui.js';
-import { $, api, escapeHtml, wireMic, registerSW, isInteracting, setSessionBrowserIdentity, renderMarkdown, randomClientId } from './common.js';
+import { $, api, createPreview, escapeHtml, wireMic, registerSW, isInteracting, setSessionBrowserIdentity, renderMarkdown, randomClientId } from './common.js';
 import { initAgentPanel } from './agents/host.js';
 import { getHome, getLaunchOptions, mountShell, openLaunch, pinLabel, togglePin, subscribeSessionEvents, upsertSession } from './shell.js';
 import { bindPrompts } from './workspace-actions.js';
@@ -791,15 +791,19 @@ async function renderWorkspaceDocument(file, target) {
   if (!file || !target) return;
   const requestToken = requestScope.capture();
   workspaceSelectedPath = file.path;
+  target.closePreview?.();
   target.dataset.previewPath = file.path;
   target.innerHTML = `<div class="workspace-empty">Loading ${escapeHtml(file.path)}…</div>`;
   try {
     const meta = await api(`api/session/${requestToken.id}/file?path=${encodeURIComponent(file.path)}`, { signal: requestToken.signal });
     requestScope.guard(requestToken);
-    if (target.dataset.previewPath !== file.path) return;
-    target.innerHTML = `<div class="workspace-detail-head"><div><b>${escapeHtml(meta.path || file.path)}</b><span>${escapeHtml(formatBytes(meta.bytes))}</span></div></div><div class="file-preview-host"></div>`;
-    await mountFilePreview(target.querySelector('.file-preview-host'), meta, {
-      signal: requestToken.signal,
+    if (!target.isConnected || target.dataset.previewPath !== file.path) return;
+    target.replaceChildren();
+    const preview = createPreview(meta.path || file.path, { parent: target, inline: true, signal: requestToken.signal });
+    target.closePreview = preview.close;
+    preview.detail.textContent = formatBytes(meta.bytes);
+    await mountFilePreview(preview.content, meta, {
+      signal: preview.signal, actions: preview.actions,
       isCurrent: () => requestScope.isCurrent(requestToken) && target.dataset.previewPath === file.path,
     });
   } catch (error) {
@@ -811,6 +815,7 @@ async function renderWorkspaceDocument(file, target) {
 function renderWorkspaceBrowser(view) {
   const panel = view === 'preview' ? workspacePreviewEl : workspaceFilesEl;
   if (!panel || !workspaceFilesData) return;
+  panel.querySelector('[data-workspace-detail]')?.closePreview?.();
   const all = workspaceFilesData.files || [];
   const files = view === 'preview' ? all.filter((file) => workspacePreviewable(file.path)) : all;
   const selected = files.find((file) => file.path === workspaceSelectedPath) || files[0] || null;
@@ -857,6 +862,7 @@ async function loadWorkspaceFiles({ refresh = false, view = activeMainView } = {
     return;
   }
   const requestToken = requestScope.capture();
+  panel.querySelector('[data-workspace-detail]')?.closePreview?.();
   workspaceFilesBusy = true;
   panel.innerHTML = '<div class="timeline-empty">Loading session files…</div>';
   try {
@@ -3512,18 +3518,13 @@ function renderAttachments() {
 function openComposerAttachmentDetail(a) {
   if (!a) return;
   a.closeDetail?.();
-  const overlay = document.createElement('div');
-  overlay.className = 'asset-detail-backdrop';
-  overlay.innerHTML = `
-    <div class="asset-detail" role="dialog" aria-modal="true" aria-label="${escapeHtml(a.name || 'Attachment')}">
-      <button class="asset-detail-close" type="button" aria-label="Close">×</button>
-      <h3>${escapeHtml(a.sourceLabel === 'pasted' ? 'Pasted content' : (a.name || 'Attachment'))}</h3>
-      <div class="asset-detail-sub"></div>
-      <div class="asset-detail-body"></div>
-      <button type="button" data-replace-attachment class="btn" hidden>Choose original file…</button>
-      <input type="file" data-replacement-file hidden>
-      <a data-save-attachment hidden>Save file</a>
-    </div>`;
+  const preview = createPreview(a.name || 'Attachment', { signal: _sig });
+  const overlay = preview.dialog;
+  preview.content.innerHTML = `
+    <div class="asset-detail-body"></div>
+    <button type="button" data-replace-attachment class="btn" hidden>Choose original file…</button>
+    <input type="file" data-replacement-file hidden>`;
+  preview.actions.innerHTML = '<a data-save-attachment hidden>Save file</a>';
   const body = overlay.querySelector('.asset-detail-body'), save = overlay.querySelector('[data-save-attachment]');
   const choose = overlay.querySelector('[data-replace-attachment]'), picker = overlay.querySelector('[data-replacement-file]');
   choose.onclick = () => picker.click();
@@ -3544,8 +3545,8 @@ function openComposerAttachmentDetail(a) {
   const note = message => { const p = document.createElement('p'); p.className = 'asset-detail-text'; p.textContent = message; body.replaceChildren(p); };
   let shown;
   a.refreshDetail = () => {
-    overlay.querySelector('h3').textContent = a.sourceLabel === 'pasted' ? 'Pasted content' : a.name;
-    overlay.querySelector('.asset-detail-sub').textContent = [a.format, formatBytes(a.size), a.status === 'error' ? a.error : a.status].filter(Boolean).join(' · ');
+    preview.label.textContent = a.sourceLabel === 'pasted' ? 'Pasted content' : a.name;
+    preview.detail.textContent = [a.format, formatBytes(a.size), a.status === 'error' ? a.error : a.status].filter(Boolean).join(' · ');
     choose.hidden = a.status !== 'error';
     if (a.previewUrl) { save.href = a.previewUrl; save.download = a.name; save.hidden = false; }
     // Updating an upload receipt must not replace a playing video/audio element.
@@ -3568,18 +3569,8 @@ function openComposerAttachmentDetail(a) {
     const media = body.querySelector('img, audio, video');
     if (media) media.onerror = () => { if (media.isConnected) { a.previewFailed = true; renderAttachments(); } };
   };
-  const close = () => {
-    overlay.querySelectorAll('audio, video').forEach(media => media.pause()); overlay.remove();
-    document.removeEventListener('keydown', onKey); _sig.removeEventListener('abort', close);
-    delete a.refreshDetail; delete a.closeDetail;
-  };
-  const onKey = e => { if (e.key === 'Escape') close(); };
-  a.closeDetail = close;
-  document.addEventListener('keydown', onKey);
-  _sig.addEventListener('abort', close, { once: true });
-  overlay.onclick = (e) => { if (e.target === overlay) close(); };
-  overlay.querySelector('.asset-detail-close').onclick = close;
-  document.body.appendChild(overlay);
+  a.closeDetail = preview.close;
+  preview.signal.addEventListener('abort', () => { delete a.refreshDetail; delete a.closeDetail; });
   a.refreshDetail();
   if (a.status === 'error') choose.focus();
 }
@@ -3623,33 +3614,15 @@ async function openFileViewer(rawPath) {
   } finally { fileViewerBusy = false; }
   if (!requestScope.isCurrent(requestToken)) return;
   const title = meta ? meta.path : rel;
-  const overlay = document.createElement('div');
-  overlay.className = 'asset-detail-backdrop';
-  overlay.innerHTML = `<div class="asset-detail" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
-    <button class="asset-detail-close" type="button" aria-label="Close">×</button>
-    <h3>${escapeHtml(title)}</h3>
-    ${meta ? `<div class="asset-detail-sub">${escapeHtml([formatBytes(meta.bytes), meta.contentKind].filter(Boolean).join(' · '))}</div><div class="file-preview-host"></div>` : `<pre class="asset-detail-text">${escapeHtml(errText)}</pre>`}
-  </div>`;
-  const close = () => {
-    overlay.querySelectorAll('audio, video').forEach(media => media.pause());
-    overlay.remove();
-    document.removeEventListener('keydown', onKey, true);
-    requestToken.signal.removeEventListener('abort', close);
-    reader?.removeEventListener('close', close);
-  };
-  const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } };
-  overlay.onclick = event => { if (event.target === overlay) close(); };
-  overlay.querySelector('.asset-detail-close').onclick = close;
-  document.addEventListener('keydown', onKey, true);
-  requestToken.signal.addEventListener('abort', close, { once: true });
-  // A modal reader makes the document behind it inert. Keep file previews in the active layer.
-  const reader = shell.querySelector('.story-reader[open]');
-  (reader || document.body).appendChild(overlay);
-  reader?.addEventListener('close', close, { once: true, signal: requestToken.signal });
-  if (meta) await mountFilePreview(overlay.querySelector('.file-preview-host'), meta, {
-    signal: requestToken.signal,
+  const preview = createPreview(title, { signal: requestToken.signal });
+  if (!meta) {
+    preview.content.innerHTML = `<pre class="asset-detail-text">${escapeHtml(errText)}</pre>`;
+    return;
+  }
+  preview.detail.textContent = [formatBytes(meta.bytes), meta.contentKind].filter(Boolean).join(' · ');
+  await mountFilePreview(preview.content, meta, {
+    signal: preview.signal, actions: preview.actions,
     isCurrent: () => requestScope.isCurrent(requestToken),
-    fullscreen: () => overlay.querySelector('.asset-detail').classList.toggle('full'),
   });
 }
 // Let other panels (e.g. Knowledge "Files") open a file in this same viewer.
