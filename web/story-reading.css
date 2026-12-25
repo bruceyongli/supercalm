@@ -363,7 +363,7 @@
   border-right: 1px solid #343a42;
   background: repeating-linear-gradient(to right, #343a42, #343a42 1px, transparent 1px, transparent 20%);
 }
-.story-panel .story-chart-track i { height: 10px; border-radius: 1px 4px 4px 1px; background: linear-gradient(90deg,#459f95,#6de0c5); }
+.story-panel .story-chart-track i { height: 10px; border-radius: 1px 4px 4px 1px; background: #708f8c; }
 .story-panel .story-report-actions {
   display: flex;
   align-items: center;
