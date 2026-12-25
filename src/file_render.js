@@ -100,7 +100,8 @@ export async function serveRenderedFile(req, res, { session, token, asset, resol
   if (!/^[a-z0-9.:[\]-]+$/i.test(host)) return fail(400, 'Invalid host');
   const prefix = `/aios/api/session/${encodeURIComponent(session.id)}/render/${token}/`;
   const sources = [prefix, prefix.slice('/aios'.length)].flatMap(path => [`http://${host}${path}`, `https://${host}${path}`]).join(' ');
-  const csp = `sandbox ${isMarkdown ? 'allow-scripts allow-downloads allow-popups' : 'allow-scripts allow-popups'}; default-src 'none'; script-src 'unsafe-inline' ${sources}; style-src 'unsafe-inline' ${sources}; img-src data: blob: ${sources}; font-src data: ${sources}; media-src blob: ${sources}; connect-src ${sources}; frame-src ${sources}; base-uri 'none'; form-action 'none'; object-src 'none'`;
+  // Self-contained reports embed audio/video as data URLs. Keep network media scoped to this grant.
+  const csp = `sandbox ${isMarkdown ? 'allow-scripts allow-downloads allow-popups' : 'allow-scripts allow-popups'}; default-src 'none'; script-src 'unsafe-inline' ${sources}; style-src 'unsafe-inline' ${sources}; img-src data: blob: ${sources}; font-src data: ${sources}; media-src data: blob: ${sources}; connect-src ${sources}; frame-src ${sources}; base-uri 'none'; form-action 'none'; object-src 'none'`;
   const headers = {
     'content-type': type, 'content-security-policy': csp, 'x-content-type-options': 'nosniff',
     'cache-control': 'no-store', 'referrer-policy': 'no-referrer',

@@ -380,6 +380,11 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   await writeFile(join(projectRoot, 'dashboard', 'My report (最终).md'), '# Space and Unicode report\n');
   const hostedReport = `${base}/morph-data/it41/report.html?view=1#summary`;
   await writeFile(join(projectRoot, 'dashboard', 'nested', 'LINKS.md'), `# Links\n\n| Kind | Open |\n|---|---|\n| HTML | [Dashboard](<${join(projectRoot, 'dashboard', 'index.html')}>) |\n| Markdown | [Spaced](../My%20report%20(%E6%9C%80%E7%BB%88).md) |\n| Private | [Denied](<${privateArtifact}>) |\n| Hosted | [Hosted report](${hostedReport}) |`);
+  const clip = Buffer.from(audioBytes.subarray(0, 44 + 96000));
+  clip.writeUInt32LE(clip.length - 8, 4);
+  clip.writeUInt32LE(clip.length - 44, 40);
+  await writeFile(join(projectRoot, 'dashboard', 'listen.html'),
+    `<audio controls preload="none" src="data:audio/wav;base64,${clip.toString('base64')}"></audio>`);
   const meta = await (await fileRequest('dashboard/index.html')).json();
   assert.equal(meta.renderInline, true);
   assert.equal((await (await fileRequest('dashboard/index.html')).json()).renderUrl, meta.renderUrl, 'stable rendered URL');
@@ -388,6 +393,9 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   assert.equal(rendered.status, 200);
   assert.match(rendered.headers.get('content-security-policy'), /sandbox allow-scripts allow-popups;/);
   assert.doesNotMatch(rendered.headers.get('content-security-policy'), /allow-same-origin|allow-top-navigation/);
+  const policy = rendered.headers.get('content-security-policy');
+  assert.match(policy, /media-src data: blob: /);
+  assert.doesNotMatch(policy, /(?:script|connect|frame)-src [^;]*data:/);
   assert.equal(await rendered.text(), dashboard);
   assert.equal(await (await fetch(`${base}/aios/${meta.renderUrl}`)).text(), dashboard);
   assert.equal((await fetch(new URL('data.json', url))).status, 200);
@@ -471,6 +479,15 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       await page.mouse.click(2, 2);
       assert.equal(await dialog.count(), 0);
     }
+    const listeningRoom = await (await fileRequest('dashboard/listen.html')).json();
+    await page.evaluate(meta => window.mountPreview(meta), listeningRoom);
+    const embedded = page.frameLocator('.file-render-frame').locator('audio');
+    await embedded.evaluate(async audio => {
+      audio.muted = true;
+      await audio.play();
+      await new Promise(resolve => setTimeout(resolve, 250));
+    });
+    assert.ok(await embedded.evaluate(audio => audio.currentTime > 0 && !audio.error), 'embedded data audio plays inside the sandbox');
     const audioMeta = await (await fileRequest('preview.wav')).json();
     assert.equal(audioMeta.contentKind, 'audio');
     assert.equal(audioMeta.truncated, false);
