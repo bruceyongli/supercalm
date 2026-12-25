@@ -323,13 +323,12 @@
   #composer-settings-toggle svg:first-child { display: none; }
 }
 @container composer (max-width: 445px) {
-  #message-box #composer-settings-toggle { width: 32px; justify-content: center; }
+  #message-box #composer-settings-toggle { width: 30px; justify-content: center; }
   #composer-settings-toggle svg:first-child { display: block; width: 18px; }
   #composer-settings-toggle span, #composer-settings-toggle svg:last-child { display: none; }
   #message-box .composer-actions { gap: 1px; }
 }
 @media (max-width: 600px) {
-  #session-shell #message-box { width: calc(100% - 16px); margin: 6px 0 max(8px,env(safe-area-inset-bottom)); padding: 6px; }
   #session-shell.keyboard-open #message-box { margin-bottom: 3px; }
   #message-box #reply { font-size: 16px; }
   #message-box :is(#attach-desktop,#send,#mic) { min-width: 36px; min-height: 36px; }
@@ -389,6 +388,15 @@ body.session-page .cmd-item.sel { background: #32363c; }
 @media (max-width: 600px) {
   #session-shell.embedded { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
   #session-shell #message-box { width: calc(100% - 18px); margin: 4px 0 max(9px,env(safe-area-inset-bottom)); padding: 8px; }
+}
+@media (pointer:coarse) {
+  #message-box #composer-settings-toggle { min-height: 36px; }
+  #composer-hint::after, #s-settings button[data-toggle]::after { width: 19px; height: 19px; }
+}
+@container composer (max-width:400px) {
+  #message-box #mic { width: 28px; min-width: 28px; }
+  #message-box #attach-desktop { width: 30px; min-width: 30px; }
+  #message-box .composer-actions { gap: 2px; }
 }
 #terminal-find:not([hidden]) {
   display: flex; align-items: center; gap: 5px; position: absolute; right: 8px; top: calc(100% + 4px);
