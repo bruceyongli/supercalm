@@ -153,7 +153,7 @@ try {
     assert.equal(deliveries.at(-2).client_message_id, deliveries.at(-1).client_message_id);
     assert.equal(deliveries.at(-1).replace_pending, true);
     await releasePending(page);
-    await page.waitForFunction(() => document.querySelector('#reply').value === '');
+    await page.waitForFunction(() => !sessionStorage.getItem('aios_pending_send_s_send_fixture') && document.querySelector('#reply').value === '');
     assert.notEqual(deliveries[0].client_message_id, deliveries.at(-1).client_message_id, 'each genuinely new send gets a fresh identity');
     assert.equal(deliveries.at(-3).client_message_id, deliveries.at(-1).client_message_id, 'a failed send remains retryable with the original identity');
     replaceDraft = false; loseResponse = true;

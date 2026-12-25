@@ -404,6 +404,9 @@ try {
   assert.equal(await phone.locator('#reply').inputValue(), 'Keep this typed draft exactly.',
     'failed phone dictation restores the exact pre-recording draft');
 
+  // The optimistic echo clears the editor before the POST (and any Terminal retry) completes.
+  const waitForPhoneDelivery = () => phone.waitForFunction(() =>
+    document.querySelector('#reply')?.value === '' && !sessionStorage.getItem('aios_pending_send_s_done'));
   const longPhoneReply = 'Please keep this response attached to the current session. '.repeat(120);
   await phone.locator('#reply').fill(longPhoneReply);
   const [fieldBox, sendBox] = await Promise.all([
@@ -414,12 +417,12 @@ try {
   assert.ok(sendBox && sendBox.y >= 0 && sendBox.y + sendBox.height <= 844,
     'Send remains reachable with a long reply');
   await phone.locator('#send').click();
-  await phone.waitForFunction(() => document.querySelector('#reply')?.value === '');
+  await waitForPhoneDelivery();
   assert.equal(inputBodies.at(-1)?.sid, 's_done', 'the visible Send delivers the long reply to the current session');
   assert.equal(inputBodies.at(-1)?.attachments?.length, 1, 'the same send includes the uploaded phone attachment');
   await phone.locator('#reply').fill('Send this Story request.');
   await phone.locator('#send').click();
-  await phone.waitForFunction(() => document.querySelector('#reply')?.value === '');
+  await waitForPhoneDelivery();
   assert.deepEqual(inputBodies.slice(-2).map((body) => ({ text: body.text, replace: body.replace_pending })), [
     { text: 'Send this Story request.', replace: false },
     { text: 'Send this Story request.', replace: true },
@@ -448,7 +451,7 @@ try {
   const beforeQueued = inputBodies.length;
   await phone.locator('#reply').fill('Queued Claude reply.');
   await phone.locator('#send').click();
-  await phone.waitForFunction(() => document.querySelector('#reply')?.value === '');
+  await waitForPhoneDelivery();
   assert.equal(inputBodies.length, beforeQueued + 1, 'native Claude queued acknowledgement clears the composer without a second send');
   assert.equal(inputBodies.at(-1).sid, 's_done');
   await phone.locator('.brand a').click();

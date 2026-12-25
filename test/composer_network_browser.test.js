@@ -139,7 +139,7 @@ try {
       assert.equal(await page.locator('#reply').inputValue(), 'Preserve an actually unsent request.');
       assert.equal(receipts.has(unsent), false);
       mode = 'ok'; await page.locator('#send').click();
-      await page.waitForFunction(() => document.querySelector('#reply').value === '');
+      await page.waitForFunction(() => !sessionStorage.getItem('aios_pending_send_s_delivery_network') && document.querySelector('#reply').value === '');
       assert.equal(posts.at(-1).client_message_id, unsent);
       assert.equal(storyEvents.filter(e => e.kind === 'you' && e.body === 'Preserve an actually unsent request.').length, 1);
       await page.waitForFunction(() => !document.querySelector('[data-story-sendstate="pending"]'));
