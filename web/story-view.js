@@ -96,15 +96,19 @@ function reconcileEchoes() {
 }
 // Called by session.js AT the send click (before the POST resolves) — the instant-echo entry
 // point. Returns the echo handle so a failed send (409 stopped / error) can cancel the ghost.
-export function noteComposerSend(text, { sessionId = sid, clientMessageId = null } = {}) {
-  if (!sid || sessionId !== sid || !panelEl?.isConnected || !normText(text)) return null;
+export function noteComposerSend(text, { sessionId = sid, clientMessageId = null, attachments = [], previews } = {}) {
+  if (!sid || sessionId !== sid || !panelEl?.isConnected || (!normText(text) && !attachments.length)) return null;
   const prior = clientMessageId && sendEchoes.find(e => e.clientMessageId === clientMessageId);
   if (prior) { prior.delivery = null; render(); storyToLatest(); return prior; }
-  const echo = { ts: Date.now(), text: String(text), state: 'pending', sessionId, generation: storyGeneration,
+  // Match the attachment-only lead and preview limit in the CLI manifest parser.
+  const images = attachments.map(a => a.path.split('/').at(-1))
+    .filter(name => /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?|ico)$/i.test(name)).slice(0, 8);
+  const echo = { ts: Date.now(), text: text || 'Please review the attached files/images.', state: 'pending', sessionId, generation: storyGeneration,
+    images, attachments: attachments.map(({ name, path }) => ({ name, path })),
     clientMessageId, priorKeys: new Set(events.filter(ev => ev.kind === 'you').map(evKey)) };
   sendEchoes.push(echo);
   if (sendEchoes.length > 20) sendEchoes = sendEchoes.slice(-20);
-  render();
+  render(previews);
   // YOUR OWN send always jumps to the tail. The no-auto-scroll rule protects READING; sending is an
   // explicit act at the conversation's newest point — when the echo landed below the fold (mid-history
   // scroll), the send looked like silent message loss (judge-blocking twice; a phone user would agree).
@@ -592,6 +596,10 @@ const storyIcons = {
   fork: 'M6 3v12m0 0a3 3 0 1 1 0 6 3 3 0 0 1 0-6Zm2 1c0-6 10-1 10-7m0 0a3 3 0 1 1 0-6 3 3 0 0 1 0 6Z',
   resend: 'M3 10a9 9 0 1 1 1 7M3 4v6h6',
   read: 'm1.7 12.5 5 5L18 6.3m-8.4 8.3 3 2.9L23 7',
+  pending: 'M4 12h.1M12 12h.1M20 12h.1',
+  checking: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 8v5m0 3v.1',
+  sent: 'm4 12 5 5L20 6',
+  queued: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3 2',
   checks: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7.5 12l3 3L17 8',
   code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
   listen: 'M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v7H5a2 2 0 0 1-2-2zM21 13h-4v7h2a2 2 0 0 0 2-2z',
@@ -619,10 +627,11 @@ function messageTools(ev, state) {
     && (text || ev.attachments?.length)
     && (!ev.images?.length || ev.images.every(name => ev.attachments?.some(file => file.path.split('/').at(-1) === name)));
   return `<div class="story-tools" role="group" aria-label="Message actions">
-    <time class="story-ts">${fmtClock(ev.ts)}</time>
     ${text ? messageButton('copy', 'Copy plain text') + messageButton('markdown', 'Copy Markdown')
       + messageButton('quote', 'Quote in reply') + messageButton('fork', 'New session with context') : ''}
     ${canResend ? messageButton('resend', 'Send this message again') : ''}
+    ${!canResend && state && state !== 'read' ? '<span class="story-resend-space" aria-hidden="true"></span>' : ''}
+    <time class="story-ts">${fmtClock(ev.ts)}</time>
   </div>`;
 }
 
@@ -940,7 +949,7 @@ function eventHtml(ev, i, previewVideo = false) {
   const imgsHtml = (ev.images || []).length
     ? `<div class="story-imgs">${ev.images.map(f => {
       const label = (ev.attachments || []).find(a => a.path.split('/').at(-1) === f)?.name || f.replace(/^\d+-u_[a-f0-9]+-/, '');
-      return `<img class="story-shot" data-story-shot loading="lazy" src="api/session/${sid}/attachment/${encodeURIComponent(f)}" alt="${esc(label)}" title="${esc(label)}" />`;
+      return `<img class="story-shot" data-story-shot width="132" height="82" loading="${ev._echo ? 'eager' : 'lazy'}" src="api/session/${sid}/attachment/${encodeURIComponent(f)}" alt="${esc(label)}" title="${esc(label)}" />`;
     }).join('')}</div>`
     : '';
   const linkedUploads = new Set();
@@ -979,10 +988,9 @@ function eventHtml(ev, i, previewVideo = false) {
       </div>`;
   // Delivery survives refresh and device changes; only a consumed native turn may claim Read.
   const sendState = ev.kind !== 'you' ? null : (ev.delivery || (ev._echo ? (ev._delivery || 'pending') : (readMarks.has(evKey(ev)) ? 'read' : null)));
-  const sendLabel = { pending: 'Sending…', checking: 'Checking delivery…', sent: '✓ sent · awaiting agent', queued: '✓ queued · awaiting agent' };
-  const stateChip = sendState === 'read'
-    ? `<span class="story-sendstate read" data-story-sendstate="read" role="img" aria-label="Read by the system" title="Read by the system">${storyIcon('read', 18)}</span>`
-    : sendLabel[sendState] ? `<span class="story-sendstate ${sendState}" data-story-sendstate="${sendState}">${sendLabel[sendState]}</span>` : '';
+  const sendLabel = { pending: 'Sending…', checking: 'Checking delivery…', sent: 'Sent · awaiting agent', queued: 'Queued · awaiting agent', read: 'Read by the system' };
+  const stateChip = Object.hasOwn(sendLabel, sendState)
+    ? `<span class="story-sendstate ${sendState}" data-story-sendstate="${sendState}" role="img" aria-label="${sendLabel[sendState]}" title="${sendLabel[sendState]}">${storyIcon(sendState, 18)}</span>` : '';
   // A command is evidence of work, never proof of passing. Count only explicit result summaries.
   const results = (ev._checks || []).flatMap(check => [check.body, ...(check.steps || []).map(st => st.output)])
     .filter(Boolean).join('\n');
@@ -1109,9 +1117,18 @@ function groupActivity(feed) {
 function feedList() {
   const pending = sendEchoes.filter(e => e.state === 'pending');
   const stored = new Map(pending.filter(e => e.matchedKey).map(e => [e.matchedKey, e]));
-  const pend = pending.filter(e => !e.matchedKey).map(e => ({ kind: 'you', ts: e.acceptedAt || e.ts, body: e.text, _echo: true, _delivery: e.delivery }));
+  const pend = pending.filter(e => !e.matchedKey).map(e => ({ kind: 'you', ts: e.acceptedAt || e.ts, body: e.text,
+    clientMessageId: e.clientMessageId, images: e.images, attachments: e.attachments, _echo: true, _delivery: e.delivery }));
   const latest = events.findLast(ev => ev.kind !== 'gap' && ev.kind !== 'sys');
-  const base = calmEvents(withReportChecks(events).map(ev => ({ ...ev, _echo: stored.has(evKey(ev)), _delivery: stored.get(evKey(ev))?.delivery })).filter(ev =>
+  const base = calmEvents(withReportChecks(events).map(ev => {
+    const echo = stored.get(evKey(ev));
+    if (!echo) return ev;
+    // A fallback can contain a clipped text preview while the full input is in flight.
+    return { ...ev, body: echo.text, clientMessageId: echo.clientMessageId || ev.clientMessageId,
+      images: echo.images.length ? echo.images : ev.images,
+      attachments: echo.attachments.length ? echo.attachments : ev.attachments,
+      _echo: true, _delivery: echo.delivery };
+  }).filter(ev =>
     !(liveProviderIssue && latest && evKey(ev) === evKey(latest) && !ev.indent && ev.providerIssue?.code === liveProviderIssue.code)));
   const liveAsk = pendingQuestion ? [{
     kind: 'ask', title: 'Needs your answer', ts: pendingQuestion.ts,
@@ -1176,7 +1193,47 @@ function installStoryFind(panel, feed) {
   return refresh;
 }
 
-function render() {
+// The composer revokes its blob URLs on acknowledgement. Keep just a thumbnail
+// in the DOM until the durable image loads, without persisting local bytes in Story.
+function showLocalThumbnail(img, preview) {
+  if (!preview?.naturalWidth) return;
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 264;
+    canvas.height = 164;
+    const scale = Math.max(canvas.width / preview.naturalWidth, canvas.height / preview.naturalHeight);
+    const w = preview.naturalWidth * scale, h = preview.naturalHeight * scale;
+    canvas.getContext('2d').drawImage(preview, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+    img.style.backgroundImage = 'url(' + canvas.toDataURL() + ')';
+    img.onload = () => { img.style.backgroundImage = ''; };
+  } catch { /* An undecodable or restricted preview still has the server image. */ }
+}
+
+// Leave the message, selection and decoded images mounted while receipts change.
+function sameUserContent(a, b) {
+  const content = ev => [ev.body || ev.text, ev.images || [], ev.attachments?.map(f => [f.path, f.name]) || [],
+    ev.chips, ev.shot, ev.shotRef, ev.steps, !!ev.indent];
+  return a?.kind === 'you' && b.kind === 'you' && JSON.stringify(content(a)) === JSON.stringify(content(b));
+}
+
+function updateReceipt(row, next) {
+  const prior = row.querySelector('.story-sendstate');
+  const state = next.querySelector('.story-sendstate');
+  if (!state) prior?.remove();
+  else if (prior) prior.replaceWith(state);
+  else row.querySelector('.story-main').append(state);
+  const tools = row.querySelector('.story-tools');
+  const fresh = next.querySelector('.story-tools');
+  tools.querySelector('time').textContent = fresh.querySelector('time').textContent;
+  const slot = '[data-story-action="resend"],.story-resend-space';
+  const oldButton = tools.querySelector(slot), newButton = fresh.querySelector(slot);
+  if (!newButton) oldButton?.remove();
+  else if (!oldButton) tools.querySelector('time').before(newButton);
+  else if (oldButton.tagName !== newButton.tagName) oldButton.replaceWith(newButton);
+  row.dataset.storyKey = next.dataset.storyKey;
+}
+
+function render(previews) {
   if (!panelEl) return;
   const currentFeed = panelEl.querySelector('.story-feed');
   // Capture an unprocessed user scroll BEFORE mutating any rows, never after inserting history.
@@ -1232,6 +1289,8 @@ function render() {
   // Reconcile keyed rows, not the entire feed. Unchanged reports, selections, video playback and
   // accessibility focus survive live refreshes; markdown is rendered only for changed/new rows.
   const old = new Map([...feed.children].filter(row => row.dataset.storyKey).map(row => [row.dataset.storyKey, row]));
+  const byClientId = new Map([...old.values()].filter(row => row._storyEvent?.clientMessageId)
+    .map(row => [row._storyEvent.clientMessageId, row]));
   let previous = bar, question = '', showAuthor = true;
   feedEvents.forEach((ev, i) => {
     if (!ev.indent && ev.kind === 'you') {
@@ -1244,17 +1303,26 @@ function render() {
     const key = evKey(ev);
     const sourceIndex = Number.isInteger(ev._sourceIndex) ? ev._sourceIndex : i;
     const signature = JSON.stringify({ ...ev, _sourceIndex: undefined }) + `|${key === latestReportKey}|${openSteps.has(sourceIndex)}|${answeredAsks.get(askKey(ev))}|${readMarks.has(key)}|${learnedEvidence.has(ev.ts)}|${ev._echo ? working : ''}|${JSON.stringify([...(asyncChoices.get(ev.askId)?.get(ev.questionIndex) || [])])}|${asyncSending.has(ev.askId)}|${asyncErrors.get(ev.askId) || ''}`;
-    let row = old.get(key);
-    old.delete(key);
+    let row = old.get(key) || byClientId.get(ev.clientMessageId);
+    if (row) {
+      old.delete(row.dataset.storyKey);
+      byClientId.delete(row._storyEvent?.clientMessageId);
+    }
     if (!row || row._storySignature !== signature) {
       const template = document.createElement('template');
       template.innerHTML = eventHtml(ev, sourceIndex, evKey(ev) === latestReportKey).trim();
       const next = template.content.firstElementChild;
       next.dataset.storyKey = key;
-      if (['report', 'note'].includes(ev.kind)) decorateMarkdown(next, ev.body || ev.text || '');
-      next._storySignature = signature;
-      if (row) row.replaceWith(next);
-      row = next;
+      if (sameUserContent(row?._storyEvent, ev)) {
+        updateReceipt(row, next);
+      } else {
+        if (ev._echo && previews) next.querySelectorAll('.story-imgs img').forEach((img, index) =>
+          showLocalThumbnail(img, previews.get(ev.images[index])));
+        if (['report', 'note'].includes(ev.kind)) decorateMarkdown(next, ev.body || ev.text || '');
+        if (row) row.replaceWith(next);
+        row = next;
+      }
+      row._storySignature = signature;
     }
     row._storyEvent = ev;
     row._storyQuestion = question;

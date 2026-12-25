@@ -60,6 +60,23 @@ try {
   assert.equal(await page.locator('[data-story-action=resend]').count(), 1);
   assert.equal(await page.locator('.story-quoted').count(), 1);
   assert.equal(await user.locator('time').isVisible(), false);
+  const measure = row => row.evaluate(el => {
+    const rect = selector => el.querySelector(selector).getBoundingClientRect();
+    const main = rect('.story-main'), tools = rect('.story-tools');
+    return { top: main.top, left: main.left, width: main.width, height: main.height,
+      below: tools.top >= main.bottom && tools.bottom <= el.getBoundingClientRect().bottom,
+      aligned: tools.left <= main.left + 1 && tools.right <= el.getBoundingClientRect().right + 1,
+      shadow: getComputedStyle(el.querySelector('.story-tools')).boxShadow };
+  });
+  for (const row of [user, page.locator('[data-kind=note]'), answer]) {
+    await row.scrollIntoViewIfNeeded();
+    const before = await measure(row);
+    await row.hover();
+    const after = await measure(row);
+    assert.deepEqual(after, before, 'hover must not shift any content');
+    assert.ok(after.below && after.aligned && after.shadow === 'none');
+    assert.ok(await row.locator('.story-tools').isVisible());
+  }
   await user.hover();
   assert.equal(await user.locator('time').isVisible(), true);
   await user.locator('[data-story-action=resend]').click();
@@ -120,6 +137,25 @@ try {
     await page.setViewportSize({ width, height: 800 });
     assert.equal(await page.locator('.story-feed').evaluate(el => el.scrollWidth <= el.clientWidth), true);
   }
+  const echo = await page.evaluateHandle(() => story.noteComposerSend('Check wrapping on a narrow screen.', {clientMessageId:'stable-input'}));
+  const last = page.locator('[data-kind=you]').last();
+  const original = await measure(last);
+  const element = await last.elementHandle();
+  await page.evaluate(e => story.uncertainComposerSend(e), echo);
+  assert.deepEqual(await measure(last), original);
+  await page.evaluate(e => story.confirmComposerSend(e, {ok:true,queued:true}), echo);
+  assert.deepEqual(await measure(last), original);
+  const receipt = {kind:'you',ts:Date.now(),body:'Check wrapping on a narrow screen.',clientMessageId:'stable-input',inputMessageId:42};
+  for (const delivery of ['sent','read']) {
+    payload.events = [...events,{...receipt,delivery}];
+    payload.status = 'working';
+    await page.evaluate(() => story.refreshStory({priority:true}));
+    assert.equal(await last.locator('[data-story-sendstate]').getAttribute('data-story-sendstate'),delivery);
+    assert.ok(await element.evaluate(el => el.isConnected), 'delivery changes preserve the original node');
+    assert.deepEqual(await measure(last), original);
+  }
+  payload.status = 'waiting';
+  payload.events = events;
   payload.events.push({kind:'fail', ts:6, title:'Build failed',body:'Missing dependency'},
     {kind:'check', ts:7, steps:[{human:'Run tests',output:'8 passed'}]},
     {kind:'report', ts:8, body:'Tests passed. Build still needs attention.'});

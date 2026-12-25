@@ -41,9 +41,15 @@ try {
     await page.addInitScript(() => { window.EventSource = class { addEventListener() {} close() {} }; });
     let release, input, uploads = 0;
     const hold = new Promise(r => { release = r; });
+    const inputGate = Promise.withResolvers(), imageGate = Promise.withResolvers();
+    await page.route('**/api/session/' + sid + '/attachment/*', async r => {
+      await imageGate.promise;
+      await r.continue();
+    });
     await page.route('**/api/session/' + sid + '/upload', async r => { uploads++; await hold; await r.continue(); });
     await page.route('**/api/session/' + sid + '/input', async r => {
       input = r.request().postDataJSON();
+      await inputGate.promise;
       const msg = store.addMessage(sid,'in',input.source,textWithAttachmentBlock(input.text, input.attachments),{clientMessageId:input.client_message_id,deliveryState:'read'});
       await r.fulfill({json:{ok:true,message:msg}});
     });
@@ -88,7 +94,22 @@ try {
     await page.waitForFunction(() => document.querySelector('img.asset-detail-image')?.naturalWidth === 1);
     assert.equal(await page.locator('[data-save-attachment]').getAttribute('download'), pngName);
     await page.locator('.asset-detail-close').click();
-    await page.locator('#send').click(); await page.waitForFunction(() => !document.querySelector('#attachments .attachment-chip'));
+    await reply.fill('Review the attached files.\nKeep the originals.');
+    await page.locator('#send').click();
+    await page.locator('[data-story-sendstate="pending"]').waitFor();
+    const bubble = page.locator('[data-kind=you] .story-main').last();
+    const before = await bubble.boundingBox();
+    const photo = bubble.locator('.story-imgs img');
+    assert.ok(await photo.evaluate(el => el.style.backgroundImage.includes('data:image/') && el.naturalWidth === 0),
+      'already decoded preview is visible before the input and attachment endpoints respond');
+    assert.equal(await bubble.locator('.story-chips a').count(), 2);
+    assert.equal(await cards.count(), 0);
+    inputGate.resolve();
+    await page.waitForFunction(() => !sessionStorage.getItem('aios_pending_send_' + new URL(location.href).searchParams.get('id')));
+    assert.deepEqual(await bubble.boundingBox(), before, 'acknowledgement must not resize or shift the message');
+    imageGate.resolve();
+    await page.waitForFunction(() => document.querySelector('.story-imgs img')?.naturalWidth === 1);
+    assert.deepEqual(await bubble.boundingBox(), before, 'remote image must not shift the message');
     assert.equal(uploads,3); assert.deepEqual(input.attachments.map(f => f.name), [pngName,textName,textName]);
     assert.equal(new Set(input.attachments.map(f => f.path)).size,3);
     assert.ok(!JSON.stringify(input).includes('blob:') && !JSON.stringify(input).includes(contents));

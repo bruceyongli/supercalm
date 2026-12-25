@@ -52,7 +52,7 @@
 }
 .story-panel .story-ev {
   display: block;
-  padding: 0 0 22px;
+  padding: 0 0 44px;
   outline: none;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -100,10 +100,9 @@
   max-width: 88%;
   margin-left: auto;
   color: #edf1f7;
-  background: #252c35;
-  border-radius: 17px 17px 5px 17px;
-  box-shadow: inset 0 0 0 1px #93baff0d;
-  padding: 11px 14px 11px 16px;
+  background: #20252c;
+  border-radius: 12px;
+  padding: 10px 38px 10px 14px;
 }
 .story-panel .story-ev[data-kind="you"] .story-body {
   background: transparent;
@@ -112,27 +111,28 @@
   border-radius: 0;
   color: inherit;
 }
-.story-panel .story-ev[data-kind="you"] .story-main:has(.story-sendstate.read) { padding-right: 41px; }
-.story-panel .story-sendstate.read {
+/* The receipt never participates in line wrapping, even before acknowledgement. */
+.story-panel .story-ev .story-sendstate {
   position: absolute;
-  right: 13px;
-  bottom: 15px;
-  display: flex;
+  right: 11px;
+  bottom: 14px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
   margin: 0;
   padding: 0;
   background: transparent;
-  border: none;
-  color: #86c6f7;
+  border: 0;
 }
-.story-panel .story-sendstate:not(.read) {
-  display: block;
-  border: none;
-  margin: 3px 0 0;
-  padding: 0;
-  text-align: right;
-  background: transparent;
-  font: 500 11px/1.35 var(--story-mono);
+.story-panel .story-sendstate.read { color: #86c6f7; }
+.story-panel .story-imgs .story-shot {
+  flex: none;
+  max-width: 100%;
+  background: #181c22 center / cover;
 }
+/* Keep a single line for the live indicator after the operator sends. */
+.story-panel [data-kind="you"] + [data-story-status-slot] { min-height: 28px; }
 .story-panel .story-quoted {
   display: flex;
   align-items: baseline;
@@ -152,7 +152,7 @@
 
 /* The toolbar floats in the inter-message gap. Clicking a row focuses it on
    touch screens and makes the same tools reachable with a keyboard. */
-.story-panel :is(.story-tools, .story-selection, .story-notice) {
+.story-panel :is(.story-selection, .story-notice) {
   display: flex;
   align-items: center;
   position: absolute;
@@ -166,24 +166,25 @@
   user-select: none;
 }
 .story-panel .story-tools {
-  right: 0;
+  display: flex;
+  align-items: center;
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 3px);
+  left: 0;
   width: max-content;
-  top: -28px;
+  gap: 2px;
+  user-select: none;
+  color: var(--story-muted);
   visibility: hidden;
   opacity: 0;
   transition: opacity .1s;
 }
-.story-panel .story-main:has(> .story-author) > .story-tools {
-  top: -4px;
-  background: #101215;
-  box-shadow: none;
-}
-.story-panel [data-kind="you"] .story-tools { top: calc(100% - 4px); }
-.story-panel .story-tools::before {
-  content: '';
-  position: absolute;
-  inset: -4px 0;
-  z-index: -1;
+/* Start at the bubble's left edge. Short replies can borrow space on the left. */
+.story-panel [data-kind="you"] .story-tools {
+  left: auto;
+  right: 0;
+  min-width: 100%;
 }
 .story-panel .story-ev:focus-within .story-tools { visibility: visible; opacity: 1; }
 @media (hover: hover) {
@@ -201,10 +202,11 @@
   pointer-events: none;
 }
 .story-panel .story-notice:empty { display: none; }
+.story-panel .story-resend-space { width: 30px; }
 .story-panel .story-tools .story-ts {
   font: 11px var(--story-mono);
   margin: 0;
-  padding: 0 6px;
+  padding: 0 5px;
   color: var(--story-muted);
   white-space: nowrap;
 }
@@ -432,7 +434,11 @@
   .story-panel .story-chart-line { gap: 8px; font-size: 12px; }
   .story-panel .story-chart-line b { font-size: 11.5px; }
 }
+@container story (width < 290px) {
+  .story-panel .story-tools .story-ts { display: none; }
+}
 @media (pointer: coarse) {
+  .story-panel .story-resend-space { width: 34px; }
   .story-panel :is(.story-tools, .story-selection) button { min-height: 34px; min-width: 34px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -500,7 +506,7 @@
 .story-panel .story-feed::before { margin-top: auto; }
 @media (min-height: 960px) { .story-panel .story-feed::after { margin-bottom: auto; } }
 .story-panel .story-author { min-height: 25px; gap: 9px; margin-bottom: 9px; }
-.story-panel .story-ev[data-kind=note]:has(+ .folded-activity) { padding-bottom: 15px; }
+
 .story-panel .story-activity { display: flex; min-height: 24px; }
 .story-panel .story-working { flex-wrap: nowrap; padding-bottom: 0; }
 .story-panel .story-working button[data-story-terminal] { min-width: 0; }
@@ -512,7 +518,6 @@
 .story-panel .story-reading { min-width: 0; }
 @container story (min-width: 531px) {
   .story-panel .story-working [data-interrupt] { margin-block: -2px; }
-  .story-panel .story-ev[data-kind=report] { padding-bottom: 19px; }
   .story-panel .story-report-actions :is(button,a) { min-height: 30px; }
 }
 @container story (max-width: 640px) {
@@ -522,7 +527,7 @@
   .story-panel .story-feed { --story-gutter: 15px; }
   .story-panel .story-ev[data-kind="you"] .story-main { padding-block: 10px; }
   .story-panel .story-body { font-size: 14.5px; }
-  .story-panel .story-ev { padding-bottom: 18px; }
+  .story-panel .story-ev { padding-bottom: 42px; }
   .story-panel .story-feed { padding-bottom: 18px; }
   .story-panel .story-ev[data-kind="you"] .story-main { max-width: 94%; padding-left: 13px; }
   .story-panel .story-report-actions { gap: 3px 5px; font-size: 11.5px; }

@@ -3247,6 +3247,7 @@ const quote = installQuote($('#composer-quote'), id, reply);
 const attachmentBox = $('#attachments');
 const MAX_ATTACHMENTS = 20;
 let attachments = [];
+let sendingAttachments = null;
 let explicitlySkippedFiles = null;
 let attachmentSeq = 0;
 let sendInFlight = false;
@@ -3455,8 +3456,9 @@ function cleanupAttachment(a) {
 _sig.addEventListener('abort', () => attachments.forEach(cleanupAttachment), { once: true });
 
 function renderAttachments() {
-  attachmentBox.hidden = !attachments.length;
-  attachmentBox.innerHTML = attachments.map((a) => {
+  const visible = attachments.filter(a => !sendingAttachments?.has(a));
+  attachmentBox.hidden = !visible.length;
+  attachmentBox.innerHTML = visible.map((a) => {
     const status =
       a.status === 'uploading'
         ? 'Uploading'
@@ -3970,7 +3972,24 @@ async function sendInput({ resend } = {}) {
   // story NOW with an unread chip, flips to ✓ read when the agent's transcript contains it
   // (story-view.js reconciles), and is cancelled if the send actually fails.
   let echo = null;
-  if (text && storyInited) echo = storyClient?.noteComposerSend?.(text, { sessionId: requestToken.id, clientMessageId });
+  if (storyInited) {
+    const previews = new Map();
+    if (!resend) for (const asset of uploaded) {
+      const img = attachmentBox.querySelector(`[data-attachment-id="${asset.localId}"] img`);
+      if (img?.naturalWidth) previews.set(asset.path.split('/').at(-1), img);
+    }
+    echo = storyClient?.noteComposerSend?.(text, { sessionId: requestToken.id, clientMessageId, attachments: uploaded, previews });
+  }
+  // Collapse the submitted draft in the same frame as the echo. Keep its saved
+  // copy and upload handles until delivery succeeds, including on a slow network.
+  const parked = echo && !resend;
+  if (parked) {
+    reply.value = '';
+    sendingAttachments = new Set([...uploaded, ...missing]);
+    if (quoteAtSend) $('#composer-quote').hidden = true;
+    renderAttachments();
+  }
+  let accepted = false;
   const cancelEcho = () => {
     if (echo && requestScope.isCurrent(requestToken)) {
       storyClient?.cancelComposerSend?.(echo);
@@ -4025,11 +4044,14 @@ async function sendInput({ resend } = {}) {
       alert('Send failed: ' + (j.error || r.status));
     } else {
       if (j.ok !== true) throw new Error('Delivery acknowledgement was incomplete.');
+      accepted = true;
       if (echo) storyClient?.confirmComposerSend?.(echo, j);
       if (preservedTerminalDraft) rememberHistory(preservedTerminalDraft);
       // The operator can prepare the next message while this one is delivering. Only consume the
       // submitted draft/assets; a late response must not erase newly typed text or new attachments.
-      consumeComposerSend(clientMessageId, text, uploaded.map(asset => asset.path), reply.value === draftAtSend && quoteAtSend === quote.get());
+      const unchanged = reply.value === (parked ? '' : draftAtSend) && quoteAtSend === quote.get();
+      if (parked && quoteAtSend && quoteAtSend === quote.get()) quote.set(null);
+      consumeComposerSend(clientMessageId, text, uploaded.map(asset => asset.path), unchanged);
       // A displaced native draft is recoverable through the same per-session ↑/↓ history as sent
       // composer text. Do not turn that safety copy into a new visible draft or attention message.
       showComposerNotice('');
@@ -4040,8 +4062,14 @@ async function sendInput({ resend } = {}) {
     showComposerNotice('Delivery not yet confirmed. Checking automatically; your draft is kept.');
   } finally {
     sendInFlight = false;
+    sendingAttachments = null;
     scheduleComposerReceipt(0);
     if (requestScope.isCurrent(requestToken)) {
+      if (parked && !accepted) {
+        if (!reply.value && histIdx === null) reply.value = draftAtSend;
+        if (quoteAtSend === quote.get() && quoteAtSend) $('#composer-quote').hidden = false;
+        renderAttachments();
+      }
       updateSendState();
       autoExpandReply();
       if (!resend) reply.focus();

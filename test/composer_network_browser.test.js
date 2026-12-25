@@ -110,7 +110,7 @@ try {
       await send('Accepted while report downloads are stalled.');
       await page.waitForFunction(() => document.querySelector('[data-story-sendstate="sent"]'), null, { timeout: 5000 });
       // An accepted input awaits the agent; a delayed report alone must not claim it was read.
-      assert.match(await page.locator('[data-story-sendstate="sent"]').innerText(), /sent.*awaiting agent/);
+      assert.match(await page.locator('[data-story-sendstate="sent"]').getAttribute('aria-label'), /Sent.*awaiting agent/);
       assert.equal(await page.locator('#reply').inputValue(), '');
       holdAll = false; release();
       await page.waitForFunction(() => !document.querySelector('[data-story-sendstate="sent"]'));
@@ -118,7 +118,7 @@ try {
       // TCP closes after native acceptance. Recovery is a GET, never a second operator instruction.
       mode = 'lost'; const beforeLost = posts.length;
       await send('Lost response, one instruction.');
-      await page.waitForFunction(() => document.querySelector('#reply').value === '', null, { timeout: 10000 });
+      await page.waitForFunction(() => !sessionStorage.getItem('aios_pending_send_s_delivery_network') && document.querySelector('#reply').value === '', null, { timeout: 10000 });
       assert.equal(posts.length, beforeLost + 1);
       assert.equal(storyEvents.filter(e => e.kind === 'you' && e.body === 'Lost response, one instruction.').length, 1);
 
