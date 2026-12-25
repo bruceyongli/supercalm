@@ -75,7 +75,11 @@
 #dk-side .dk-sess { display: flex; justify-content: center; gap: 1px; min-height: var(--rail-row); padding: 5px 6px 5px 8px; background: transparent }
 #dk-side .dk-sess-l1 { min-width: 0; gap: 8px }
 #dk-side .dk-sess-l1 b { display: block; color: inherit; font: inherit; font-weight: 420; white-space: nowrap; line-height: 18px }
-#dk-side .dk-sess[data-pinned] .dk-sess-l1 b::before { color: #a5b3c2; font-size: 8px }
+#dk-side .dk-sess[data-pinned] .dk-sess-l1 b::before { content: none }
+#dk-side .dk-sess[data-pinned] .dk-sess-l1 b::after {
+  content: ''; float: right; width: 12px; height: 18px; background: #a5b3c2;
+  mask: url("data:image/svg+xml,%3Csvg viewBox='0 0 20 20' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M6 3h8l-1 7 3 3H4l3-3zM10 13v5' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 #dk-side .dk-sess-age { text-align: center; min-width: 27px; color: #94a0ae; font: 400 10.5px/1.4 system-ui, sans-serif; font-variant-numeric: tabular-nums }
 #dk-side .dk-agent, #dk-side [data-view=project] .dk-sess-l2, #dk-side .dk-sess-l2 .dk-sess-res { display: none }
 #dk-side [data-view]:not([data-view=project]) .dk-agent { display: inline-block; color: #96a3b2 !important; font: inherit; font-size: 10.5px; border: 0; padding: 0 }
@@ -191,3 +195,11 @@ body.session-page:has(#session-shell:not(.from-phone) [data-rail-toggle]) #dk-ex
 @media (min-width: 1195px) {
   body.session-page:not(.dk-collapsed) #session-shell [data-rail-toggle] { display: none }
 }
+
+#dk-side .dk-dot.quiet { visibility: hidden; }
+#dk-side .dk-sess-l1 { gap: 10px; padding-left: 3px; }
+#dk-side .dk-sess[aria-current] .dk-sess-l1 b { font-weight: 620; }
+#dk-side [data-agent-root] .dk-sess-age { visibility: hidden; }
+#dk-side .dk-helper-alerts button[data-helper-needs] { background: #282625; height: 20px; }
+#dk-side .dk-agent-helpers > summary::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
+#dk-side .dk-agent-helpers[open] > summary::after { transform: rotate(225deg); }

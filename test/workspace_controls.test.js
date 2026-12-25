@@ -3,10 +3,12 @@ import { quotedPrompt, installPageDrop, installDivider } from '../web/workspace-
 import { selectionBrief } from '../web/studio-review.js';
 import { voiceSpeakerControl } from '../web/voice-controls.js';
 
+assert.equal(quotedPrompt({author: 'Codex', text: 'Excerpt'}, 'Why?'), '> **Codex**\n> Excerpt\n\nWhy?');
 assert.equal(quotedPrompt(null, 'unchanged'), 'unchanged');
 assert.equal(quotedPrompt({ author: 'You', text: 'First\r\n\nSecond' }, 'Why?'), '> **You**\n> First\n> \n> Second\n\nWhy?');
 assert.equal(quotedPrompt({ text: '**markup**\n> message' }, 'Continue'), '> **Agent**\n> **markup**\n> > message\n\nContinue');
 const selected = {sessionId:'s1', question:'What changed?', text:'Keep this excerpt\nAuthorization: private\nNo extra context.'};
+assert.match(selectionBrief({id:'s1'}, {...selected,author:'Codex'}), /Selected passage from Codex/);
 const brief = selectionBrief({id:'s1'}, selected);
 assert.match(brief, /What changed\?/);
 assert.match(brief, /Keep this excerpt/);

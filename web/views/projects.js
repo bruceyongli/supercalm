@@ -154,6 +154,21 @@ async function detail(host, pid, tab) {
   if (!host.isConnected) return;
   if (!project) throw new Error('This project is no longer available.');
   await projectSettings(host, project, graphControls({ project_id: pid }));
+  const device = host.querySelector('[name=launch_device]');
+  if (device && !project.launch_node && !project.execution_node && project.lifecycle !== 'temporary') {
+    void getLaunchOptions().then(data => {
+      if (!device.isConnected) return;
+      for (const d of data?.executionDevices || []) {
+        if (d.launchable === false) continue;
+        const option = new Option(d.label + (d.online ? '' : ' · offline'),d.id);
+        option.disabled = !d.online;
+        device.add(option);
+      }
+      if (![...device.options].some(o => o.value === device.dataset.preferred)) device.dataset.preferred = '';
+      device.value = device.dataset.preferred;
+      device.disabled = device.options.length <= 1;
+    });
+  }
   if (!host.isConnected) return;
   updateActivity(host);
   if (tab) [...host.querySelectorAll('[role=tab]')].find(b => b.textContent.toLowerCase() === tab)?.click();
@@ -168,6 +183,40 @@ async function detail(host, pid, tab) {
 }
 
 export function init(el, params = {}) {
+  unsubscribe = mountProjects(el,params);
+}
+
+export function projectDialog(project, signal) {
+  if (document.querySelector('.pj-dialog')) return;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'pj-dialog';
+  dialog.setAttribute('aria-label','Project settings');
+  dialog.innerHTML = '<button type="button" aria-label="Close project settings">×</button><div></div>';
+  document.body.append(dialog);
+  const dispose = mountProjects(dialog.lastChild,{ project });
+  const close = () => {
+    dialog.close();
+    dialog.remove();
+    dispose?.();
+    signal.removeEventListener('abort',close);
+  };
+  function canLeave() {
+    const form = dialog.querySelector('.pj-form');
+    if (form?.disabled) return false;
+    return !form?.hasAttribute('data-unsaved') || confirm('Discard unsaved project changes?');
+  }
+  dialog.firstChild.onclick = () => { if (canLeave()) close(); };
+  dialog.oncancel = e => { e.preventDefault(); if (canLeave()) close(); };
+  dialog.addEventListener('click',e => {
+    if (!e.target.closest('[data-pj-launch],[data-pj-add],a[href]')) return;
+    if (!canLeave()) { e.stopPropagation(); e.preventDefault(); return; }
+    queueMicrotask(close);
+  },true);
+  signal.addEventListener('abort',close,{once:true});
+  dialog.showModal();
+}
+
+function mountProjects(el,params) {
   if (!document.getElementById('view-projects-css')) {
     const css = document.createElement('link');
     css.id = 'view-projects-css';
@@ -180,11 +229,14 @@ export function init(el, params = {}) {
   host.dataset.pj = '';
   host.textContent = 'Loading projects…';
   el.replaceChildren(host);
-  unsubscribe = subscribeHome(() => updateActivity(host));
+  const off = subscribeHome(() => updateActivity(host));
   host.onclick = async (event) => {
     const b = event.target.closest('button');
     if (!b) return;
-    if (b.hasAttribute('data-pj-add')) return openLaunch({ newProject: true });
+    if (b.hasAttribute('data-pj-add')) {
+      const path = host.querySelector('[name=alternate_path]')?.value.trim();
+      return path ? openLaunch({ newProject: true, path }) : openLaunch({ newProject: true });
+    }
     if (b.dataset.pjLaunch) return openLaunch({ projectId: b.dataset.pjLaunch });
     if (!b.dataset.pjIndex) return;
     b.disabled = true;
@@ -199,6 +251,7 @@ export function init(el, params = {}) {
     } finally { b.disabled = false; }
   };
   (params.project ? detail(host, params.project, params.tab) : catalog(host)).catch(error => showError(host, error));
+  return off;
 }
 
 export function teardown() {

@@ -33,8 +33,12 @@ try {
   await page.locator('[data-story-listen]').last().waitFor();
   assert.deepEqual(await page.locator('[data-story-listen]').allTextContents(), ['Listen', 'Listen']);
   await page.locator('[data-story-listen]').last().click();
+  await page.locator('.story-narration [data-retry]').waitFor();
+  assert.equal(legacyCalls, 1, 'unavailable explanation does not silently start voice mode');
+  assert.equal(calls.length,0);
+  await page.locator('.story-narration [data-follow]').click();
   for (let n = 0; !calls.length && n < 100; n++) await new Promise(resolve => setTimeout(resolve, 20));
   assert.deepEqual(calls, [{ focusSessionId: 's_voice', source: 'session-explain', reportTs: 10 }], 'the chosen Story report enters the same interactive assistant');
-  assert.equal(legacyCalls, 0, 'no independent script generation, polling or audio playlist remains');
+  assert.equal(legacyCalls, 1, 'follow-up does not retry a failed inline request');
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }
 console.log('voice_report_playback_browser.test ok');

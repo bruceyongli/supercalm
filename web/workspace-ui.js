@@ -1,5 +1,6 @@
 // Shared workspace controls. Icons have one weight and inherit their surrounding text color.
 const paths = {
+  file: 'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h4',
   folder: 'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
   edit: 'M5 15 16 4l4 4L9 19l-5 1zM13 7l4 4',
   pulse: 'M1 12h5l3-8 4.5 16 3.3-11 2.2 3H23',
@@ -25,9 +26,13 @@ export function glyph(name) {
   return `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 }
 
+function quoteAuthor(name) {
+  return /^[\p{L}\p{N} ._-]{1,60}$/u.test(name || '') ? name : 'Agent';
+}
+
 export function quotedPrompt(quote, draft) {
   if (!quote?.text) return draft;
-  const author = quote.author === 'You' ? 'You' : 'Agent';
+  const author = quoteAuthor(quote.author);
   return `> **${author}**\n> ${quote.text.replace(/\r?\n/g, '\n> ')}\n\n${draft}`;
 }
 
@@ -37,7 +42,7 @@ export function installQuote(root, id, input) {
   const preview = root.querySelector('[data-quote-text]');
   let value;
   function set(next) {
-    value = next?.text ? { text: String(next.text), author: next.author === 'You' ? 'You' : 'Agent' } : null;
+    value = next?.text ? { text: String(next.text), author: quoteAuthor(next.author) } : null;
     root.hidden = !value;
     preview.textContent = value ? value.author + ': ' + value.text : '';
     preview.setAttribute('aria-expanded', 'false');
@@ -58,7 +63,13 @@ export function installTemplates(root, select, fileInput, triggers, signal, clos
     triggers.forEach(btn => btn.setAttribute('aria-expanded', 'false'));
   };
   const icons = ['search', 'code', 'branch', 'check', 'handoff'];
-  for (const option of Array.from(select.options).slice(1)) {
+  const options = Array.from(select.options).slice(1);
+  for (const option of [...options.filter(o => o.value !== '1'), ...options.filter(o => o.value === '1')]) {
+    if (option.value === '1') {
+      const more = document.createElement('details');
+      more.innerHTML = '<summary>More templates</summary>';
+      root.append(more);
+    }
     const button = document.createElement('button');
     button.type = 'button';
     button.innerHTML = glyph(icons[Number(option.value)] || 'draft');
@@ -68,7 +79,7 @@ export function installTemplates(root, select, fileInput, triggers, signal, clos
       select.value = option.value;
       select.dispatchEvent(new Event('change', { bubbles: true }));
     };
-    root.append(button);
+    (option.value === '1' ? root.lastElementChild : root).append(button);
   }
   root.querySelector('[data-choose-files]').onclick = () => { close(); fileInput.click(); };
   triggers.forEach(btn => {

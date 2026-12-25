@@ -46,6 +46,8 @@ try {
   for (const width of [1440, 1024, 820, 390]) {
     const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : 900 }, locale: 'zh-CN', hasTouch: width <= 820, serviceWorkers: 'block' });
     page.setDefaultTimeout(7000);
+    const saved = {}, writes = [];
+    let catalogOffline = false;
     const errors = [], launches = [], logs = [], inputs = [], stories = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
@@ -60,6 +62,7 @@ try {
       if (path === 'api/phone/home') return json({ sessions, counts: {} });
       if (path === 'api/version') return json({ version: 'fixture' });
       if (path === 'api/auth/status') return json({ mode: 'cli' });
+      if (path === 'api/launch-options' && catalogOffline) return route.fulfill({ status:503, json:{error:'Unavailable'} });
       if (path === 'api/launch-options') return json({ tools, projects: ['studio', 'aios'].map(name => ({ id: 'p_' + name, name, path: '/example/' + name })), executionDevices: [{ id: 'dev', label: 'Development Mac', online: true, default: true }] });
       if (path === 'api/product/resources/sessions') return json({ sessions: sessions.map((s, i) => ({ id: s.id, cpu_percent: [24, 3, 0, 0][i] || 0, memory_bytes: (212 + i * 69) * 1024 ** 2, disk_bytes: (36 + i * 53) * 1024 ** 2, checked_at: now, disk_checked_at: now })) });
       if (path === 'api/session' && req.method() === 'POST') { launches.push(req.postDataJSON()); return json({ error: 'Captured by test; no agent started.' }); }
@@ -67,7 +70,12 @@ try {
       if (path.endsWith('/story')) { stories.push(session.id); return json({ sessionId: session.id, status: session.status, events, meta: { source: 'transcript' } }); }
       if (path.endsWith('/log')) { logs.push(session.id); return json({ text: terminal }); }
       if (path.endsWith('/agents')) return json({ agents: ['map', 'knowledge', 'usage', 'council'].map(id => ({ id, active: true, name: id === 'map' ? 'Graph' : id[0].toUpperCase() + id.slice(1) })) });
-      if (/^api\/session\/[^/]+$/.test(path) && session) return json({ ...session, project: { id: 'p_' + session.project, name: session.project }, toolLabel: session.tool === 'codex' ? 'Codex' : 'Claude Code', toolColor: '#85c9e8', execution_node: session.id === 's_child' ? null : 'dev', branch: 'feature/reconnect', model: session.tool + '-model', autonomy: 'ask', effort: 'high' });
+      if (session && path.endsWith('/settings')) {
+        writes.push([session.id, req.postDataJSON()]);
+        saved[session.id] = { ...saved[session.id], ...req.postDataJSON() };
+        return json({ ...session, ...saved[session.id], applied: 'relaunched' });
+      }
+      if (/^api\/session\/[^/]+$/.test(path) && session) return json({ ...session, project: { id: 'p_' + session.project, name: session.project }, toolLabel: session.tool === 'codex' ? 'Codex' : 'Claude Code', toolColor: '#85c9e8', execution_node: session.id === 's_child' ? null : 'dev', branch: 'feature/reconnect', model: session.tool + '-model', autonomy: 'ask', effort: 'high', fastCapable: session.tool === 'codex', ...saved[session.id] });
       if (/\/(input|type|answers|key)$/.test(path)) { inputs.push(path); return json({ ok: true }); }
       if (path.startsWith('api/')) return json({});
       const file = resolve(root, extname(path) ? path : 'app.html');
@@ -241,6 +249,31 @@ try {
     assert(draft.y + draft.height <= controls.y && draft.x + draft.width >= controls.x + controls.width - 2);
     await page.locator('#composer-settings-toggle').click();
     await page.locator('#composer-settings-popover [data-set=effort]').waitFor();
+    const toggle = page.locator('#composer-settings-toggle');
+    assert.equal(await toggle.locator('svg').count(),2);
+    assert.equal(await toggle.textContent(),'reasoning');
+    const settings = page.locator('#composer-settings-popover');
+    assert.equal(await settings.locator('[data-set=model]').inputValue(),'codex-model');
+    assert.equal(await settings.locator('[data-set=effort]').inputValue(),'high');
+    assert.equal(await settings.locator('[data-set=autonomy]').inputValue(),'ask');
+    assert.equal(await settings.locator('#composer-hint').innerText(),'Send with Enter');
+    if (width <= 820) {
+      assert.equal(await settings.locator('#composer-hint').getAttribute('aria-pressed'), 'false');
+      assert.match(await settings.locator('#run-help').innerText(), /^Enter adds a line/);
+      await settings.locator('#composer-hint').click();
+      assert.match(await settings.locator('#run-help').innerText(), /^Enter sends/);
+      await settings.locator('#composer-hint').click();
+    }
+    if (width === 1440) {
+      const text = await page.locator('#reply').inputValue();
+      await settings.locator('[data-set=effort]').selectOption('xhigh');
+      await settings.locator('[data-toggle=fastMode]').click();
+      await settings.locator('[data-toggle=fastMode][aria-pressed=true]').waitFor();
+      await settings.locator('#composer-hint').click();
+      assert.equal(writes.length,2);
+      assert.deepEqual(writes,[['s_main',{effort:'xhigh'}],['s_main',{fastMode:true}]]);
+      assert.equal(await page.locator('#reply').inputValue(),text);
+    }
     await page.locator('#composer-settings-close').click();
     await page.locator('#workspace-add').click(); await page.locator('#peer-review').click();
     await page.locator('#nl-ref').waitFor();
@@ -261,6 +294,21 @@ try {
     assert.match(await page.locator('#reply').inputValue(), /只检查重连逻辑/);
     assert.deepEqual(inputs, [], 'navigation and templates must not send text or keys to the CLI');
     assert.deepEqual(errors, []);
+    if (width === 1440) {
+      catalogOffline = true;
+      await page.reload();
+      await page.locator('#composer-settings-toggle').click();
+      await page.locator('#run-notice button').waitFor();
+      assert.equal(await toggle.textContent(),'codex-model');
+      assert.equal(await settings.locator('[data-set=autonomy]').inputValue(),'ask');
+      catalogOffline = false;
+      await page.locator('#run-notice button').click();
+      await settings.locator('[data-set=effort]').waitFor();
+      assert.equal(await settings.locator('[data-set=effort]').inputValue(),'xhigh');
+      assert.equal(await settings.locator('[data-toggle=fastMode]').getAttribute('aria-pressed'),'true');
+      assert.equal(await toggle.textContent(),'reasoning');
+      assert.equal(writes.length,2);
+    }
     await page.close();
     console.log(`workspace flow passed at ${width}: inbox, search, pin, Story, split, templates, review draft`);
   }

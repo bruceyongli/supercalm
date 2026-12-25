@@ -43,11 +43,13 @@ function settingsMarkup(project, graph, options) {
       </section>
       <section hidden>
         <h2>Repository</h2>
-        <p>Sessions use this registered directory. Choose the execution device when starting each session.</p>
-        <div class="pj-generation">
-          <label class="pj-field">Repository path<input value="${esc(path)}" readonly></label>
-          <button data-pj-add>Use another directory</button>
+        <p>Existing sessions keep their checkout. A different directory opens a separate project in the launcher.</p>
+        <div class="pj-pair">
+          <label class="pj-field">Directory for launcher<input name="alternate_path" value="${esc(path)}"></label>
+          <label class="pj-field">Run on<select name="launch_device" disabled><option value="">${esc(project.launch_node || project.execution_node || 'Default device')}</option></select></label>
         </div>
+        <div class="pj-setting"><small>${project.launch_node || project.execution_node ? 'Device set by project placement.' : 'Device preference applies to new sessions in this browser.'}</small>
+          <button data-pj-add>Use another directory</button></div>
         ${toggle('isolation', 'Multi-session isolation', 'Give each new session its own worktree and branch. Turning this off also disables autonomous deploy.')}
         <div class="pj-warn" data-pj-gap hidden></div>
         ${toggle('wiki_mcp', 'Project knowledge base', 'Make project documentation available to agents through the wiki.')}
@@ -91,7 +93,10 @@ function settingsMarkup(project, graph, options) {
       </section>
     </fieldset>
     <div class="pj-note" data-pj-excluded hidden>To share these defaults with agents, turn on “Include in new sessions” under Context.</div>
-    <div class="pj-note" data-pj-limit hidden></div>
+    <details class="pj-launch-preview"><summary>Launch preview</summary>
+      <p data-pj-injection></p><pre data-pj-included></pre>
+      <div class="pj-note" data-pj-limit hidden></div><pre data-pj-omitted></pre>
+    </details>
     <div class="pj-note" data-pj-raw hidden>The defaults section was edited outside this form. Review the complete document under Context before editing individual defaults.</div>
     <div class="pj-foot">
       <span role="status" data-pj-status></span>
@@ -146,6 +151,9 @@ export async function projectSettings(host, project, graph) {
   const check = $('[data-pj-check]');
   const generate = $('[data-pj-generate]');
   let target, busy = false, checking = false, checkedSinceEdit = true;
+  const device = field('launch_device');
+  const preference = 'aios_launch_device_' + project.id;
+  device.dataset.preferred = localStorage.getItem(preference) || '';
   let previousDoc = context?.doc ?? '';
   let guide = projectGuidance(previousDoc);
   let helpers = options.helpers;
@@ -177,6 +185,8 @@ export async function projectSettings(host, project, graph) {
   }
 
   function reset() {
+    device.value = device.dataset.preferred;
+    field('alternate_path').value = project.path;
     for (const key of guideKeys) {
       const input = field(key);
       if (input.tagName === 'SELECT' && guide[key] && ![...input.options].some(o => o.value === guide[key])) {
@@ -213,7 +223,9 @@ export async function projectSettings(host, project, graph) {
     // Browser textareas normalize CRLF. Keep original line endings for every untouched field.
     for (const k of guideKeys) if (draft[k] === guide[k]?.replace(/\r\n?/g, '\n')) draft[k] = guide[k];
     const doc = projectDocument(draft);
-    return { doc, helperPatch, releaseChanged, dirty: !!(Object.keys(helperPatch).length || doc !== previousDoc || releaseChanged) };
+    const changedDevice = !device.disabled && device.value !== device.dataset.preferred;
+    const dirty = !!(changedDevice || Object.keys(helperPatch).length || doc !== previousDoc || releaseChanged);
+    return { doc, helperPatch, releaseChanged, changedDevice, dirty };
   }
 
   function refresh(message = '', error = false) {
@@ -222,9 +234,15 @@ export async function projectSettings(host, project, graph) {
     try {
       const changes = changed();
       dirty = changes.dirty;
-      const size = launchDocument(changes.doc).length;
+      const launch = launchDocument(changes.doc);
+      const enabled = get('context_inject');
+      const split = enabled ? launchLimit : 0;
+      $('[data-pj-injection]').textContent = !enabled ? 'Context is disabled for new sessions.' :
+        (dirty ? 'After saving, new sessions will receive this background information.' : 'Background information for new sessions');
+      $('[data-pj-included]').textContent = launch.slice(0,split);
+      $('[data-pj-omitted]').textContent = launch.slice(split);
       const note = $('[data-pj-limit]');
-      note.textContent = size > launchLimit ? 'Only the first 2,400 characters of context and defaults are included at launch.' : '';
+      note.textContent = launch.length > split ? (enabled ? 'Only the first 2,400 characters are included. ' : '') + 'Omitted from launch' : '';
       note.hidden = !note.textContent;
       if (target && !checking) releaseNote.textContent = changes.releaseChanged ? 'Save changes before checking.' :
         checkedSinceEdit ? releaseStatus(target) : 'Settings changed. Check again.';
@@ -235,6 +253,7 @@ export async function projectSettings(host, project, graph) {
       if (changes.releaseChanged && !!get('source_dir').trim() !== !!get('source_branch').trim()) throw new Error('Set both source directory and branch or leave both empty.');
       valid = true;
     } catch (e) { message = e.message; error = true; }
+    $('.pj-form').toggleAttribute('data-unsaved', dirty);
     status.classList.toggle('pj-error', error);
     status.textContent = message || (dirty ? 'Unsaved changes' : '');
     $('[data-pj-save]').disabled = busy || !dirty || !valid || checking;
@@ -257,7 +276,7 @@ export async function projectSettings(host, project, graph) {
     finally { busy = $('.pj-form').disabled = false; refresh(message, failed); }
   }
   $('[data-pj-save]').onclick = () => run('Saving…', async () => {
-    const { doc, helperPatch, releaseChanged } = changed();
+    const { doc, helperPatch, releaseChanged, changedDevice } = changed();
     const enable = disabledDoc && helperPatch.context_inject;
     // Keep each successful response as the new baseline, even if another endpoint fails.
     if (doc !== previousDoc || enable) {
@@ -275,6 +294,10 @@ export async function projectSettings(host, project, graph) {
       const response = await post('/helpers', helperPatch);
       helpers = response.helpers;
       options.isolation_gap = response.isolation_gap;
+    }
+    if (changedDevice) {
+      localStorage.setItem(preference,device.value);
+      device.dataset.preferred = device.value;
     }
     reset();
     return 'Changes saved';

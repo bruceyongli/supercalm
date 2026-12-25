@@ -64,7 +64,9 @@ try {
   await page.fill('[name=context]', 'Read the existing project notes first.');
   await page.check('[name=context_inject]');
   await tab('Directory');
-  assert.equal(await page.inputValue('.pj-generation input[readonly]'), created.path);
+  assert.equal(await page.inputValue('[name=alternate_path]'), created.path);
+  assert.equal(await page.isEditable('[name=alternate_path]'), true);
+  assert.equal(await page.locator('[name=launch_device]').count(), 1);
   await page.check('[name=isolation]');
   await tab('Development');
   await page.fill('[name=practices]', 'Keep changes focused.');
@@ -76,6 +78,13 @@ try {
   await page.fill('[name=source_branch]', 'main');
   await tab('Acceptance');
   await page.fill('[name=acceptance]', 'Check the desktop and mobile layouts.');
+  const acceptance = 'Check the desktop and mobile layouts.';
+  await page.fill('[name=acceptance]', 'x'.repeat(2600) + acceptance);
+  await page.click('.pj-launch-preview summary');
+  assert.equal((await page.textContent('[data-pj-included]')).length, 2400);
+  assert.ok((await page.textContent('[data-pj-omitted]')).includes(acceptance));
+  await page.fill('[name=acceptance]', acceptance);
+  assert.equal(await page.textContent('[data-pj-omitted]'), '');
   await page.click('[data-pj-save]');
   await page.getByText('Changes saved', { exact: true }).waitFor();
   const read = name => fetch(base + '/api/project/' + created.id + '/' + name).then(response => response.json());

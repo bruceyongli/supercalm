@@ -67,6 +67,14 @@ try {
     assert.equal(await page.locator('#send').isDisabled(), true, 'preview before upload acknowledgement');
     await page.locator('.asset-detail-close').click(); release();
     await page.waitForFunction(() => document.querySelectorAll('#attachments .ready').length === 2);
+    await reply.fill('Review the attached files.\nKeep the originals.');
+    const visibleName = await cards.first().locator('.asset-card-name').evaluate(el => {
+      const list = el.closest('#attachments').getBoundingClientRect();
+      const name = el.getBoundingClientRect();
+      return name.top >= list.top && name.bottom <= list.bottom && name.width > 20;
+    });
+    assert.ok(visibleName, 'a multiline draft must not clip the filename');
+    await reply.fill('Review the attached files.');
     // Same-name file, different content: native image + promised entry, no FileList at all.
     await page.evaluate(name => {
       const f = new File(['second document'],'file.md',{type:'text/markdown'});

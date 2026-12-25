@@ -142,3 +142,14 @@
   .pj-delete-card { padding: 17px; }
   .pj-delete-actions button { flex: 1; }
 }
+.pj-launch-preview { padding: 10px 16px; color: #b5bec8; font-size: 13px; }
+.pj-launch-preview summary { cursor: pointer; }
+.pj-launch-preview pre { font: 12px/1.6 ui-monospace, monospace; max-height: 24dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pj-launch-preview [data-pj-omitted] { color: #efc78a; }
+.pj-dialog { width: min(820px,96vw); border: 1px solid #383f48; border-radius: 16px; background: #191c20; padding: 0; max-height: 90dvh; margin: auto; color: #e7e9ec; overscroll-behavior: contain; }
+.pj-dialog::backdrop { background: #070a0db0; }
+.pj-dialog > button { position: absolute; top: 10px; right: 12px; width: 32px; height: 32px; border-radius: 8px; font-size: 20px; color: #a0a7b2; background: transparent; border: none; cursor: pointer; }
+.pj-dialog > button:hover { background: #292d33; }
+.pj-dialog .pj-wrap { padding: 19px 22px; }
+.pj-dialog .pj-head { margin-top: 10px; }
+.pj-dialog .pj-foot { position: sticky; bottom: 0; background: #191c20; }

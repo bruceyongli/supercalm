@@ -121,9 +121,18 @@
         <button class="rail-icon" type="button" title="Compare resources" aria-label="Compare resources" data-rail-compare>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 17h16M4 14V9m6 5V3m6 11V7"/></svg>
         </button>
-        <a class="rail-icon" href="settings" title="Settings" aria-label="Settings">
+        <button class="rail-icon" type="button" title="Preferences" aria-label="Preferences" data-rail-menu aria-controls="rail-preferences" aria-expanded="false">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 2 .6-1h2.8L12 3l2 .9 2-1 2 2-1 2 .9 2L19 9v2l-2 1-.9 2 1 2-2 2-2-1-2 .9L11 19H9l-1-2-2-.9-2 1-2-2 1-2-.9-2L1 11V9l2-1 .9-2-1-2 2-2 2 1L8 2Z"/><circle cx="10" cy="10" r="3"/></svg>
-        </a>
+        </button>
+      </div>
+      <div class="rail-menu" id="rail-preferences" aria-label="Preferences" hidden>
+        <strong>Preferences</strong>
+        <button type="button" data-run-options>Run options</button>
+        <button type="button" data-open-group>Group by <span></span></button>
+        <a data-current-project href="projects">Project settings</a>
+        <button type="button" data-rail-compare>Compare resources</button>
+        <button type="button" data-open-version>Version and connection</button>
+        <hr><a href="settings">Settings</a>
       </div>
       <div class="rail-menu" id="rail-group-menu" role="group" aria-label="Group sessions" hidden>
         <strong>Group sessions</strong>

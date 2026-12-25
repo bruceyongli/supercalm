@@ -20,10 +20,14 @@ const payload = { sessionId: 's_reading', events, status: 'working', meta: { sou
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1100, height: 1100 } });
-  const errors = [];
+  const errors = [], writes = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', async route => {
     const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'POST') {
+      writes.push([path,route.request().postDataJSON()]);
+      return route.fulfill({json:{ok:true}});
+    }
     if (path === '/api/session/s_reading/story') return route.fulfill({ json: payload });
     if (/^\/[\w-]+\.(js|css)$/.test(path)) return route.fulfill({
       body: await readFile(new URL('../web' + path, import.meta.url)),
@@ -49,6 +53,9 @@ try {
   const answer = page.locator('[data-kind=report]');
   await answer.waitFor();
   assert.equal(await page.locator('.story-feed > [data-story-status-slot]:last-child [data-story-working]').count(), 1);
+  await page.locator('[data-interrupt]').click();
+  await page.waitForFunction(() => document.querySelector('[data-interrupt]:enabled'));
+  assert.deepEqual(writes, [['/api/session/s_reading/key',{key:'esc'}]]);
   assert.equal(await page.locator('[data-story-sendstate=read] svg').count(), 1);
   assert.equal(await page.locator('[data-story-action=resend]').count(), 1);
   assert.equal(await page.locator('.story-quoted').count(), 1);
@@ -74,7 +81,22 @@ try {
   const fork = await page.evaluate(() => actions.at(-1));
   assert.equal(fork.text, 'offline draft');
   assert.equal(fork.question, 'Preserve drafts.');
-  assert.equal(fork.author, 'Agent');
+  assert.equal(fork.author, 'Codex');
+  assert.equal(await page.locator('.codexIcon').count(),1);
+  assert.match(await page.locator('.story-activity').innerText(), /1 step completed/);
+  await page.locator('.story-activity').click();
+  await page.locator('[data-story-steps-toggle]').click();
+  assert.match(await page.locator('.story-steps').innerText(),/node --test/);
+  await page.locator('.story-activity').click();
+  assert.equal(await answer.locator('[data-report-action=checks]').textContent(),'Checks');
+  await answer.locator('[data-report-document]').click();
+  await page.locator('dialog [data-source]').click();
+  assert.equal(await page.locator('dialog > pre').textContent(),report);
+  await page.keyboard.press('Escape');
+  await answer.locator('[data-expand-chart]').click();
+  await page.locator('dialog [data-table-view=table]').click();
+  assert(await page.locator('dialog table').isVisible());
+  await page.keyboard.press('Escape');
   assert.equal(await answer.locator('.story-chart-line').count(), 2);
   await answer.locator('[data-table-view=table]').click();
   assert.equal(await answer.locator('table').isVisible(), true);
@@ -98,6 +120,12 @@ try {
     await page.setViewportSize({ width, height: 800 });
     assert.equal(await page.locator('.story-feed').evaluate(el => el.scrollWidth <= el.clientWidth), true);
   }
+  payload.events.push({kind:'fail', ts:6, title:'Build failed',body:'Missing dependency'},
+    {kind:'check', ts:7, steps:[{human:'Run tests',output:'8 passed'}]},
+    {kind:'report', ts:8, body:'Tests passed. Build still needs attention.'});
+  await page.evaluate(() => story.refreshStory({priority:true}));
+  assert.ok(await page.locator('[data-kind=fail] [data-story-evidence]').isVisible());
+  assert.equal(await page.locator('[data-report-action=checks]').last().textContent(),'Checks');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

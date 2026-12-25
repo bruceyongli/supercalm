@@ -11,7 +11,7 @@ const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
   const launch = shell.slice(shell.indexOf('export async function openLaunch'), shell.indexOf('// ---- toast'));
   assert.match(launch, /navigate\(`session\?id=/, 'launch uses the SPA navigation seam');
   assert.doesNotMatch(launch, /location\.href/, 'launch never hard-navigates');
-  assert.match(shell, /api\('api\/launch-options'\)/, 'launcher uses the lean options projection');
+  assert.match(shell, /api\('api\/launch-options', \{ signal: AbortSignal\.timeout\(\d+\)/, 'launcher uses the lean options projection');
   assert.doesNotMatch(launch, /api\('api\/state'\)/, 'opening the launcher does not load full state');
 
   const session = read('web/session.js');

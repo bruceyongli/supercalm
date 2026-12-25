@@ -215,7 +215,8 @@ export function renderGroupedSessionList(container, sessions, {
       const members = [...current, ...history].flatMap(f => f.members);
       const disclosure = `rail:project:${key}`;
       const content = (current.length ? current : history).map(familySpec);
-      if (history.length && current.length) content.push(olderSpec(history, key));
+      // A disclosure for a single older session takes the same space as the session itself.
+      if (history.length && current.length) content.push(history.length === 1 ? familySpec(history[0]) : olderSpec(history, key));
       if (!content.length && id) content.push({ key: `start:${key}`, html: `<button type="button" class="rail-start" data-rail-new="${esc(id)}">Start a session</button>` });
       specs.push({
         key: `project:${key}`,

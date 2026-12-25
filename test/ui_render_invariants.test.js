@@ -61,7 +61,7 @@ const read = (p) => readFileSync(new URL('../web/' + p, import.meta.url), 'utf8'
 // hidden sidebar + 280px blank strip (2026-07-20).
 {
   const dcss = read('desktop.css');
-  assert.ok(/:root\s*\{[^}]*--rail-width:\s*280px/.test(dcss), 'desktop.css defines the expanded shared --rail-width token');
+  assert.ok(/:root\s*\{[^}]*--rail-width:\s*272px/.test(dcss), 'desktop.css defines the expanded shared --rail-width token');
   assert.ok(/body\.dk-collapsed\s*\{[^}]*--rail-width:\s*0px/.test(dcss), 'collapsed state zeroes the shared token once');
   assert.ok(/\.dk-shell\s*\{[^}]*grid-template-columns:\s*var\(--rail-width\)/.test(dcss), '.dk-shell rail width uses var(--rail-width)');
   assert.ok(/\.dk-shell > \.dk-view, \.dk-shell > \.dk-main\s*\{[^}]*grid-column:\s*2/.test(dcss), 'normal shell content is pinned to column 2 — hiding column-1 sidebar cannot auto-place it into the 0px track');

@@ -383,6 +383,13 @@ function mountRail(side) {
     close();
     owner = button;
     menu = document.getElementById(button.getAttribute('aria-controls'));
+    if (menu.id === 'rail-preferences') {
+      const active = sessionsById.get(new URLSearchParams(location.search).get('id'));
+      const pid = active?.project_id || stateCache?.projects?.find(p => p.name === active?.project)?.id;
+      menu.querySelector('[data-run-options]').hidden = !$('#composer-settings-toggle');
+      menu.querySelector('[data-current-project]').href = pid ? 'projects?project=' + encodeURIComponent(pid) : 'projects';
+      menu.querySelector('[data-open-group] span').textContent = railGroup === 'project' ? 'Project' : 'Recent';
+    }
     if (button.dataset.railActions && !sessionActions(button.dataset.railActions)) return close();
     owner.setAttribute('aria-expanded', 'true');
     menu.hidden = false;
@@ -397,6 +404,17 @@ function mountRail(side) {
     if (button.hasAttribute('data-rail-menu')) return open(button, !event.detail);
     const data = button.dataset;
     close(menu?.contains(button) && button.tagName === 'BUTTON');
+    if ('runOptions' in data) {
+      document.body.classList.remove('dk-drawer');
+      window.dispatchEvent(new CustomEvent('aios:run-options'));
+      return;
+    }
+    if ('openGroup' in data) return open(side.querySelector('.rail-view'), true);
+    if ('openVersion' in data) {
+      open(side.querySelector('.rail-system'), false);
+      side.querySelector('.dk-version')?.focus();
+      return;
+    }
     if (data.railNew) return openLaunch({ projectId: data.railNew, fromRail: true });
     if ('railAdd' in data) return openLaunch({ newProject: true });
     if ('railCompare' in data) {
@@ -493,7 +511,7 @@ function renderSide() {
     <a class="dk-sess${s.id === cur ? ' active' : ''}" href="session?id=${esc(s.id)}" data-dk-sess data-sid="${esc(s.id)}"
        ${s.id === cur ? 'aria-current="page"' : ''} ${pins.has(s.id) ? 'data-pinned' : ''}
        ${needsSessionAttention(s) ? `data-attention="${reportKind(s)}"` : ''} title="${esc(railTitle(s))}">
-      <span class="dk-sess-l1"><i class="dk-dot ${sessionIndicator(s).dot}" role="img" aria-label="${esc(sessionIndicator(s).detail)}" title="${esc(sessionIndicator(s).detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
+      <span class="dk-sess-l1"><i class="dk-dot ${sessionIndicator(s).state === 'waiting' && !needsSessionAttention(s) ? 'quiet' : sessionIndicator(s).dot}" role="img" aria-label="${esc(sessionIndicator(s).detail)}" title="${esc(sessionIndicator(s).detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
       <span class="dk-sess-l2">${s.project ? `<span class="dk-sess-proj" title="${esc(s.project)}">${esc(s.project)}</span>` : ''}${resourceLineHtml()}</span>
     </a>` });
   if (workspace) {
@@ -681,7 +699,7 @@ export function getLaunchOptions({ refresh = false } = {}) {
   if (!refresh && stateCache && Date.now() - launchOptionsAt < 30000) return Promise.resolve(stateCache);
   if (launchOptionsPromise) return launchOptionsPromise;
   const revision = deviceRevision;
-  launchOptionsPromise = api('api/launch-options').then((r) => {
+  launchOptionsPromise = api('api/launch-options', { signal: AbortSignal.timeout(15000) }).then((r) => {
     stateCache = r;
     launchOptionsAt = revision === deviceRevision ? Date.now() : 0;
     if (hasSessionSnapshot && $('#rail-scroll')) renderSide();
@@ -810,7 +828,9 @@ export async function openLaunch(opts = {}) {
   const syncNewProj = () => {
     q('#nl-newproj').hidden = q('#nl-project').value !== '__new';
     const project = projects.find(p => p.id === q('#nl-project').value);
-    if (project?.launch_node || project?.execution_node) q('#nl-device').value = project.launch_node || project.execution_node;
+    const saved = project && localStorage.getItem('aios_launch_device_' + project.id);
+    const preferred = project?.launch_node || project?.execution_node || devices.find(d => d.id === saved && d.online)?.id;
+    q('#nl-device').value = preferred || devices.find(d => d.default && d.online)?.id || devices.find(d => d.online)?.id || '';
   };
   q('#nl-project').onchange = syncNewProj;
   if (opts.projectId && projects.some((p) => p.id === opts.projectId)) q('#nl-project').value = opts.projectId;
@@ -887,7 +907,7 @@ export async function openLaunch(opts = {}) {
     if (review && (!ref || !/^[\p{L}\p{N}_][\p{L}\p{N}_./-]{0,179}$/u.test(ref) || ref.includes('..') || /^(HEAD|FETCH_HEAD|ORIG_HEAD)$/i.test(ref))) {
       q('#nl-gate').textContent = 'Enter an explicit branch name or commit SHA.'; q('#nl-ref').focus(); return;
     }
-    if (review && !devices.some(d => d.online && d.id === q('#nl-device').value)) {
+    if (!devices.some(d => d.online && d.id === q('#nl-device').value)) {
       q('#nl-gate').textContent = 'Choose an available device.'; q('#nl-device').focus(); return;
     }
     const path = isNew ? q('#nl-path').value.trim() : q('#nl-project').selectedOptions[0]?.dataset.path;

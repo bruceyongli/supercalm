@@ -33,6 +33,13 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
         <div class="brand"><a href=".">←</a></div>
         <span class="title" id="s-title"></span>
         <span id="s-badge"></span>
+        <div id="terminal-find" role="search" hidden>
+          <input type="search" aria-label="Find in Terminal" placeholder="Find in Terminal">
+          <output></output>
+          <button type="button" data-step="-1" aria-label="Previous match">↑</button>
+          <button type="button" data-step="1" aria-label="Next match">↓</button>
+          <button type="button" data-close aria-label="Close search">×</button>
+        </div>
         <div id="session-details" role="group" aria-label="Session details" hidden>
           <div class="session-summary"><strong></strong><span></span><small></small></div>
           <a data-session-project>${glyph('folder')}Project settings</a>
@@ -58,18 +65,24 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
             <span class="workspace-add-wrap">
               <button class="workspace-add" id="workspace-add" type="button" title="Workspace tools" aria-label="Workspace tools" aria-controls="workspace-menu" aria-expanded="false">${glyph('tools')}</button>
               <span class="workspace-menu" id="workspace-menu" role="menu" hidden>
-                <span class="workspace-label">Workspace tools</span>
+                <span class="workspace-column"><span class="workspace-label">Workspace</span>
                 <button type="button" data-workspace-add="files" role="menuitem"><b>Files</b><span>Browse the session worktree</span></button>
                 <button type="button" data-workspace-add="preview" role="menuitem"><b>Preview</b><span>See images, markdown, and HTML</span></button>
                 <button type="button" data-studio-action="changes" role="menuitem"><b>Changes</b><span>Review a diff and leave line comments</span></button>
                 <button type="button" data-studio-action="handoff" role="menuitem"><b>Hand off</b><span>Prepare context for a new session</span></button>
                 <button type="button" data-workspace-agent="review" role="menuitem"><b>Council review</b><span>Ask Council, then decide what to send</span></button>
                 <button type="button" id="peer-review" role="menuitem" hidden><b>Independent review</b><span>Draft a review for the other CLI</span></button>
-                <button type="button" data-workspace-agent="inspector" role="menuitem"><b>Evidence</b><span>Inspect a failed check on demand</span></button>
-                <span class="workspace-label">Session views</span>
-                <span id="workspace-more-views"></span>
-                <span class="workspace-label">Agent panels</span>
+                <button type="button" data-background-terminal role="menuitem"><b>Background terminal</b></button>
+                </span>
+                <span class="workspace-column"><span class="workspace-label">Agent panels</span>
                 <nav class="agent-tab-strip" id="side-tabs" aria-label="Session tools"></nav>
+                <button type="button" data-workspace-agent="inspector" role="menuitem"><b>Evidence</b><span>Inspect a failed check on demand</span></button>
+                </span>
+                <span class="workspace-links">
+                  <button type="button" data-open-resources role="menuitem">${glyph('pulse')}Resources and helpers</button>
+                  <button type="button" data-open-details role="menuitem">${glyph('shield')}Session details</button>
+                  <details><summary>Session views</summary><span id="workspace-more-views"></span></details>
+                </span>
               </span>
             </span>
           <button class="btn sm" id="b-resume" title="Resume this stopped session" hidden>Resume</button>
@@ -156,11 +169,11 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
         <div class="message-box footer-composer" id="message-box" aria-label="Message composer">
           <div id="composer-quote" hidden>${glyph('quote')}<button type="button" data-quote-text aria-expanded="false"></button><button type="button" data-unquote aria-label="Remove quote">×</button></div>
           <div id="composer-add-menu" hidden>
-            <button type="button" data-choose-files>${glyph('attach')}Add files or images</button>
+            <button type="button" data-choose-files>${glyph('attach')}Attach files</button>
             <span class="workspace-label">Task templates</span>
           </div>
           <div class="attachment-list" id="attachments" hidden></div>
-          <textarea id="reply" rows="1" aria-label="Message" placeholder="Ask a follow-up, or type / for commands…"></textarea>
+          <textarea id="reply" rows="1" aria-label="Message" placeholder="Ask a follow-up or type / for templates…"></textarea>
           <div class="composer-notice" id="composer-notice" role="status" aria-live="polite" hidden></div>
           <div class="composer-bottom">
             <div class="composer-options">
@@ -169,7 +182,8 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
                   <span>Run settings</span>
                   <button type="button" id="composer-settings-close" aria-label="Close run settings">×</button>
                 </div>
-                <div class="settings composer-settings" id="s-settings"></div>
+                <div class="settings composer-settings" id="s-settings" aria-busy="true">Loading settings…</div>
+                <div id="run-notice" role="status" hidden></div>
               </div>
               <select id="composer-prompts" title="Insert an editable task template" aria-label="Insert a task template"><option value="">Templates</option></select>
               <button class="btn ghost icon-btn attach-btn attach-desktop" id="attach-desktop" type="button" aria-label="Attach files/images">+</button>
@@ -178,7 +192,7 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
             <button class="composer-hint" id="composer-hint" type="button" title="How Enter behaves — click to switch" hidden></button>
             <div class="composer-actions">
               <button class="btn ghost icon-btn attach-btn attach-mobile" id="attach" type="button" aria-label="Attach files/images">+</button>
-              <button class="composer-settings-toggle" id="composer-settings-toggle" type="button" aria-expanded="false" aria-controls="composer-settings-popover">Run settings</button>
+              <button class="composer-settings-toggle" id="composer-settings-toggle" type="button" aria-expanded="false" aria-label="Run settings" aria-controls="composer-settings-popover">${glyph('shield')}<span>Loading…</span>${glyph('down')}</button>
               <span class="composer-action-spacer"></span>
               <span class="mic-status" id="mic-status"></span>
               <button class="btn mic" id="mic" type="button" aria-label="Dictate"></button>
@@ -357,7 +371,10 @@ function setComposerSettingsOpen(open) {
   const composer = $('#message-box');
   const trigger = $('#composer-settings-toggle');
   if (!composer || !trigger) return;
-  if (open) updatePopoverSpace();
+  if (open) {
+    updatePopoverSpace();
+    if (settingsRetry) void loadSettings(true);
+  }
   composer.classList.toggle('settings-open', open);
   trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
@@ -366,10 +383,15 @@ $('#composer-settings-toggle')?.addEventListener('click', (event) => {
   setSessionActionsOpen(false);
   setComposerSettingsOpen(!$('#message-box')?.classList.contains('settings-open'));
 });
+window.addEventListener('aios:run-options', () => {
+  revealDraft();
+  setComposerSettingsOpen(true);
+  $('#composer-settings-close').focus();
+}, { signal: _sig });
 $('#composer-settings-close')?.addEventListener('click', () => setComposerSettingsOpen(false));
 document.addEventListener('click', (event) => {
   if (!event.target.closest('.session-actions')) setSessionActionsOpen(false);
-  if (!event.target.closest('#composer-settings-popover, #composer-settings-toggle')) setComposerSettingsOpen(false);
+  if (!event.composedPath().includes($('#composer-settings-popover')) && !event.target.closest('#composer-settings-toggle, [data-run-options]')) setComposerSettingsOpen(false);
 }, { signal: _sig });
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
@@ -463,7 +485,7 @@ let agentPanel = null;
 // ---- terminal ---------------------------------------------------------------
 const term = new Terminal({
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-  fontSize: 13,
+  fontSize: Math.min(21, Math.max(11, Number(localStorage.getItem('aios_terminal_font')) || 13)),
   lineHeight: 1.14,
   theme: { background: '#101215', foreground: '#e2e5e9', cursor: '#80d8c8', selectionBackground: '#36506e',
     brightBlack: '#929aa7', blue: '#91b9f1', green: '#81d5b0', red: '#ff9f97', yellow: '#e6c48b' },
@@ -863,7 +885,97 @@ function updateSplit() {
   divider.setAttribute('aria-orientation', stacked ? 'horizontal' : 'vertical');
 }
 splitButton.onclick = () => setMainView(['story', 'terminal'].includes(activeMainView) ? activeMainView : 'story', !split);
-$('#story-find').onclick = async () => {
+let lastPane = activeMainView === 'terminal' ? 'terminal' : 'story';
+const findButton = $('#story-find'), termFind = $('#terminal-find');
+const termQuery = termFind.querySelector('input');
+let hitIndex = -1;
+function syncFindTarget() {
+  const terminal = terminalVisible() && (!split || lastPane === 'terminal');
+  findButton.title = terminal ? 'Find in Terminal' : 'Find in Story';
+  findButton.setAttribute('aria-label',findButton.title);
+  findButton.setAttribute('aria-controls',terminal ? 'terminal-find' : 'story-search-bar');
+  findButton.setAttribute('aria-expanded',String(terminal ? !termFind.hidden : !!$('#story-panel .story-find:not([hidden])')));
+}
+function closeTerminalFind() {
+  if (!termFind.hidden) term.clearSelection();
+  termFind.hidden = true;
+  syncFindTarget();
+}
+for (const event of ['pointerdown','focusin']) shell.addEventListener(event, e => {
+  if (!e.target.closest('#term,#story-panel,#message-box')) return;
+  lastPane = termEl.contains(e.target) ? 'terminal' : 'story';
+  if (lastPane === 'story') closeTerminalFind();
+  else $('#story-panel .story-find:not([hidden]) [data-close-find]')?.click();
+  syncFindTarget();
+}, {signal:_sig});
+function findInBuffer(step = 0) {
+  const query = termQuery.value;
+  const hits = [];
+  // Translate buffer cells rather than string offsets so wide characters and soft wraps select correctly.
+  const buffer = term.buffer.active;
+  if (query) {
+    const regex = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'giu');
+    for (let i = 0; i < buffer.length;) {
+      const first = i;
+      let text = '';
+      do { text += buffer.getLine(i++)?.translateToString(true) || ''; } while (buffer.getLine(i)?.isWrapped);
+      if (!text.match(regex)) continue;
+      const cells = [];
+      for (let y = first; y < i; y++) {
+        const line = buffer.getLine(y);
+        const length = line.translateToString(true).length;
+        let used = 0;
+        for (let x = 0; x < line.length && used < length; x++) {
+          const cell = line.getCell(x);
+          if (!cell?.getWidth()) continue;
+          for (const _ of (cell.getChars() || ' ').split('')) {
+            cells.push({x,y,width:cell.getWidth()});
+            used++;
+          }
+        }
+      }
+      for (const match of text.matchAll(regex)) {
+        const a = cells[match.index], b = cells[match.index + match[0].length - 1];
+        if (a && b) hits.push([a.x,a.y,(b.y-a.y)*term.cols + b.x+b.width-a.x]);
+      }
+    }
+  }
+  hitIndex = !hits.length ? -1 : !step ? hits.length-1 : (hitIndex+step+hits.length)%hits.length;
+  termFind.querySelector('output').value = hits.length ? (hitIndex+1)+'/'+hits.length : query ? '0 results' : '';
+  for (const button of termFind.querySelectorAll('[data-step]')) button.disabled = !hits.length;
+  if (hitIndex < 0) { term.clearSelection(); return; }
+  const hit = hits[hitIndex];
+  pauseTerminalFollow();
+  term.scrollToLine(Math.max(0,hit[1]-Math.floor(term.rows/2)));
+  term.select(...hit);
+}
+termQuery.oninput = () => findInBuffer();
+termFind.onkeydown = event => {
+  if (event.key === 'Enter') { event.preventDefault(); findInBuffer(event.shiftKey ? -1 : 1); }
+  if (event.key === 'Escape') { event.preventDefault(); closeTerminalFind(); findButton.focus(); }
+};
+for (const button of termFind.querySelectorAll('[data-step]')) button.onclick = () => findInBuffer(Number(button.dataset.step));
+termFind.querySelector('[data-close]').onclick = () => { closeTerminalFind(); findButton.focus(); };
+window.addEventListener('keydown',event => {
+  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'f' || event.altKey ||
+      (!storyVisible() && !terminalVisible()) || document.querySelector('dialog[open]')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!termFind.hidden) termQuery.select();
+  else if ($('#story-panel .story-find:not([hidden])')) $('#story-panel .story-find input').select();
+  else findButton.click();
+}, {capture:true,signal:_sig});
+findButton.onclick = async () => {
+  if (terminalVisible() && (!split || lastPane === 'terminal')) {
+    if (!termFind.hidden) return closeTerminalFind();
+    termFind.hidden = false;
+    termQuery.focus();
+    termQuery.select();
+    findInBuffer();
+    syncFindTarget();
+    return;
+  }
+
   if (!$('#story-panel .story-feed')) {
     try { await loadStoryView(); } catch { return; }
   }
@@ -893,6 +1005,8 @@ _obs.push(splitObserver);
 function setMainView(view, compare = false) {
   activeMainView = MAIN_VIEWS.has(view) ? view : 'terminal';
   split = compare && ['story', 'terminal'].includes(activeMainView);
+  lastPane = activeMainView === 'terminal' ? 'terminal' : 'story';
+  closeTerminalFind();
   shell.classList.toggle('terminal-only', activeMainView === 'terminal' && !split);
   updateSplit();
   splitButton.setAttribute('aria-pressed', String(split));
@@ -988,7 +1102,17 @@ if (workspaceAdd && workspaceMenu) {
     const action = params.get('inspectWork');
     queueMicrotask(() => { if (!_sig.aborted) openSessionStudio(action); });
   }
+  const icons = ['folder','draft','code','handoff','quote','check','terminal','search'];
+  workspaceMenu.querySelectorAll('.workspace-column > button').forEach((button,i) => {
+    button.insertAdjacentHTML('afterbegin',glyph(icons[i]));
+    if (button.querySelector('span')) button.title = button.querySelector('span').textContent;
+  });
+  $('[data-background-terminal]').onclick = () => { closeWorkspaceMenu(); setMainView('terminal'); };
+  $('[data-open-resources]').onclick = () => { closeWorkspaceMenu(); $('#session-details [data-session-resources]').click(); };
+  $('[data-open-details]').onclick = () => { if ($('#session-identity')) setDetailsOpen(true,true); };
   workspaceAdd.onclick = (event) => {
+    workspaceMenu.querySelector('[data-workspace-agent=inspector]').hidden = !!$('#side-tabs [data-tab=inspector]');
+    $('[data-open-details]').disabled = !$('#session-identity');
     setSessionActionsOpen(false);
     setComposerSettingsOpen(false);
     event.stopPropagation();
@@ -1992,7 +2116,7 @@ let titleBusy = false;
 function fetchSessionInfo(reqId = id) {
   if (sessionInfoRequest?.id === reqId) return sessionInfoRequest.promise;
   const requestToken = requestScope.capture();
-  const promise = api(`api/session/${reqId}?surface=header`, { signal: requestToken.signal })
+  const promise = api(`api/session/${reqId}?surface=header`, { signal: AbortSignal.any([requestToken.signal, AbortSignal.timeout(15000)]) })
     .then((session) => {
       // Drafts displaced by an explicit send from any device/surface belong to this session's same
       // ArrowUp/ArrowDown composer history. Merge once; never reopen them as visible attention items.
@@ -2042,6 +2166,21 @@ function setDetailsOpen(open, focus = false) {
   menu.style.left = Math.min(button.offsetLeft, Math.max(6, shell.clientWidth - menu.offsetWidth - 8)) + 'px';
   if (focus) menu.querySelector('a').focus();
 }
+
+// In-session project links keep the live terminal and draft mounted. Modified clicks
+// and direct project URLs still use the full catalog route.
+window.addEventListener('click', async event => {
+  const link = event.target.closest('a[data-session-project],#dk-side a[href^="projects?project="]');
+  if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  const pid = new URL(link.href).searchParams.get('project');
+  if (!pid) return;
+  event.preventDefault();
+  document.body.classList.remove('dk-drawer');
+  try {
+    const { projectDialog } = await import('./views/projects.js');
+    if (!_sig.aborted) projectDialog(pid,_sig);
+  } catch { if (!_sig.aborted) alert('Could not load project settings. Try again.'); }
+}, { capture:true, signal:_sig });
 
 $('#session-details').addEventListener('click', e => {
   const target = e.target.closest('a,button');
@@ -2917,14 +3056,27 @@ async function loadMap() {
 
 
 // ---- on-the-fly settings (autonomy / effort / model) ------------------------
-let settingsRefreshTimer;
+let settingsRefreshTimer, settingsRevision = 0, settingsRetry = false;
+function settingsNotice(text = '', retry = false) {
+  settingsRetry = retry;
+  const notice = $('#run-notice');
+  notice.hidden = !text;
+  notice.textContent = text;
+  if (retry) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Retry';
+    button.onclick = () => loadSettings(true);
+    notice.append(' ', button);
+  }
+}
 function renderSettings(s, tmeta) {
   const box = $('#s-settings');
   clearTimeout(settingsRefreshTimer);
   const pending = s.native_settings;
   const sel = (label, key, options, cur) =>
     `<label class="setting setting-select setting-${escapeHtml(key)}"><select name="session-${escapeHtml(key)}" data-set="${key}" aria-label="${escapeHtml(label)}">` +
-    options.map((o) => `<option value="${escapeHtml(o.v)}" ${o.v === cur ? 'selected' : ''}>${escapeHtml(o.l)}</option>`).join('') +
+    (options.some(o => o.v === cur) ? options : [{v: cur || '', l: cur || 'Default'}, ...options]).map((o) => `<option value="${escapeHtml(o.v)}" ${o.v === cur ? 'selected' : ''}>${escapeHtml(o.l)}</option>`).join('') +
     `</select></label>`;
   const toggle = (label, key, on) =>
     `<button class="setting setting-toggle setting-${escapeHtml(key)} ${on ? 'on' : ''}" type="button" data-toggle="${key}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${escapeHtml(label)}">${escapeHtml(label)}</button>`;
@@ -2937,15 +3089,23 @@ function renderSettings(s, tmeta) {
   const activeModel = s.model || tmeta.model;
   const activeModelMeta = (tmeta.models || []).find((m) => m.id === activeModel);
   const efforts = activeModelMeta?.efforts ?? tmeta.efforts ?? [];
-  if (s.tool === 'pi') html += `<span class="setting" title="Use Pi’s Terminal to change the active model or thinking level">${escapeHtml(activeModel || 'Pi default')} / ${escapeHtml(s.effort || 'default')}</span>`;
-  else if (efforts.length) html += sel('Effort', 'effort', efforts.map((v) => ({ v, l: v })), s.effort);
-  if ((tmeta.models || []).length > 1) {
-    html += `<label class="setting setting-select setting-model"><select name="session-model" data-set="model" aria-label="Model">` +
-      groupedModelOptions(tmeta.models, { selected: activeModel }) +
-      `</select></label>`;
+  const compactModel = String((activeModelMeta && modelOptionLabel(activeModelMeta)) || s.modelLabel || activeModel || '')
+    .replace(/^(Codex|Claude Code|Claude|Pi)\s*\/\s*/i, '').replace(/\s*\(\s*vision\s*\)\s*$/i, '');
+  const fixed = (label, value) => `<span class="setting"><span>${label}</span><span>${escapeHtml(value || 'Unavailable')}</span></span>`;
+  if (s.tool === 'pi') {
+    html = fixed('Model',compactModel || 'Pi default') + fixed('Reasoning',s.effort || 'Default') +
+      fixed('Permissions','Full') + '<small>Change model and reasoning in the Pi terminal.</small>';
+  } else {
+    if (efforts.length) html += sel('Reasoning', 'effort', efforts.map((v) => ({ v, l: v })), s.effort);
+    else if (s.effort) html += '<div class="setting-effort">' + fixed('Reasoning',s.effort) + '</div>';
+    if (tmeta.models?.length) {
+      html += `<label class="setting setting-select setting-model"><select name="session-model" data-set="model" aria-label="Model">` +
+        groupedModelOptions(tmeta.models, { selected: activeModel, leading: activeModel ? [] : [{value:'',label:'Default'}] }) +
+        `</select></label>`;
+    } else html += '<div class="setting-model">' + fixed('Model',compactModel) + '</div>';
+    if (s.tool === 'codex' && (s.fastCapable ?? activeModelMeta?.supportsFast)) html += toggle('Fast mode', 'fastMode', !!(s.fastMode ?? s.fast_mode));
+    if (tmeta.orchestrations?.length) html += sel('Orchestration', 'orchestration', tmeta.orchestrations.map((v) => ({ v, l: v })), s.orchestration || 'off');
   }
-  if (s.tool === 'codex' && (s.fastCapable || activeModelMeta?.supportsFast)) html += toggle('Fast mode', 'fastMode', !!s.fastMode);
-  if ((tmeta.orchestrations || []).length) html += sel('Orchestration', 'orchestration', tmeta.orchestrations.map((v) => ({ v, l: v })), s.orchestration || 'off');
   if (pending) {
     const why = {working:'After the current Codex reply finishes.',draft:'Send or clear the draft in the terminal.',menu:'Close the open Codex menu to apply.',input:'Waiting for terminal input to settle.'};
     const description = pending.error || ('Next: '+pending.model+' · '+pending.effort+'. '+(why[pending.reason]||'Waiting for Codex to confirm.'));
@@ -2956,133 +3116,98 @@ function renderSettings(s, tmeta) {
     if (!pending.error) settingsRefreshTimer=setTimeout(()=>{if(requestScope.isCurrent(token)) loadSettings();},4000);
   }
   box.innerHTML = html;
-  const reopen=box.querySelector('[data-reopen-codex]');
-  if(reopen) reopen.onclick=async()=>{
-    const token=requestScope.capture(); reopen.disabled=true;
-    try {
-      const r=await api(`api/session/${token.id}/settings`,{method:'POST',headers:{'content-type':'application/json'},
-        body:JSON.stringify({reopenInstalled:true,model:pending.model,effort:pending.effort}),signal:token.signal});
-      requestScope.guard(token); renderSettings(r,tmeta);
-    } catch(e) {if (!isSessionAbort(e)&&requestScope.isCurrent(token)) alert(e.message);}
-    finally {reopen.disabled=false;}
-  };
-  const cancel=box.querySelector('[data-cancel-settings]');
-  if (cancel) cancel.onclick=async()=>{
-    const token=requestScope.capture();
-    try {
-      const r=await api(`api/session/${token.id}/settings`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({cancelPending:true}),signal:token.signal});
-      requestScope.guard(token); renderSettings(r,tmeta);
-    } catch(e) {if (!isSessionAbort(e)) alert('Update failed: '+e.message);}
-  };
   const runSettings = $('#composer-settings-toggle');
   if (runSettings) {
-    const activeLabel = activeModelMeta ? modelOptionLabel(activeModelMeta) : (s.modelLabel || activeModel || '');
-    const compactModel = String(activeLabel).replace(/\s*\(\s*vision\s*\)\s*$/i, '');
-    runSettings.innerHTML = glyph('shield') + '<span>' + escapeHtml(compactModel || 'Run settings') + '</span>' + glyph('down');
+    runSettings.dataset.permission = s.autonomy || '';
+    runSettings.innerHTML = glyph('shield') + '<span>' + escapeHtml(compactModel || 'Model unavailable') + '</span>' + glyph('down');
     runSettings.setAttribute('aria-label', ['Run settings', compactModel, s.autonomy, s.effort].filter(Boolean).join(', '));
     runSettings.title = 'Change permissions, effort, model, and run settings';
   }
-  const setUpdating = busy => {
-    box.setAttribute('aria-busy', String(busy));
-    for (const control of box.querySelectorAll('select[data-set],button[data-toggle]')) control.disabled = busy;
-  };
-  box.querySelectorAll('select[data-set]').forEach((el) => {
-    fitSettingSelect(el);
-    const wrap = el.closest('.setting-select');
-    wrap?.prepend(el.getAttribute('aria-label'));
-    if (wrap) {
-      wrap.onclick = (e) => {
-        if (e.target === el) return;
-        e.preventDefault();
-        el.focus();
-        try {
-          if (typeof el.showPicker === 'function') el.showPicker();
-          else el.click();
-        } catch {}
-      };
+  box.setAttribute('aria-busy','false');
+  async function update(patch) {
+    if (box.getAttribute('aria-busy') === 'true') return;
+    const token = requestScope.capture();
+    const revision = ++settingsRevision;
+    clearTimeout(settingsRefreshTimer);
+    settingsNotice('Saving…');
+    box.setAttribute('aria-busy','true');
+    for (const control of box.querySelectorAll('select,button')) control.disabled = true;
+    try {
+      const result = await api(`api/session/${token.id}/settings`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(patch), signal: token.signal,
+      });
+      requestScope.guard(token);
+      if (revision !== settingsRevision) return;
+      if (result.id && result.id !== token.id) throw Error('Session changed.');
+      // A new pane needs a new stream, not a page reload that loses the draft and attachments.
+      if (result.applied === 'relaunched') {
+        terminalStream?.close();
+        terminalStream = null;
+      }
+      const updated = { ...s, ...result,
+        project: result.project?.id ? result.project : s.project, project_id: result.project_id || s.project_id };
+      applySessionInfo(updated);
+      if (result.applied === 'relaunched' && terminalVisible()) ensureTerminalData(true);
+      renderSettings(updated,tmeta);
+      settingsNotice(tmeta.id ? '' : 'Model options unavailable.', !tmeta.id);
+    } catch (error) {
+      if (!requestScope.isCurrent(token) || revision !== settingsRevision) return;
+      renderSettings(s,tmeta);
+      settingsNotice('Update failed. ' + error.message, true);
     }
-    el.onchange = async () => {
-      const requestToken = requestScope.capture();
-      const previous = s[el.dataset.set] ?? '';
-      fitSettingSelect(el);
-      setUpdating(true);
-      try {
-        const r = await api(`api/session/${requestToken.id}/settings`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ [el.dataset.set]: el.value }),
-          signal: requestToken.signal,
-        });
-        requestScope.guard(requestToken);
-        if (r.applied === 'relaunched') setTimeout(() => {
-          if (requestScope.isCurrent(requestToken)) location.reload();
-        }, 1000);
-        else renderSettings(r,tmeta);
-      } catch (e) {
-        if (isSessionAbort(e)) return;
-        if (!requestScope.isCurrent(requestToken)) return;
-        el.value = previous;
-        fitSettingSelect(el);
-        void loadSettings();
-        alert('Update failed: ' + e.message);
-      } finally {
-        setUpdating(false);
-      }
-    };
-  });
-  box.querySelectorAll('button[data-toggle]').forEach((el) => {
-    el.onclick = async () => {
-      const requestToken = requestScope.capture();
-      const next = el.getAttribute('aria-pressed') !== 'true';
-      setUpdating(true);
-      try {
-        const r = await api(`api/session/${requestToken.id}/settings`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ [el.dataset.toggle]: next }),
-          signal: requestToken.signal,
-        });
-        requestScope.guard(requestToken);
-        el.setAttribute('aria-pressed', next ? 'true' : 'false');
-        el.classList.toggle('on', next);
-        if (r.applied === 'relaunched') setTimeout(() => {
-          if (requestScope.isCurrent(requestToken)) location.reload();
-        }, 1000);
-      } catch (e) {
-        if (isSessionAbort(e)) return;
-        alert('Update failed: ' + e.message);
-      } finally {
-        setUpdating(false);
-      }
-    };
-  });
+  }
+  for (const el of box.querySelectorAll('select[data-set]')) {
+    if (el.dataset.set === 'model') for (const option of el.options) {
+      option.title = option.textContent;
+      option.textContent = option.textContent.replace(/\s*\(vision\)$/i, '');
+    }
+    fitSettingSelect(el);
+    el.closest('label').prepend(el.getAttribute('aria-label'));
+    el.onchange = () => update({ [el.dataset.set]: el.value });
+  }
+  for (const el of box.querySelectorAll('[data-toggle]')) {
+    el.onclick = () => update({ [el.dataset.toggle]: el.getAttribute('aria-pressed') !== 'true' });
+  }
+  const cancel = box.querySelector('[data-cancel-settings]');
+  if (cancel) cancel.onclick = () => update({cancelPending:true});
+  const reopen = box.querySelector('[data-reopen-codex]');
+  if (reopen) reopen.onclick = () => update({reopenInstalled:true,model:pending.model,effort:pending.effort});
 }
-// Render the composer's settings row (autonomy/effort/model/orchestration) for the CURRENT session.
-// Must re-run on every in-place session switch — otherwise the footer keeps showing the previously
-// viewed session's model/effort, and (worse) the stale model <select>'s onchange would POST to the NEW
-// session, writing the wrong tool's model onto it. `_toolsMeta` is the (near-static) tool catalog,
-// cached after the first lean launch-options fetch; the SELECTED values share loadInfo's in-flight
-// api/session request. Guarded against a race: if `id` changed while fetching, skip the paint.
-let _toolsMeta = null;
-let _toolsMetaRequest = null;
-function fetchToolsMeta() {
-  if (_toolsMeta) return Promise.resolve(_toolsMeta);
-  if (!_toolsMetaRequest) _toolsMetaRequest = getLaunchOptions()
-    .then((st) => {
-      if (!st) throw new Error('launch options unavailable');
-      return (_toolsMeta = st.tools || []);
-    })
-    .finally(() => { _toolsMetaRequest = null; });
-  return _toolsMetaRequest;
-}
-async function loadSettings() {
+
+// Share the shell's expiring catalog. Only the header is authoritative for the current selection.
+function fetchToolsMeta() { return getLaunchOptions(); }
+async function loadSettings(refresh = false) {
+  const requestToken = requestScope.capture();
+  const revision = ++settingsRevision;
+  clearTimeout(settingsRefreshTimer);
+  settingsNotice();
+  const box = $('#s-settings');
+  box.setAttribute('aria-busy','true');
+  for (const el of box.querySelectorAll('select,button')) el.disabled = true;
+  const catalog = (refresh ? getLaunchOptions({refresh:true}) : fetchToolsMeta()).catch(() => null);
   try {
-    const requestToken = requestScope.capture();
-    const [s, tools] = await Promise.all([fetchSessionInfo(requestToken.id), fetchToolsMeta()]);
+    const s = await fetchSessionInfo(requestToken.id);
     requestScope.guard(requestToken);
-    renderSettings(s, (tools || []).find((t) => t.id === s.tool) || {});
-  } catch (error) {
-    if (!isSessionAbort(error)) console.error('[aios] session settings load failed:', error);
+    if (revision !== settingsRevision) return;
+    if (!s?.tool || s.id !== requestToken.id) throw Error('Missing session');
+    if (refresh) applySessionInfo(s);
+    renderSettings(s, {});
+    settingsNotice('Loading model options…');
+    const meta = (await catalog)?.tools?.find(t => t.id === s.tool);
+    requestScope.guard(requestToken);
+    if (revision !== settingsRevision) return;
+    if (meta) renderSettings(s,meta);
+    settingsNotice(meta ? '' : 'Model options unavailable.', !meta);
+  } catch {
+    if (!requestScope.isCurrent(requestToken) || revision !== settingsRevision) return;
+    box.setAttribute('aria-busy','false');
+    box.replaceChildren();
+    const trigger = $('#composer-settings-toggle');
+    trigger.innerHTML = glyph('shield') + '<span>Unavailable</span>' + glyph('down');
+    trigger.dataset.permission = '';
+    trigger.setAttribute('aria-label','Run settings unavailable');
+    settingsNotice('Could not load run settings.', true);
   }
 }
 loadSettings();
@@ -3317,7 +3442,7 @@ function autoExpandReply() {
 
 const compactComposerQuery = matchMedia('(max-width: 600px)');
 function syncReplyPlaceholder() {
-  const next = compactComposerQuery.matches ? 'Ask anything...' : replyFullPlaceholder;
+  const next = replyFullPlaceholder;
   if (reply.getAttribute('placeholder') !== next) reply.setAttribute('placeholder', next);
   autoExpandReply();
 }
@@ -3347,7 +3472,7 @@ function renderAttachments() {
     return `
       <div class="asset-card attachment-chip ${a.status}" data-attachment-id="${a.localId}">
         <button class="asset-card-open" type="button" data-attachment-open="${a.localId}" title="${escapeHtml(title)}" aria-label="Open ${escapeHtml(title)} details">
-          <div class="asset-card-preview ${thumbnail ? 'image' : 'text'}">${visual}</div>
+          <div class="asset-card-preview ${thumbnail ? 'image' : 'text'}">${thumbnail ? '' : glyph('file')}${visual}</div>
           <div class="asset-card-badge">${escapeHtml(assetBadge(a))}</div>
           <div class="asset-card-name">${escapeHtml(a.name)}</div>
           <div class="asset-card-meta" title="${escapeHtml(a.error || '')}">${status}</div>
@@ -3503,13 +3628,22 @@ async function openFileViewer(rawPath) {
     <h3>${escapeHtml(title)}</h3>
     ${meta ? `<div class="asset-detail-sub">${escapeHtml([formatBytes(meta.bytes), meta.contentKind].filter(Boolean).join(' · '))}</div><div class="file-preview-host"></div>` : `<pre class="asset-detail-text">${escapeHtml(errText)}</pre>`}
   </div>`;
-  const close = () => { overlay.querySelectorAll('audio, video').forEach(media => media.pause()); overlay.remove(); document.removeEventListener('keydown', onKey, true); };
-  const onKey = event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } };
+  const close = () => {
+    overlay.querySelectorAll('audio, video').forEach(media => media.pause());
+    overlay.remove();
+    document.removeEventListener('keydown', onKey, true);
+    requestToken.signal.removeEventListener('abort', close);
+    reader?.removeEventListener('close', close);
+  };
+  const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } };
   overlay.onclick = event => { if (event.target === overlay) close(); };
   overlay.querySelector('.asset-detail-close').onclick = close;
   document.addEventListener('keydown', onKey, true);
   requestToken.signal.addEventListener('abort', close, { once: true });
-  document.body.appendChild(overlay);
+  // A modal reader makes the document behind it inert. Keep file previews in the active layer.
+  const reader = shell.querySelector('.story-reader[open]');
+  (reader || document.body).appendChild(overlay);
+  reader?.addEventListener('close', close, { once: true, signal: requestToken.signal });
   if (meta) await mountFilePreview(overlay.querySelector('.file-preview-host'), meta, {
     signal: requestToken.signal,
     isCurrent: () => requestScope.isCurrent(requestToken),
@@ -4062,26 +4196,34 @@ addEventListener('pagehide', persistDraft, { signal: _sig });
 // ---- composer parity: Enter-to-send, send-key hint, paste-to-file, saved snippets ----------------
 // Match the muscle memory of the Claude / ChatGPT composers so switching to Supercalm feels seamless.
 const hintEl = $('#composer-hint');
-let enterSends = localStorage.getItem('aios_enter_sends') !== '0'; // default: Enter sends, Shift+Enter = newline
+// Keep a desktop preference from changing Return on the touch keyboard.
+const enterPreference = () => finePointer.matches ? 'aios_enter_sends' : 'aios_touch_enter_sends';
+let enterSends;
 let lastFreeText = reply.value || ''; // most recent NON-slash draft — seeds "save as snippet"
 let snippets = [];
 const PASTE_FILE_CHARS = 2500; // a paste larger than this (or with many lines) becomes an attachment
 const PASTE_FILE_LINES = 40;
 
 function renderSendHint() {
+  const saved = localStorage.getItem(enterPreference());
+  enterSends = saved === null ? finePointer.matches : saved === '1';
   if (!hintEl) return;
-  if (!finePointer.matches) { hintEl.hidden = true; return; } // touch: Return = newline, send with the button
-  const cmd = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || '') ? '⌘' : 'Ctrl';
   hintEl.hidden = false;
   hintEl.setAttribute('aria-pressed', String(enterSends));
-  hintEl.textContent = enterSends ? 'Enter sends · Shift + Enter for a new line' : `${cmd} + Enter sends · Enter for a new line`;
+  hintEl.textContent = 'Send with Enter';
+  let help = $('#run-help');
+  if (!help) {
+    help = document.createElement('small');
+    help.id = 'run-help';
+    hintEl.after(help);
+  }
+  help.textContent = enterSends ? 'Enter sends. Shift+Enter adds a line.' : 'Enter adds a line. ⌘ / Ctrl+Enter sends.';
 }
 if (hintEl)
   hintEl.onclick = () => {
     enterSends = !enterSends;
-    try { localStorage.setItem('aios_enter_sends', enterSends ? '1' : '0'); } catch {}
+    try { localStorage.setItem(enterPreference(), enterSends ? '1' : '0'); } catch {}
     renderSendHint();
-    reply.focus();
   };
 
 // Big paste -> file chip: the agent gets a clean file and the composer stays readable. Clipboard FILES are
@@ -4194,10 +4336,10 @@ reply.addEventListener('keydown', (e) => {
   }
   // Enter-to-send (matches Claude/ChatGPT): on desktop Enter sends and Shift+Enter makes a newline; the
   // toggle (the send-key hint) flips to Cmd/Ctrl+Enter for people who'd rather Enter stay a newline.
-  // Cmd/Ctrl+Enter ALWAYS sends in either mode. On touch we never send on Enter — Return = newline, use ↑.
-  if (e.key === 'Enter' && !e.isComposing && !paletteOpen()) {
+  // Cmd/Ctrl+Enter ALWAYS sends in either mode. Touch defaults to a newline unless explicitly changed.
+  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !paletteOpen()) {
     if (e.metaKey || e.ctrlKey) { e.preventDefault(); sendInput(); return; }
-    if (enterSends && finePointer.matches && !e.shiftKey && !e.altKey) { e.preventDefault(); sendInput(); return; }
+    if (enterSends && !e.shiftKey && !e.altKey) { e.preventDefault(); sendInput(); return; }
   }
 });
 reply.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== reply) closePalette(); }, 120));
@@ -4294,7 +4436,7 @@ addEventListener('keydown', (e) => {
 }, { signal: _sig });
 
 // ---- control keys -----------------------------------------------------------
-const KEYS = [['Enter', 'enter'], ['Esc', 'esc'], ['↑', 'up'], ['↓', 'down'], ['Tab', 'tab'], ['1', '1'], ['2', '2'], ['3', '3'], ['y', 'y'], ['n', 'n'], ['^C', 'ctrl-c']];
+const KEYS = [['Enter', 'enter'], ['Esc', 'esc'], ['Backspace', 'backspace'], ['↑', 'up'], ['↓', 'down'], ['Tab', 'tab'], ['1', '1'], ['2', '2'], ['3', '3'], ['y', 'y'], ['n', 'n'], ['^C', 'ctrl-c']];
 const keysBox = $('#keys');
 for (const [label, key] of KEYS) {
   const b = document.createElement('button');
@@ -4305,6 +4447,25 @@ for (const [label, key] of KEYS) {
       .then(() => { if (key === 'enter') scheduleComposerReceipt(300); }).catch(() => {});
   keysBox.appendChild(b);
 }
+const fontSize = document.createElement('output');
+fontSize.setAttribute('aria-label','Terminal font size');
+const resizeFont = delta => {
+  const size = Math.max(11, Math.min(21, term.options.fontSize + delta));
+  term.options.fontSize = size;
+  fontSize.value = size + 'px';
+  try { localStorage.setItem('aios_terminal_font', String(size)); } catch {}
+  fitTerminal();
+};
+for (const [text, delta] of [['−',-1],['+',1]]) {
+  const control = document.createElement('button');
+  control.className = 'btn ghost sm key-btn';
+  control.setAttribute('aria-label', (delta < 0 ? 'Decrease' : 'Increase') + ' terminal font size');
+  control.textContent = text;
+  control.onclick = () => resizeFont(delta);
+  keysBox.append(control);
+  if (delta < 0) keysBox.append(fontSize);
+}
+fontSize.value = term.options.fontSize + 'px';
 // caption (design): make it obvious these keys bypass the composer and go straight to the CLI TUI.
 const keysHint = document.createElement('span');
 keysHint.className = 'keys-hint';
@@ -4391,6 +4552,7 @@ $('#b-kill').onclick = async () => {
   function destroySession() {
     if (sessionDestroyed) return;
     sessionDestroyed = true;
+    clearTimeout(settingsRefreshTimer);
     requestScope.destroy();
     try { _ac.abort(); } catch {}
     for (const t of _timers) { try { clearInterval(t); } catch {} }

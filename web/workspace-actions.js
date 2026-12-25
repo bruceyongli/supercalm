@@ -37,10 +37,10 @@ export function jumpOrder(sessions, pins) {
 }
 
 const prompts = [
-  ['Diagnose', 'Reproduce the issue and trace it to the first failing step. Report the evidence, root cause and smallest safe fix. Do not edit files yet.'],
+  ['Find root cause', 'Reproduce the issue and trace it to the first failing step. Report the evidence, root cause and smallest safe fix. Do not edit files yet.'],
   ['Implement', 'Implement the requested change in this workspace. Preserve unrelated edits, add a focused regression test, run it and summarize the diff. Do not publish or deploy.'],
-  ['Review changes', 'Review the changes visible in this workspace without editing. List concrete defects by impact with file and line references, and flag missing tests. If no diff is available, ask for the revision to review.'],
-  ['Verify', 'Verify the requested behavior independently. Run relevant checks, including a failure case. Report what passed, failed or was not tested, with the commands used. Do not change the implementation.'],
+  ['Review code', 'Review the changes visible in this workspace without editing. List concrete defects by impact with file and line references, and flag missing tests. If no diff is available, ask for the revision to review.'],
+  ['Verify independently', 'Verify the requested behavior independently. Run relevant checks, including a failure case. Report what passed, failed or was not tested, with the commands used. Do not change the implementation.'],
   ['Prepare handoff', 'Write a short handoff for another coding agent: goal, constraints, exact revision or uncommitted changes, files, test evidence and next step. Exclude secrets. Do not start another agent.'],
 ];
 

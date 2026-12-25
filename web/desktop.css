@@ -5,7 +5,7 @@
 /* ONE source of truth for the sidebar rail width — the shared shell (dashboard + system pages) AND the
    session page (styles.css --session-rail-width) both derive from this, so the rail is identical on every
    page and can't drift to two widths again. */
-:root { --rail-width: 280px; }
+:root { --rail-width: 272px; }
 /* Collapse changes the ONE shared geometry token. The shell grid, fixed session #view offset, and
    session rail derivation all consume it — they cannot desynchronize into a hidden rail + 280px
    blank strip (operator screenshot, 2026-07-20). */
