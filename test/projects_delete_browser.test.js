@@ -49,6 +49,27 @@ try {
     body: JSON.stringify({ name: 'Disposable browser fixture', path }),
   }).then((response) => response.json());
 
+  // Exercise the real routes before deletion, using only the disposable registry.
+  const other = await fetch(base + '/api/projects', {
+    method:'POST', headers:{'content-type':'application/json'},
+    body:JSON.stringify({name:'Destination',path:join(projectRoot,'destination')}),
+  }).then(r=>r.json());
+  const organize = body => fetch(base+'/api/projects/'+created.id+'/organize',{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),
+  });
+  for (const mode of ['merge','undo']) {
+    const args = {mode,target:other.id};
+    const plan = await (await organize({...args,preview:true})).json();
+    assert.equal(plan.source.id,created.id);
+    assert.equal((await organize(args)).status,409);
+    const applied = await (await organize({...args,token:plan.token})).json();
+    assert.equal(applied.ok,true);
+    const options = await fetch(base+'/api/launch-options').then(r=>r.json());
+    assert.equal(options.projects.some(p=>p.id===created.id),mode==='undo');
+    assert.equal((await fetch(base+'/api/projects/'+other.id+'/sessions')).status,200);
+    assert((await stat(path)).isDirectory());
+  }
+
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.goto(base + '/projects');

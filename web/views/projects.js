@@ -1,7 +1,7 @@
 // Project catalog and addressable project settings. Each render owns its DOM subtree so a slow
 // response for one project can never update the next project's controls.
 import { api, escapeHtml as esc, fmtAgo } from '../common.js';
-import { getHome, getLaunchOptions, openLaunch, subscribeHome } from '../shell.js';
+import { getHome, getLaunchOptions, openLaunch, openProjectOrganizer, subscribeHome } from '../shell.js';
 import { projectSettings } from './project-settings.js';
 
 function graphInfo(p) {
@@ -41,14 +41,14 @@ function updateActivity(host) {
       el.hidden = !live;
       el.textContent = live ? live + ' live' : '';
       const button = el.closest('[data-pj-row]').querySelector('[data-pj-delete]');
-      if (button.dataset.deleting) continue;
+      if (button.dataset.deleting || button.hasAttribute('data-linked')) continue;
       button.disabled = !!live;
       button.title = live ? 'Stop live sessions before deleting' : 'Delete project';
     }
   }
 }
 
-function projectRow(p) {
+function projectRow(p, linked = false) {
   const href = 'projects?project=' + encodeURIComponent(p.project_id);
   return `
     <article class="pj-row" data-pj-row="${esc(p.project_id)}">
@@ -59,6 +59,10 @@ function projectRow(p) {
           ${p.lifecycle === 'temporary' ? '<span>temporary · auto-clean</span>' : ''}
         </div>
         <div class="pj-path" title="${esc(p.path)}">${esc(p.path)}</div>
+        ${p.parent_id ? `<button class="pj-undo" data-organize="undo" data-project="${esc(p.project_id)}">Undo move</button>` : ''}
+        ${p.merged_projects?.length ? `<details class="pj-sources"><summary>Merged projects (${p.merged_projects.length})</summary>
+          ${p.merged_projects.map(m => `<div><a href="projects?project=${encodeURIComponent(m.id)}">${esc(m.name)}</a>
+            <button class="pj-undo" data-organize="undo" data-project="${esc(m.id)}">Undo merge</button></div>`).join('')}</details>` : ''}
         ${graphControls(p)}
         <a class="pj-attention" href="${href}&amp;tab=directory" data-pj-gap hidden></a>
         <a class="pj-attention" href="${href}&amp;tab=release" data-pj-release-state hidden></a>
@@ -66,24 +70,33 @@ function projectRow(p) {
       <div class="pj-actions">
         <a class="pj-btn" href="${href}">Settings</a>
         <button data-pj-launch="${esc(p.project_id)}">New session</button>
-        <button class="pj-delete" data-pj-delete="${esc(p.project_id)}" disabled>Delete</button>
+        ${p.lifecycle === 'temporary' ? '' : `<button data-organize="merge" data-project="${esc(p.project_id)}">Organize</button>`}
+        <button class="pj-delete" data-pj-delete="${esc(p.project_id)}" ${linked ? 'data-linked title="Undo project links before deleting"' : ''} disabled>Delete</button>
       </div>
     </article>`;
 }
 
 async function catalog(host, force = false) {
-  const health = await api(`api/product/health${force ? '?fresh=1' : ''}`);
-  if (!host.isConnected) return;
+  const ticket = host.catalogTicket = Symbol();
+  const [health, options] = await Promise.all([api(`api/product/health${force ? '?fresh=1' : ''}`), getLaunchOptions({refresh:true})]);
+  if (!host.isConnected || host.catalogTicket !== ticket) return;
+  if (!options) throw Error('Project list unavailable. Reopen Projects to try again.');
   const graphs = health.graphs || [];
-  const persistent = graphs.filter(p => p.lifecycle !== 'temporary');
+  const byId = new Map(graphs.map(g => [g.project_id,g]));
+  const persistent = options.projects.map(p => ({...byId.get(p.id), ...p, project_id:p.id}));
+  function showProject(p) {
+    const children = persistent.filter(child => child.parent_id === p.id);
+    return projectRow(p, !!(p.parent_id || p.merged_projects?.length || children.length)) +
+      (children.length ? `<div class="pj-children">${children.map(showProject).join('')}</div>` : '');
+  }
   const temporary = graphs.filter(p => p.lifecycle === 'temporary');
   host.innerHTML = `
     <div class="pj-head"><h1>Projects</h1><button class="pj-primary" data-pj-add>+ Add project</button></div>
     <p class="pj-sub">Select a project to configure its context, repository, working agreements and release checks.</p>
     <div id="pj-list">
-      ${persistent.map(projectRow).join('')}
-      ${temporary.length ? `<details class="pj-temp-group"><summary>Temporary work (${temporary.length}) · cleaned automatically after its sessions finish</summary>${temporary.map(projectRow).join('')}</details>` : ''}
-      ${graphs.length ? '' : '<div class="pj-empty">No projects yet. Add a project to start a session in a new directory.</div>'}
+      ${persistent.filter(p => !p.parent_id).map(showProject).join('')}
+      ${temporary.length ? `<details class="pj-temp-group"><summary>Temporary work (${temporary.length}) · cleaned automatically after its sessions finish</summary>${temporary.map(p => projectRow(p)).join('')}</details>` : ''}
+      ${persistent.length || temporary.length ? '' : '<div class="pj-empty">No projects yet. Add a project to start a session in a new directory.</div>'}
     </div>`;
   updateActivity(host);
   // One fleet read keeps release health visible from the catalog. Fetch per-project isolation
@@ -238,6 +251,7 @@ function mountProjects(el,params) {
       return path ? openLaunch({ newProject: true, path }) : openLaunch({ newProject: true });
     }
     if (b.dataset.pjLaunch) return openLaunch({ projectId: b.dataset.pjLaunch });
+    if (b.dataset.organize) return openProjectOrganizer(b.dataset.project, b.dataset.organize);
     if (!b.dataset.pjIndex) return;
     b.disabled = true;
     b.textContent = 'Indexing…';
@@ -251,7 +265,9 @@ function mountProjects(el,params) {
     } finally { b.disabled = false; }
   };
   (params.project ? detail(host, params.project, params.tab) : catalog(host)).catch(error => showError(host, error));
-  return off;
+  const changed = () => { if (host.isConnected) catalog(host).catch(error => showError(host,error)); };
+  if (!params.project) window.addEventListener('aios:projects-changed',changed);
+  return () => { off(); window.removeEventListener('aios:projects-changed',changed); };
 }
 
 export function teardown() {

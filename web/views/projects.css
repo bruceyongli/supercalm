@@ -153,3 +153,15 @@
 .pj-dialog .pj-wrap { padding: 19px 22px; }
 .pj-dialog .pj-head { margin-top: 10px; }
 .pj-dialog .pj-foot { position: sticky; bottom: 0; background: #191c20; }
+
+.pj-wrap .pj-children { margin-left: clamp(8px, 1.5vw, 18px); padding-left: 10px; border-left: 1px solid #3c4d4b }
+.pj-wrap .pj-children .pj-children .pj-children { margin-left: 0; padding-left: 3px }
+.pj-wrap .pj-sources { margin-top: 6px; color: var(--pj-muted) }
+.pj-wrap .pj-sources summary { cursor: pointer }
+.pj-wrap .pj-sources div { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+.pj-wrap .pj-undo { color: var(--pj-accent); font-size: 12px; padding: 3px 0; min-height: 30px; background: transparent; border: none }
+.pj-wrap .pj-sources summary { padding: 3px 0 }
+@media (max-width: 740px) {
+  .pj-wrap .pj-actions { display:grid; width:100%; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .pj-wrap .pj-actions :is(button,.pj-btn) { min-height:40px }
+}

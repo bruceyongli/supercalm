@@ -15,6 +15,7 @@ import { tierOf, queueTier, QUEUE_TIER_ORDER } from './agents/supervisor/engagem
 import { bootPayload, createBootState, loadSequentially, trafficAllowed } from './startup.js';
 import { prepareProjectDirectory } from './project_init.js';
 import { removeProject } from './project_cleanup.js';
+import { organizedProjects, organizeProject, projectSessions, mergedProjectNames } from './project_links.js';
 import { createWebAssets } from './web_assets.js';
 import { executionDeviceList } from './execution_routing.js';
 import { sessionLinkBase } from './session_link_base.js';
@@ -262,6 +263,7 @@ export function buildState() {
     autonomyLevels: AUTONOMY_LEVELS,
     flags: flags(),
     projects,
+    mergedProjectNames: mergedProjectNames(),
     executionDevices: executionDeviceList(),
     sessions: all,
     queue,
@@ -320,7 +322,7 @@ route('GET', '/api/session-link-base', async (req, res) => json(res, 200, {base:
 route('GET', '/api/launch-options', (req, res) => json(res, 200, {
   ok: true,
   executionDevices: executionDeviceList(),
-  projects: store.listLaunchProjects(),
+  projects: organizedProjects(),
   tools: launchTools(),
   defaults: { autonomy: DEFAULT_AUTONOMY },
   autonomyLevels: AUTONOMY_LEVELS,
@@ -341,6 +343,23 @@ route('POST', '/api/flags', async (req, res) => {
 route('GET', '/api/events', (req, res) => sse(req, res));
 
 route('GET', '/api/projects', (req, res) => json(res, 200, store.listProjects()));
+route('GET', '/api/projects/:id/sessions', (req, res, { id: pid }) => {
+  const result = projectSessions(pid);
+  json(res, result ? 200 : 404, result || { error: 'Project no longer listed. Reopen its project menu.' });
+});
+route('POST', '/api/projects/:id/organize', async (req, res, { id: pid }) => {
+  try {
+    const body = await readJson(req);
+    const result = organizeProject(pid, body);
+    if (result.ok) {
+      broadcast('project-organization');
+      bus.emit('changed');
+    }
+    json(res, 200, result);
+  } catch (error) {
+    json(res, error.status || 400, { error: error.message });
+  }
+});
 route('POST', '/api/projects', async (req, res) => {
   const b = await readJson(req);
   const name = String(b.name || '').trim();

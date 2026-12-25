@@ -61,7 +61,7 @@
 #dk-side .rail-project-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #dk-side .rail-project-name svg, #dk-side [data-rail-new] svg, #dk-proj-plus svg { width: 15px; height: 15px; color: #96a3b2 }
 #dk-side .rail-project-name:hover svg { color: #a8ceff }
-#dk-side .rail-project[open] [data-rail-pending] { display: none }
+#dk-side .rail-project[open] > summary [data-rail-pending] { display: none }
 #dk-side:has(#rail-system-menu a.active) .rail-system { color: #f3f5f8 }
 #dk-side [data-rail-pending] { color: var(--rail-amber); font-size: 11px; white-space: nowrap }
 #dk-side :is(#dk-proj-plus,.rail-start) { color: var(--rail-dim); margin: 10px 0 0 16px; font-size: 12px }
@@ -248,3 +248,57 @@ body.session-page:has(#session-shell:not(.from-phone) [data-rail-toggle]) #dk-ex
 #dk-side .dk-dot.quiet { visibility: hidden; }
 #dk-side .dk-sess-l1 { gap: 10px; padding-left: 3px; }
 #dk-side .dk-sess[aria-current] .dk-sess-l1 b { font-weight: 620; }
+
+/* Project organization shares the shell on desktop and in the mobile drawer. */
+#dk-side .rail-project [data-project-actions] { opacity: 0; width: 26px }
+#dk-side .rail-project > summary:is(:hover,:focus-within) [data-project-actions],
+#dk-side .rail-project [data-project-actions][aria-expanded=true] { opacity: 1 }
+#dk-side .rail-project:not([open]) > summary [data-rail-pending] { flex: none }
+#dk-side .rail-project .rail-project { margin-left: 9px; border-left: 1px solid var(--rail-divider) }
+#dk-side .rail-project .rail-project .rail-project .rail-project { margin-left: 0 }
+#dk-side .rail-project .rail-project > summary .rail-project-name { color: #aebdd0 }
+#dk-side .rail-project .rail-project > summary .rail-project-name svg { color: #80bda9 }
+#dk-side .rail-project > summary .rail-project-name { min-width: 0 }
+#dk-side #rail-project-menu { overflow-wrap: anywhere }
+@media (hover:none), (pointer:coarse) {
+  #dk-side .rail-project [data-project-actions] { opacity: 1; width: 34px }
+}
+.po-dialog {
+  margin: auto; width: min(440px, calc(100% - 28px)); max-height: calc(100dvh - 32px);
+  padding: 21px; color: #ebeff4; background: #171b20; border: 1px solid #343a42;
+  border-radius: 16px; box-shadow: 0 20px 80px #0007; overflow: auto; overscroll-behavior: contain;
+  box-sizing: border-box; font: 14px/1.5 system-ui,sans-serif; overflow-wrap: anywhere; color-scheme: dark;
+}
+.po-dialog::backdrop { background: #040609ad }
+.po-dialog :is(header,footer,.po-modes,.po-stats) { display:flex; align-items:center; gap: 8px }
+.po-dialog header { justify-content:space-between; margin-bottom:12px; background:none; padding:0; border:0; position:static; backdrop-filter:none; flex-wrap:nowrap }
+.po-dialog header button { flex: none }
+.po-dialog h2 { font:600 19px/1.25 system-ui; margin:0 }
+.po-dialog :is(select,button) { min-height:36px; font:inherit; color:inherit; border:0; border-radius:8px; background:#292f37; padding:6px 13px; cursor:pointer }
+.po-dialog button:hover:enabled { background:#373f49 }
+.po-dialog header button { font-size:21px; background:none; padding:0; width:34px; color:#bfc7d2 }
+.po-dialog select { appearance:none; display:block; width:100%; margin-top:6px; border:1px solid #424a53; padding-right:34px; text-overflow:ellipsis }
+.po-dialog label { display:block; position:relative }
+.po-dialog label::after { content:''; position:absolute; right:15px; bottom:16px; width:6px; height:6px; border:solid #adbac9; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); pointer-events:none }
+.po-dialog button:disabled { cursor:default; opacity:.5 }
+.po-dialog .po-modes { margin:16px 0 10px; background:#101318; padding:3px; border-radius:10px }
+.po-dialog .po-modes button { flex:1; background:transparent; color:#aeb8c3; font-weight:550; padding-inline:4px }
+.po-dialog .po-modes button[aria-pressed=true] { color:#8fe3cb; background:#283733 }
+.po-dialog p { color:#b5beca; font-size:13px; margin:9px 0 14px }
+.po-dialog code,.po-dialog .po-location span { display:block; color:#aab4c2; font:12px/1.5 system-ui }
+.po-dialog .po-location { margin-top:15px; border-left:2px solid #68ddc6; padding-left:12px }
+.po-dialog .po-stats { margin:16px 0 8px; padding:12px 0; border-block:1px solid #30373e }
+.po-dialog .po-stats div { flex:1; color:#afb9c4; font-size:12px; text-align:center }
+.po-dialog .po-stats b { display:block; color:#edf2f6; font-size:19px; font-weight:550 }
+.po-dialog .po-safe { color:#b3ddcf }
+.po-dialog [role=alert] { color:#ffb0a5 }
+.po-dialog footer { margin-top:20px; justify-content:flex-end }
+.po-dialog [data-apply],.po-dialog [data-apply]:hover:enabled { background:#83e2cb; color:#10201e; font-weight:600 }
+@media (pointer:coarse) { .po-dialog :is(select,button) { min-height:42px } }
+.po-dialog.po-history[open] { width:min(520px,calc(100% - 28px)); display:flex; flex-direction:column }
+.po-history input { background:#101317; border:1px solid #404852; padding:10px 12px; color:inherit; font-size:16px; border-radius:8px }
+.po-history .po-rows { overflow:auto; min-height:0 }
+.po-history a { display:block; padding:10px; border-top:1px solid #30373e; color:inherit; text-decoration:none }
+.po-history a:hover { background:#252b32 }
+.po-history :is(b,small) { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:500 }
+.po-history small { color:#acb6c4; margin-top:3px }

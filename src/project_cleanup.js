@@ -3,6 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { DATA_DIR, ROOT } from './config.js';
 import * as store from './store.js';
+import { projectLinked } from './project_links.js';
 import { remoteSession, EXECUTION_NODE } from './execution_identity.js';
 
 const cleanupFlights = new Map();
@@ -76,6 +77,9 @@ export async function removeProject(projectId, {
       throw cleanupError('no such project', 'project-not-found', 404);
     }
     if (automatic && project.lifecycle !== 'temporary') return { ok: true, removed: false, reason: 'persistent' };
+    if (projectLinked(projectId)) {
+      throw cleanupError('Undo the project links before deleting this project.', 'project-linked', 409);
+    }
     if ((project.execution_node && project.execution_node !== EXECUTION_NODE)
         || store.listSessions().some(s => s.project_id === projectId && remoteSession(s))) {
       if (automatic) return { ok: true, removed: false, reason: 'execution-device-owned' };
@@ -91,6 +95,9 @@ export async function removeProject(projectId, {
       : !!deleteFolder;
     if (removeFolder && !automatic && String(confirmPath || '') !== String(project.path || '')) {
       throw cleanupError('folder deletion requires the exact registered path confirmation', 'project-path-confirmation-required', 409);
+    }
+    if (removeFolder && store.listProjects().some(p => p.id !== projectId && inside(resolve(p.path), resolve(project.path)))) {
+      throw cleanupError('This directory contains another registered project.', 'nested-project-folder', 409);
     }
 
     const previousLifecycle = project.lifecycle || 'persistent';

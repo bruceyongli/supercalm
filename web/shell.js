@@ -16,6 +16,7 @@ import { providerIssueInfo } from './provider-issue.js';
 import { needsSessionAttention, isLiveSession, sessionFamilies } from './session-family.js';
 import { splitSessionRecency } from './session-recency.js';
 import { bindPrompts, jumpOrder, reportKind, sessionMatch } from './workspace-actions.js';
+import { projectMenu, projectOrganizer, projectHistory } from './project-organizer.js';
 
 const PIN_KEY = 'aios.session.pins.v1';
 const pins = new Set();
@@ -104,7 +105,11 @@ function recalcHome() {
     ordered.push(row);
     sessionOrder.push(id);
   }
-  const sessions = ordered;
+  // Keep raw execution metadata in sessionsById for the session view and agent operations.
+  const sessions = mergedInto.size ? ordered.map(row => {
+    const owner = mergedInto.get(row.project_id);
+    return owner ? { ...row, project_id: owner.id, project: owner.name, original_project_id: row.project_id } : row;
+  }) : ordered;
   home = {
     ...home,
     sessions,
@@ -383,6 +388,11 @@ function mountRail(side) {
     close();
     owner = button;
     menu = document.getElementById(button.getAttribute('aria-controls'));
+    if (button.dataset.projectActions) {
+      const project = stateCache?.projects?.find(p => p.id === button.dataset.projectActions);
+      if (!project) return close();
+      menu.innerHTML = projectMenu(project);
+    }
     if (menu.id === 'rail-preferences') {
       const active = sessionsById.get(new URLSearchParams(location.search).get('id'));
       const pid = active?.project_id || stateCache?.projects?.find(p => p.name === active?.project)?.id;
@@ -416,6 +426,8 @@ function mountRail(side) {
       return;
     }
     if (data.railNew) return openLaunch({ projectId: data.railNew, fromRail: true });
+    if (data.organize === 'sessions') return projectHistory(data.project);
+    if (data.organize) return openProjectOrganizer(data.project, data.organize);
     if ('railAdd' in data) return openLaunch({ newProject: true });
     if ('railCompare' in data) {
       compareSessionResources(sessionFamilies(home.sessions).filter(f => f.live.length), railTitle);
@@ -445,7 +457,7 @@ function mountRail(side) {
     event.preventDefault();
     open(row.querySelector('[data-rail-actions]'), false);
   });
-  scroll.addEventListener('scroll', () => { if (owner?.dataset.railActions) close(); }, { passive: true });
+  scroll.addEventListener('scroll', () => { if (owner?.dataset.railActions || owner?.dataset.projectActions) close(); }, { passive: true });
   window.addEventListener('resize', position);
   window.addEventListener('aios:navigate', () => {
     close(); railFilter = 'all'; railFamily = null;
@@ -690,6 +702,25 @@ function closePalette() {
 // "+ new project…" with the path prefilled. Both optional — the plain open picks the first project,
 // or "+ new project…" on a fresh install with none.
 let stateCache = null;
+let mergedInto = new Map();
+function updateProjects(projects) {
+  const before = stateCache?.projects;
+  stateCache = { ...stateCache, projects };
+  mergedInto = new Map(projects.flatMap(p => (p.merged_projects || []).map(source => [source.id, p])));
+  if (hasSessionSnapshot && JSON.stringify(before) !== JSON.stringify(projects)) {
+    recalcHome();
+    publishHome({ type: 'projects', ids: [] });
+  }
+}
+export async function openProjectOrganizer(projectId, mode) {
+  await projectOrganizer(projectId, mode, async projects => {
+    if (launchOptionsPromise) await launchOptionsPromise;
+    updateProjects(projects);
+    launchOptionsAt = 0;
+    window.dispatchEvent(new CustomEvent('aios:projects-changed'));
+    toast('Project list updated');
+  });
+}
 let launchOptionsAt = 0;
 let launchOptionsPromise = null;
 let deviceRevision = 0;
@@ -700,6 +731,7 @@ export function getLaunchOptions({ refresh = false } = {}) {
   if (launchOptionsPromise) return launchOptionsPromise;
   const revision = deviceRevision;
   launchOptionsPromise = api('api/launch-options', { signal: AbortSignal.timeout(15000) }).then((r) => {
+    updateProjects(r.projects || []);
     stateCache = r;
     launchOptionsAt = revision === deviceRevision ? Date.now() : 0;
     if (hasSessionSnapshot && $('#rail-scroll')) renderSide();
@@ -722,7 +754,15 @@ export async function openLaunch(opts = {}) {
   m.focus({ preventScroll: true });
   stateCache = await getLaunchOptions() || { projects: [], tools: [] };
   if (!m.isConnected || opts.signal?.aborted) { m.remove(); return; }
-  const projects = stateCache.projects || [];
+  let projects = stateCache.projects || [];
+  const destination = mergedInto.get(opts.projectId);
+  if (destination) {
+    // Explicit reviews and handoffs are bound to the original repository. A normal
+    // new session starts with the destination's device and project defaults.
+    if (opts.review || opts.handoff || opts.tool) {
+      projects = [...projects, destination.merged_projects.find(p => p.id === opts.projectId)];
+    } else opts = { ...opts, projectId: destination.id };
+  }
   const tools = stateCache.tools || [];
   const devices = (stateCache.executionDevices || [{ id: 'local', label: 'This Mac', online: true }]).filter(d => d.launchable !== false);
   const review = opts.review;
@@ -1135,6 +1175,11 @@ export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
   const openStream = () => {
     try {
       const ev = new EventSource('api/events');
+      ev.addEventListener('project-organization', async () => {
+        if (launchOptionsPromise) await launchOptionsPromise;
+        await getLaunchOptions({ refresh: true });
+        window.dispatchEvent(new CustomEvent('aios:projects-changed'));
+      });
       ev.addEventListener('session-status', (e) => {
         let payload;
         try { payload = JSON.parse(e.data || '{}'); } catch { return; }

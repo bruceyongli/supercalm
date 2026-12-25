@@ -5,6 +5,7 @@
 
 import { route, json } from './server.js';
 import { db } from './store.js';
+import { mergedProjectNames } from './project_links.js';
 import { bus } from './bus.js';
 import { questionProjection } from './codex_question.js';
 import { providerIssue } from './provider_status.js';
@@ -175,5 +176,5 @@ route('GET', '/api/phone/home', async (req, res) => {
     live: sessions.filter((s) => ['starting', 'working', 'waiting'].includes(s.status)).length,
     dismissed: sessions.filter((s) => s.dismissed).length,
   };
-  return json(res, 200, { ok: true, sessions, counts });
+  return json(res, 200, { ok: true, sessions, counts, mergedProjectNames: mergedProjectNames() });
 });

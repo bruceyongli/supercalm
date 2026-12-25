@@ -95,7 +95,7 @@ export function openReview({ id, action, signal, openLaunch, trigger, draft, sel
       selection ? null : fetchChanges().catch(() => null), api('api/launch-options', request)]).then(async ([s, story, changes, catalog]) => {
       if (!valid()) return;
       const pid = s?.project?.id || s?.project_id;
-      if (s.id !== id || !pid || !catalog.projects.some(p => p.id === pid)) throw Error('No matching registered project. No context was sent.');
+      if (s.id !== id || !pid || !catalog.projects.some(p => p.id === pid || p.merged_projects?.some(m => m.id === pid))) throw Error('No matching registered project. No context was sent.');
       const brief = selection ? selectionBrief(s, selection) : makeBrief(s, story, changes);
       q('[data-revision]').textContent = `${s.project?.name || pid} / ${s.tool}`;
       const devices = catalog.executionDevices.filter(d => d.online && d.launchable !== false);

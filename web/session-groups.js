@@ -109,7 +109,8 @@ export function renderGroupedSessionList(container, sessions, {
       if (key) remember(key, event.target.open);
     }, true);
   }
-  const selection = JSON.stringify([activeId, groupBy, filter, familyId]);
+  const selection = JSON.stringify([activeId, groupBy, filter, familyId,
+    projects.map(p => [p.id, p.parent_id, p.merged_projects?.map(child => child.id)])]);
   const followSelected = selected.get(container) !== selection;
   if (activeId && !sessions.some(s => s.id === activeId)) selected.delete(container);
   else selected.set(container, selection);
@@ -233,15 +234,25 @@ export function renderGroupedSessionList(container, sessions, {
     }
     // Registered projects with no live session remain launchable, after projects with activity.
     for (const p of projects) if (p.id) group(p.id, p.name);
-    for (const { key, id, name, current, older: history } of groups.values()) {
+    const roots = [];
+    const byId = new Map(projects.map(p => [p.id, p]));
+    for (const g of groups.values()) {
+      const parent = groups.get('id:' + byId.get(g.id)?.parent_id);
+      if (parent) (parent.children ??= []).push(g);
+      else roots.push(g);
+    }
+    function projectSpec({ key, id, name, current, older: history, children = [] }) {
       current.sort((a,b) => Number(promoted.has(b.id)) - Number(promoted.has(a.id)));
-      const members = [...current, ...history].flatMap(f => f.members);
+      const nested = children.map(projectSpec);
+      const members = [...current, ...history].flatMap(f => f.members).concat(nested.flatMap(s => s.members));
       const disclosure = `rail:project:${key}`;
       const content = (current.length ? current : history).map(familySpec);
       // A disclosure for a single older session takes the same space as the session itself.
       if (history.length && current.length) content.push(history.length === 1 ? familySpec(history[0]) : olderSpec(history, key));
+      content.push(...nested);
       if (!content.length && id) content.push({ key: `start:${key}`, html: `<button type="button" class="rail-start" data-rail-new="${esc(id)}">Start a session</button>` });
-      specs.push({
+      return {
+        members,
         key: `project:${key}`,
         html: `<details class="rail-project"><summary>
           <svg class="rail-caret" viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>
@@ -249,11 +260,12 @@ export function renderGroupedSessionList(container, sessions, {
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5a1.5 1.5 0 0 1 1.5-1.5H8L10 6h6.5A1.5 1.5 0 0 1 18 7.5v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 14.5z"/></svg><span></span>
           </${id ? 'a' : 'span'}>
           <small data-rail-pending></small>
+          ${id ? `<button type="button" class="rail-icon" data-project-actions="${esc(id)}" data-rail-menu aria-controls="rail-project-menu" aria-expanded="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h.01M10 10h.01M16 10h.01" stroke-width="3"/></svg></button>` : ''}
           ${id ? `<button type="button" class="rail-icon" data-rail-new="${esc(id)}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14"/></svg></button>` : ''}
         </summary><div data-project-rows></div></details>`,
         created(node) {
           node.dataset.agentDisclosure = disclosure;
-          node.open = expansions[disclosure] ?? !!current.length;
+          node.open = expansions[disclosure] ?? (!!current.length || !!nested.length);
           if (node.open) initialOpen.set(node, true);
         },
         update(node) {
@@ -261,14 +273,20 @@ export function renderGroupedSessionList(container, sessions, {
           title.querySelector('span').textContent = name;
           title.title = id ? `Open ${name} settings` : name;
           const add = node.querySelector('[data-rail-new]');
+          const actions = node.querySelector('[data-project-actions]');
+          if (actions) {
+            actions.hidden = !byId.has(id);
+            actions.setAttribute('aria-label', actions.title = `Project actions for ${name}`);
+          }
           if (add) add.setAttribute('aria-label', add.title = `New session in ${name}`);
           const pending = members.filter(needsSessionAttention).length;
           node.querySelector('[data-rail-pending]').textContent = pending ? `${pending} need you` : '';
           if (followSelected && members.some(s => s.id === activeId)) node.open = true;
         },
         slots: [['[data-project-rows]', content]],
-      });
+      };
     }
+    specs.push(...roots.map(projectSpec));
   } else {
     if (pinned.length) {
       specs.push({ key: 'pins:heading', html: '<div class="dk-group-caption">Pinned</div>' }, ...pinned.map(familySpec));

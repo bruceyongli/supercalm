@@ -8,6 +8,7 @@ let STATE = { sessions: [], projects: [], queue: [], tools: [], counts: {} };
 async function refresh() {
   try {
     STATE = await api('api/state');
+    if (STATE.mergedProjectNames) STATE.projects = STATE.projects.filter(p => !STATE.mergedProjectNames[p.id]);
     render();
   } catch (e) {
     console.error('refresh failed', e);
@@ -34,7 +35,7 @@ function badge(s) {
   return `<span class="badge" style="border-color:${s.toolColor}99;color:${s.toolColor}">${s.toolLabel}</span>`;
 }
 function where(s) {
-  return s.project ? s.project.name : '(adhoc)';
+  return STATE.mergedProjectNames?.[s.project_id] || s.project?.name || '(adhoc)';
 }
 function meta(s) {
   const bits = [s.modelLabel, s.fastMode ? 'fast' : null, s.effort, s.autonomy, s.orchestration && s.orchestration !== 'off' ? '⚡' + s.orchestration : null].filter(Boolean);

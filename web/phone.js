@@ -220,6 +220,7 @@ function patchSession(payload) {
 }
 try {
   const es = new EventSource('api/events');
+  es.addEventListener('project-organization', refresh);
   es.addEventListener('session-status', (e) => {
     let payload;
     try { payload = JSON.parse(e.data || '{}'); } catch { return; }
@@ -548,7 +549,7 @@ function renderHome() {
       <div class="strip" style="background:${bColor}"></div>
       <div class="needrow">
         <span class="badge" style="color:${bColor}">${bLabel}</span>
-        <span class="needproject">${esc(s.project || s.id)} · ${esc(AGENT_LABEL[s.tool] || s.tool)}</span>
+        <span class="needproject">${esc(S.home?.mergedProjectNames?.[s.project_id] || s.project || s.id)} · ${esc(AGENT_LABEL[s.tool] || s.tool)}</span>
         ${isPlaying ? '<span class="reading-ind">▶ reading</span>' : ''}
         <span class="needtime">${ago(s.last_activity)}</span>
       </div>

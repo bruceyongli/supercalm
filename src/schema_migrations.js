@@ -259,4 +259,20 @@ export const CORE_MIGRATIONS = [
     description: 'Retain the original workspace and conversation when resuming on local storage',
     up(db) { ensureColumn(db, 'sessions', 'local_resume', 'TEXT'); },
   },
+  {
+    id: '0015_project_links',
+    description: 'Keep reversible project organization separate from execution ownership',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS project_links (
+          revision INTEGER PRIMARY KEY AUTOINCREMENT,
+          source TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+          target TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+          mode TEXT NOT NULL CHECK(mode IN ('merge','nest')),
+          CHECK(source <> target)
+        );
+        CREATE INDEX IF NOT EXISTS project_links_source ON project_links(source, revision);
+      `);
+    },
+  },
 ];
