@@ -152,11 +152,24 @@ try {
     const disclosure = family.locator('.dk-agent-helpers > summary');
     await alert.scrollIntoViewIfNeeded();
     const a = await alert.boundingBox(), d = await disclosure.boundingBox();
-    assert(a.width >= (width <= 820 ? 44 : 36) && a.height >= (width <= 820 ? 40 : 28));
-    assert(d.width >= 50 && d.height === a.height && d.x - a.x - a.width >= 6);
+    const touch = width <= 820, gap = d.x - a.x - a.width;
+    assert(a.width >= (touch ? 36 : 28) && a.height >= (touch ? 36 : 24));
+    assert(d.width >= 40 && d.height === a.height && gap >= (touch ? 4 : 3));
+    assert(d.x + d.width - a.x <= (touch ? 84 : 75), 'leave room for long session titles');
     assert.equal(await disclosure.locator('button').count(), 0, 'alerts must not be inside the expand target');
+    if (!touch) {
+      const highlights = () => family.evaluate(el => ['[data-helper-needs]', '.dk-agent-helpers > summary']
+        .map(selector => getComputedStyle(el.querySelector(selector)).backgroundColor !== 'rgba(0, 0, 0, 0)'));
+      const title = family.locator('[data-agent-root] b').first();
+      const before = await title.boundingBox();
+      await alert.hover();
+      assert.deepEqual(await highlights(), [true, false], 'only the alert lights up');
+      await disclosure.hover();
+      assert.deepEqual(await highlights(), [false, true], 'highlight moves immediately to the disclosure');
+      assert.deepEqual(await title.boundingBox(), before, 'hover preserves the available title space');
+    }
     const press = (x, y) => width <= 820 ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
-    await press(d.x - 3, d.y + d.height / 2);
+    await press(d.x - gap / 2, d.y + d.height / 2);
     assert.equal(await family.locator('.dk-agent-helpers').getAttribute('open'), null, 'gap is inert');
     await press(d.x + 2, d.y + d.height / 2);
     assert(await family.locator('[data-sid="s_child"]').isVisible(), 'left edge expands the helper list');
