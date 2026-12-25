@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { FILE_REFERENCE_RX, localFilePath } from '../web/file-reference.js';
 import { renderMarkdown } from '../web/common.js';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 
 // Full URLs printed by an agent on this host map back to their local absolute path. Other hosts never
 // do, and the terminal matcher keeps the full URL as one link instead of dropping the "https:" prefix.
@@ -383,8 +383,22 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   const clip = Buffer.from(audioBytes.subarray(0, 44 + 96000));
   clip.writeUInt32LE(clip.length - 8, 4);
   clip.writeUInt32LE(clip.length - 44, 40);
-  await writeFile(join(projectRoot, 'dashboard', 'listen.html'),
-    `<audio controls preload="none" src="data:audio/wav;base64,${clip.toString('base64')}"></audio>`);
+  // Silent MPEG-1 Layer III frames, 32 kbps at 48 kHz. No external codec or user recording needed.
+  const frame = Buffer.alloc(96);
+  frame.set([0xff, 0xfb, 0x14, 0xc0]);
+  const mp3 = Buffer.concat(Array(100).fill(frame));
+  await writeFile(join(projectRoot, 'dashboard', 'nested', '示例 1.mp3'), mp3);
+  await writeFile(join(projectRoot, 'dashboard', 'nested', 'long.WAVE'), audioBytes);
+  await writeFile(join(projectRoot, 'dashboard', 'listen.html'), `
+    <audio id="embedded" controls preload="none" src="data:audio/wav;base64,${clip.toString('base64')}"></audio>
+    <audio id="speech" controls preload="none" src="data:audio/mpeg;base64,${mp3.toString('base64')}"></audio>
+    <audio id="relative" controls preload="none"><source src="nested/示例%201.mp3" type="audio/mpeg"></audio>
+    <audio id="long" controls preload="none" src="nested/long.WAVE"></audio>
+    <audio id="blob" controls preload="none"></audio>
+    <script>
+      const bytes = Uint8Array.from(atob(document.querySelector('#embedded').src.split(',')[1]), c => c.charCodeAt(0));
+      document.querySelector('#blob').src = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+    </script>`);
   const meta = await (await fileRequest('dashboard/index.html')).json();
   assert.equal(meta.renderInline, true);
   assert.equal((await (await fileRequest('dashboard/index.html')).json()).renderUrl, meta.renderUrl, 'stable rendered URL');
@@ -410,6 +424,60 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   assert.equal(large.truncated, true, 'source preview is bounded');
   assert.equal(await (await fetch(`${base}/${large.renderUrl}`)).text(), largeHtml, 'rendered HTML is never truncated');
   assert.equal(await (await fetch(`${base}/${large.downloadUrl}`)).text(), largeHtml, 'Download really returns the entire file');
+
+  const listeningRoom = await (await fileRequest('dashboard/listen.html')).json();
+  const audioUrl = new URL('nested/示例%201.mp3', `${base}/aios/${listeningRoom.renderUrl}`);
+  for (const [range, start, end] of [['0-1', 0, 1], ['96-191', 96, 191], ['-96', mp3.length-96, mp3.length-1], ['960-', 960, mp3.length-1]]) {
+    const response = await fetch(audioUrl, { headers: { range: 'bytes=' + range } });
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('accept-ranges'), 'bytes');
+    assert.equal(response.headers.get('content-range'), `bytes ${start}-${end}/${mp3.length}`);
+    assert.equal(response.headers.get('content-type'), 'audio/mpeg');
+    assert.equal(response.headers.get('access-control-allow-origin'), '*');
+    assert.match(response.headers.get('content-security-policy'), /sandbox allow-scripts/);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), mp3.subarray(start, end + 1));
+  }
+  // MIME routing is independent of each browser's installed decoders.
+  for (const [ext, mime] of Object.entries({ m4a: 'mp4', aac: 'aac', oga: 'ogg', opus: 'ogg', flac: 'flac', aiff: 'aiff' })) {
+    const name = 'sample.' + ext;
+    await writeFile(join(projectRoot, 'dashboard', name), Buffer.alloc(2));
+    const standalone = await (await fileRequest('dashboard/' + name)).json();
+    assert.equal(standalone.contentKind, 'audio');
+    for (const location of [new URL(name, url), `${base}/${standalone.viewUrl}`]) {
+      const probe = await fetch(location, { headers: { range: 'bytes=0-1' } });
+      assert.equal(probe.status, 206, name);
+      assert.equal(probe.headers.get('content-type'), 'audio/' + mime);
+      await probe.arrayBuffer();
+    }
+  }
+  const beyondEnd = await fetch(audioUrl, { headers: { range: `bytes=${mp3.length}-` } });
+  assert.equal(beyondEnd.status, 416);
+  assert.equal(beyondEnd.headers.get('content-range'), `bytes */${mp3.length}`);
+
+  const checkPlayers = async root => {
+    for (const id of ['embedded', 'speech', 'relative', 'long', 'blob']) {
+      const player = root.locator('audio#' + id);
+      const ok = await player.evaluate(async audio => {
+        audio.muted = true;
+        await audio.play();
+        const seek = audio.id === 'long' ? 10 : 0;
+        if (seek) audio.currentTime = seek;
+        for (let i = 0; i < 100 && (audio.seeking || audio.currentTime <= seek); i++) {
+          await new Promise(r => setTimeout(r, 50));
+        }
+        audio.pause();
+        return !audio.error && !audio.seeking && audio.currentTime > seek;
+      });
+      assert.ok(ok, id + ' must advance playback in a sandboxed report');
+    }
+  };
+  const safari = await webkit.launch({ headless: true });
+  try {
+    const page = await safari.newPage();
+    page.setDefaultTimeout(15000);
+    await page.goto(`${base}/aios/${listeningRoom.renderUrl}`);
+    await checkPlayers(page);
+  } finally { await safari.close(); }
 
   const browser = await chromium.launch({ headless: true });
   try {
@@ -479,15 +547,8 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       await page.mouse.click(2, 2);
       assert.equal(await dialog.count(), 0);
     }
-    const listeningRoom = await (await fileRequest('dashboard/listen.html')).json();
     await page.evaluate(meta => window.mountPreview(meta), listeningRoom);
-    const embedded = page.frameLocator('.file-render-frame').locator('audio');
-    await embedded.evaluate(async audio => {
-      audio.muted = true;
-      await audio.play();
-      await new Promise(resolve => setTimeout(resolve, 250));
-    });
-    assert.ok(await embedded.evaluate(audio => audio.currentTime > 0 && !audio.error), 'embedded data audio plays inside the sandbox');
+    await checkPlayers(page.frameLocator('.file-render-frame'));
     const audioMeta = await (await fileRequest('preview.wav')).json();
     assert.equal(audioMeta.contentKind, 'audio');
     assert.equal(audioMeta.truncated, false);

@@ -109,7 +109,8 @@ import { createCodexSettingsQueue } from './codex_settings_queue.js';
 import { artifactPrefix, artifactMention, outputNames, relativeArtifact } from './relative_artifacts.js';
 import { escapeHtml } from '../web/common.js';
 import { hasApprovedRenderedEntry, renderedFileMeta, serveRenderedFile } from './file_render.js';
-import { storedFileInfo, storedFileRead, storedFileStream } from './stored_file.js';
+import { storedFileInfo, storedFileRead } from './stored_file.js';
+import { audioContentTypes, streamMediaFile } from './file_media.js';
 import { sweepScratchJobs } from './scratch_jobs.js';
 import { confirmTerminalChoice } from './terminal_confirm.js';
 import { sweepLocalBuildJobs } from './local_build_jobs.js';
@@ -301,17 +302,7 @@ const ATTACHMENT_CONTENT_TYPES = {
   '.mov': 'video/quicktime',
   '.webm': 'video/webm',
   '.ogv': 'video/ogg',
-  '.wav': 'audio/wav',
-  '.wave': 'audio/wav',
-  '.mp3': 'audio/mpeg',
-  '.m4a': 'audio/mp4',
-  '.aac': 'audio/aac',
-  '.ogg': 'audio/ogg',
-  '.oga': 'audio/ogg',
-  '.opus': 'audio/ogg',
-  '.flac': 'audio/flac',
-  '.aif': 'audio/aiff',
-  '.aiff': 'audio/aiff',
+  ...audioContentTypes,
 };
 
 // Content types for the project-file viewer (GET /api/session/:id/file). Code/config files map to
@@ -329,7 +320,6 @@ const FILE_TEXT_EXTS = new Set([
 ]);
 const FILE_IMAGE_RX = /^\.(png|jpe?g|gif|webp|avif|bmp|ico)$/;
 const FILE_VIDEO_RX = /^\.(mp4|m4v|mov|webm|ogv)$/;
-const FILE_AUDIO_RX = /^\.(wav|wave|mp3|m4a|aac|ogg|oga|opus|flac|aif|aiff)$/;
 const FILE_VIEW_MAX_BYTES = 2 * 1024 * 1024;
 const FILE_LIST_MAX = 200;
 const FILE_SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.next', '.cache', 'vendor', '.aios', 'coverage', '.venv', '__pycache__']);
@@ -3247,7 +3237,7 @@ function attachmentRefText(a, s) {
 function assetContentKind(type = '', name = '') {
   const mime = String(type || '').split(';')[0].toLowerCase();
   if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg)$/i.test(name)) return 'image';
-  if (mime.startsWith('audio/') || FILE_AUDIO_RX.test(extname(name).toLowerCase())) return 'audio';
+  if (mime.startsWith('audio/') || Object.hasOwn(audioContentTypes, extname(name).toLowerCase())) return 'audio';
   if (mime.startsWith('video/') || FILE_VIDEO_RX.test(extname(name).toLowerCase())) return 'video';
   if (mime.startsWith('text/') || /(\.txt|\.md|\.markdown|\.json|\.csv|\.log|\.yaml|\.yml)$/i.test(name)) return 'text';
   if (mime === 'application/json') return 'text';
@@ -4018,8 +4008,12 @@ route('GET', '/api/session/:id/attachment/:file', async (req, res, { id: sid, fi
     // upload receipt on explicit download (also preserves names too long for the disk key).
     const original = download && store.db.prepare("SELECT json_extract(payload,'$.name') AS name FROM events WHERE session_id=? AND type='attachment-upload' AND substr(json_extract(payload,'$.path'),-length(?))=? ORDER BY id DESC LIMIT 1").get(sid, '/' + name, '/' + name)?.name;
     const displayName = attachmentName(original || name.replace(/^\d+-u_[a-f0-9]+-/, ''));
-    if (FILE_AUDIO_RX.test(ext) || FILE_VIDEO_RX.test(ext)) {
-      streamMediaFile(req, res, target, await stat(target), type, { download, displayName });
+    if (Object.hasOwn(audioContentTypes, ext) || FILE_VIDEO_RX.test(ext)) {
+      streamMediaFile(req, res, target, { info: await stat(target) }, {
+        'content-type': type,
+        'cache-control': 'private, max-age=15',
+        'content-disposition': fileDisposition(displayName, { download }),
+      });
       return;
     }
     const data = await readFile(target);
@@ -4065,7 +4059,7 @@ async function walkRecentFiles(root, { cap = 400, maxDepth = 6, includeMedia = f
       } else if (e.isFile()) {
         const abs = join(dir, e.name);
         const ext = extname(e.name).toLowerCase();
-        if (!FILE_TEXT_EXTS.has(ext) && !(includeMedia && (FILE_IMAGE_RX.test(ext) || FILE_VIDEO_RX.test(ext) || FILE_AUDIO_RX.test(ext) || ext === '.pdf'))) continue;
+        if (!FILE_TEXT_EXTS.has(ext) && !(includeMedia && (FILE_IMAGE_RX.test(ext) || FILE_VIDEO_RX.test(ext) || Object.hasOwn(audioContentTypes, ext) || ext === '.pdf'))) continue;
         try { const st = await stat(abs); out.push({ path: relative(root, abs), status: 'tracked', bytes: st.size, mtime: st.mtimeMs }); } catch {}
       }
     }
@@ -4112,58 +4106,6 @@ async function listProjectFiles(root) {
   list.sort((a, b) => (rank[a.status] - rank[b.status]) || (b.mtime - a.mtime) || a.path.localeCompare(b.path));
   const truncated = list.length > FILE_LIST_MAX;
   return { root: base, gitRepo, files: list.slice(0, FILE_LIST_MAX), truncated };
-}
-
-function mediaByteRange(header, size) {
-  if (!header) return null;
-  const match = String(header).trim().match(/^bytes=(\d*)-(\d*)$/i);
-  if (!match || (!match[1] && !match[2]) || size <= 0) return { invalid: true };
-  let start;
-  let end;
-  if (!match[1]) {
-    const suffix = Number(match[2]);
-    if (!Number.isSafeInteger(suffix) || suffix <= 0) return { invalid: true };
-    start = Math.max(0, size - suffix);
-    end = size - 1;
-  } else {
-    start = Number(match[1]);
-    end = match[2] ? Number(match[2]) : size - 1;
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || start >= size) {
-      return { invalid: true };
-    }
-    end = Math.min(end, size - 1);
-  }
-  return { start, end };
-}
-
-function streamMediaFile(req, res, target, st, type, { download = false, file = null, displayName = basename(target) } = {}) {
-  const range = mediaByteRange(req.headers.range, st.size);
-  if (range?.invalid) {
-    res.writeHead(416, {
-      'accept-ranges': 'bytes',
-      'content-range': `bytes */${st.size}`,
-      'cache-control': 'private, max-age=15',
-    });
-    res.end();
-    return;
-  }
-  const start = range?.start ?? 0;
-  const end = range?.end ?? Math.max(0, st.size - 1);
-  const partial = Boolean(range);
-  const headers = {
-    'content-type': type,
-    'content-length': st.size ? end - start + 1 : 0,
-    'accept-ranges': 'bytes',
-    'cache-control': 'private, max-age=15',
-    'content-disposition': fileDisposition(displayName, { download }),
-  };
-  if (partial) headers['content-range'] = `bytes ${start}-${end}/${st.size}`;
-  res.writeHead(partial ? 206 : 200, headers);
-  if (!st.size) return res.end();
-  const stream = file ? storedFileStream(target, file, { start, end }) : createReadStream(target, { start, end });
-  stream.on('error', () => res.destroy());
-  res.on('close', () => stream.destroy());
-  stream.pipe(res);
 }
 
 route('GET', '/api/session/:id/files', async (req, res, { id: sid }) => {
@@ -4222,7 +4164,7 @@ route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
   const ext = extname(target).toLowerCase();
   const isImg = FILE_IMAGE_RX.test(ext);
   const isVideo = FILE_VIDEO_RX.test(ext);
-  const isAudio = FILE_AUDIO_RX.test(ext);
+  const isAudio = Object.hasOwn(audioContentTypes, ext);
   const isPdf = ext === '.pdf';
   const viewBase = `api/session/${encodeURIComponent(sid)}/file?path=${encodeURIComponent(rel)}`;
 
@@ -4258,7 +4200,11 @@ route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
   try {
     const type = FILE_VIEW_CONTENT_TYPES[ext] || (isImg || isVideo || isAudio || isPdf ? 'application/octet-stream' : 'text/plain; charset=utf-8');
     if (isVideo || isAudio || download) {
-      streamMediaFile(req, res, target, st, type, { download, file });
+      streamMediaFile(req, res, target, file, {
+        'content-type': type,
+        'cache-control': 'private, max-age=15',
+        'content-disposition': fileDisposition(basename(target), { download }),
+      });
       return;
     }
     const data = await storedFileRead(target, file, FILE_VIEW_MAX_BYTES);

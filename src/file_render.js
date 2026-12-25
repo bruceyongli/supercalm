@@ -6,6 +6,7 @@ import { basename, dirname, extname, join, relative, isAbsolute } from 'node:pat
 import { db, getProject } from './store.js';
 import { renderMarkdown, escapeHtml } from '../web/common.js';
 import { isFileReference, localFilePath } from '../web/file-reference.js';
+import { audioContentTypes, streamMediaFile } from './file_media.js';
 import { sendReportZip } from './report_zip.js';
 import { archivedFile } from './artifact_archive.js';
 import { storedFileInfo, storedFileRead, storedFileStream } from './stored_file.js';
@@ -24,7 +25,7 @@ export const renderedTypes = {
   '.webp': 'image/webp', '.avif': 'image/avif', '.ico': 'image/x-icon',
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
   '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
-  '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac',
+  ...audioContentTypes,
   '.patch': 'text/plain', '.diff': 'text/plain', '.tap': 'text/plain',
   '.docx': 'application/octet-stream', '.xlsx': 'application/octet-stream', '.pptx': 'application/octet-stream',
   '.zip': 'application/zip',
@@ -110,6 +111,7 @@ export async function serveRenderedFile(req, res, { session, token, asset, resol
     'access-control-allow-origin': '*',
     'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(basename(target))}`,
   };
+  if (type.startsWith('audio/') || type.startsWith('video/')) return streamMediaFile(req, res, target, file, headers);
   if (isMarkdown) {
     if (info.size > 8 * 1024 * 1024) return fail(413, 'Markdown too large to render; use Source or Download');
     let text;
