@@ -467,36 +467,19 @@ function cloudForm(sp) {
     <div class="st-form-row"><button class="dk-new sm" id="st-sp-save">Test &amp; save</button><button class="dk-reply-btn" id="st-sp-cancel">Cancel</button><span class="ob-msg" id="st-sp-msg"></span></div>
   </div>`;
 }
-function providerConfig(p, spk, sp) {
+function providerConfig(p, profile, sp) {
   if (p.id === 'spark') {
     if (!p.configured) return '<p class="ob-fine">Configure the existing local proxy credential to use Omni voice. Credentials stay on the server.</p>';
-    const badge = (k) => (spk.overridden?.includes(k) ? '<span class="vc-badge ov">override</span>' : '<span class="vc-badge env">env</span>');
-    const reset = (k) => (spk.overridden?.includes(k) ? `<button class="vc-reset" data-vc-reset="${k}" title="reset to the data/aios.env value">↺</button>` : '');
-    const f = (id, label, val, key, ph) => `<div class="vc-field"><label>${label} ${badge(key)}${reset(key)}</label><input class="st-inp" id="${id}" value="${esc(val || '')}" placeholder="${esc(ph)}" data-vc-init="${esc(val || '')}" autocomplete="off" spellcheck="false" /></div>`;
-    const native = spk.ttsEngine === 'qwen3-tts-bf16';
-    const choices = (spk.supported_voices || []).filter(voice => voice !== 'auto'
-      && !(spk.voice_catalog || []).some(row => row.id === voice && row.available === false));
-    const voiceField = native ? `<div class="vc-field"><label>Voice ${badge('ttsVoice')}${reset('ttsVoice')}</label>
-      <select class="st-inp" id="st-spark-voice" data-vc-init="${esc(spk.ttsVoice || 'auto')}">
-      <option value="auto"${!spk.ttsVoice || spk.ttsVoice === 'auto' ? ' selected' : ''}>Default · Ryan</option>
-      ${choices.map(voice => `<option value="${esc(voice)}"${spk.ttsVoice === voice ? ' selected' : ''}>${esc(voice)}</option>`).join('')}
-      ${spk.ttsVoice && spk.ttsVoice !== 'auto' && !choices.includes(spk.ttsVoice) ? `<option selected value="${esc(spk.ttsVoice)}">${esc(spk.ttsVoice)} · unavailable</option>` : ''}
-      </select><p class="ob-fine">Fixed across English and Chinese · natural speed. Voice choices come from Omni.</p></div>`
-      : f('st-spark-voice', 'TTS voice', spk.ttsVoice, 'ttsVoice', 'Legacy engine voice');
     return `
-      <div class="vc-field-grid">
-        ${native ? '<p class="ob-fine">Omni through bb1’s authenticated local proxy. No extra Tailscale hop or per-app sound tuning.</p>' : f('st-spark-host', 'Legacy server host / SNI', spk.host, 'host', 'spark.your-tailnet.ts.net') + f('st-spark-ip', 'Legacy server IP', spk.ip, 'ip', 'tailnet IP')}
-        ${f('st-spark-engine', 'TTS engine', spk.ttsEngine, 'ttsEngine', 'qwen3-tts-bf16')}
-        ${voiceField}
-        ${native ? '' : f('st-spark-instr', 'Legacy speaking style (optional)', spk.ttsInstruct, 'ttsInstruct', 'Legacy engine only')}
-      </div>
+      <p class="ob-fine">${esc(profile.asr?.model || 'Recognition unavailable')} · ${esc(profile.tts?.model || 'Speech unavailable')}</p>
+      <p class="ob-fine">Automatic voice by first phrase · ${esc((profile.tts?.presets || []).join(' / '))} · ${Number(profile.tts?.sample_rate || 0) / 1000 || '—'} kHz · 1×</p>
       <div class="vc-detail-actions">
         <button class="dk-reply-btn" id="st-spark-sample">▶ Play</button>
         <button class="dk-reply-btn" id="st-spark-stt">Test STT</button>
         <button class="dk-reply-btn" id="st-spark-health">Re-check</button>
         <span class="ob-msg" id="st-spark-msg" style="margin-left:auto"></span>
       </div>
-      <div class="vc-dirty" id="st-spark-dirty" hidden><span class="ob-msg" id="st-spark-editmsg">Unsaved changes</span><button class="dk-reply-btn" id="st-spark-testdraft" style="margin-left:auto">Test draft</button><button class="dk-reply-btn" id="st-spark-discard">Discard</button><button class="dk-new sm" id="st-spark-save">Save</button></div>`;
+`;
   }
   if (p.id === 'codex') {
     return `<p class="ob-fine">${p.available ? 'Dictation runs through your own ChatGPT login. <b>Unofficial endpoint</b> — may change without notice; your audio goes to your ChatGPT account.' : 'Sign in to Codex to dictate from your ChatGPT subscription (no local Whisper needed).'} <a class="dk-reply-btn" href="auth">${p.available ? 'Re-login ▸' : 'Sign in ▸'}</a></p>`;
@@ -529,7 +512,6 @@ async function loadVoice() {
     const [state, r, profile] = await Promise.all([api('api/voice/state'), api('api/models/providers'), api('api/voice/profile')]);
     if (!$('#st-voicecard')) return; // torn down mid-fetch
     const { providers, config: cfg, resolved } = state;
-    const spk = { ...r.spark, supported_voices: profile.tts?.supported_voices || [], voice_catalog: profile.tts?.voice_catalog || [] };
     const sp = r.speech;
     const ttsP = providers.filter((p) => p.caps.tts);
     const sttP = providers.filter((p) => p.caps.stt);
@@ -544,7 +526,7 @@ async function loadVoice() {
           ${providers.map((p) => `
             <div class="vc2-prov">
               <div class="vc2-provhead"><b>${esc(p.label)}</b> ${capBadges(p)} ${statusChip(p)}<span class="vc2-provdetail">${esc(p.detail || '')}</span></div>
-              <div class="vc2-provbody">${providerConfig(p, spk, sp)}</div>
+              <div class="vc2-provbody">${providerConfig(p, profile, sp)}</div>
             </div>`).join('')}
         </div>
       </details>`;
@@ -564,7 +546,7 @@ async function loadVoice() {
     }
 
     // ---- provider config wiring ----
-    wireSpark(spk);
+    wireSpark();
     wireCloud(sp);
     const macTest = $('#st-macos-test');
     if (macTest) macTest.onclick = () => playTts($('#st-macos-msg'), { backend: 'local' });
@@ -575,35 +557,17 @@ async function loadVoice() {
 
 // Spark provider config: inline dirty-tracked editor + tests + per-field env reset (unchanged behavior,
 // just no longer gated behind a "card"). No-op if Spark isn't configured (no editor rendered).
-function wireSpark(spk) {
+function wireSpark() {
   const m = $('#st-spark-msg');
   if (!m) return;
-  const em = $('#st-spark-editmsg');
   $('#st-spark-sample') && ($('#st-spark-sample').onclick = () => playTts(m, { backend: 'spark' }));
-  $('#st-spark-stt') && ($('#st-spark-stt').onclick = () => roundTripStt(m));
+  $('#st-spark-stt') && ($('#st-spark-stt').onclick = () => roundTripStt(m, 'spark'));
   $('#st-spark-health') && ($('#st-spark-health').onclick = async () => {
     m.textContent = 'checking…';
     try { const j = await api('api/spark/health'); m.textContent = j.status && j.status < 400 ? `✓ reachable (${esc(j.via || 'spark')})` : `⚠ ${esc(j.error || 'unreachable')}`; }
     catch (e) { m.textContent = '⚠ ' + (e.message || e); }
   });
-  const FIELDS = { 'st-spark-host': 'host', 'st-spark-ip': 'ip', 'st-spark-engine': 'ttsEngine', 'st-spark-voice': 'ttsVoice', 'st-spark-instr': 'ttsInstruct' };
-  const dirtyEl = $('#st-spark-dirty');
-  const changed = () => Object.entries(FIELDS).filter(([id]) => { const el = $('#' + id); return el && el.value.trim() !== (el.dataset.vcInit || '').trim(); });
-  const refresh = () => { if (dirtyEl) dirtyEl.hidden = changed().length === 0; };
-  for (const id of Object.keys(FIELDS)) { const el = $('#' + id); if (el) el.oninput = refresh; }
-  $('#st-spark-testdraft') && ($('#st-spark-testdraft').onclick = () => playTts(em, { backend: 'spark', engine: $('#st-spark-engine')?.value.trim() || undefined, voice: $('#st-spark-voice')?.value.trim() || undefined, instruct: $('#st-spark-instr')?.value.trim() || undefined }));
-  $('#st-spark-discard') && ($('#st-spark-discard').onclick = () => loadVoice());
-  $('#st-spark-save') && ($('#st-spark-save').onclick = async () => {
-    const patch = Object.fromEntries(changed().map(([id, key]) => [key, $('#' + id).value.trim()]));
-    if (!Object.keys(patch).length) { refresh(); return; }
-    if (em) em.textContent = 'saving…';
-    try { const j = await api('api/models/voice', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }); if (!j.ok) throw new Error(j.error || 'failed'); loadVoice(); }
-    catch (e) { if (em) em.textContent = '⚠ ' + (e.message || e); }
-  });
-  for (const b of document.querySelectorAll('[data-vc-reset]')) b.onclick = async () => {
-    try { await api('api/models/voice', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ [b.dataset.vcReset]: '' }) }); loadVoice(); }
-    catch (e) { if (m) m.textContent = '⚠ ' + (e.message || e); }
-  };
+
 }
 
 // Cloud (OpenAI-compatible) provider config: add/edit form + tests + remove (unchanged behavior).
@@ -673,6 +637,13 @@ function renderPrefs() {
   };
 }
 
+function showTransport() {
+  const label = $('#st-transport');
+  if (!label) return;
+  label.textContent = window.supercalmTransport || 'HTTPS / local';
+  $('#st-reconnect').hidden = !window.supercalmTransport?.startsWith('HTTPS fallback');
+}
+
 export function init(el) {
   host = el;
   // The page uses onboarding.css (.ob-* classes) which the app shell does not load — inject it once.
@@ -720,12 +691,17 @@ export function init(el) {
         <h2>Models &amp; providers</h2>
         <div class="ob-card" id="st-prov">loading…</div>
       </section>
-      <section class="st-sec" id="st-voice" data-st-voice data-search="speech tts stt dictation microphone spark whisper">
+      <section class="st-sec" id="st-voice" data-st-voice data-search="speech tts stt dictation microphone spark nano ming omni">
         <h2>Voice</h2>
         <div class="ob-card" id="st-voicecard">loading…</div>
       </section>
-      <section class="st-sec" id="st-remote" data-st-remote data-search="tailscale phone url network expose">
+      <section class="st-sec" id="st-remote" data-st-remote data-search="webrtc direct connection tailscale phone url network expose">
         <h2>Remote access</h2>
+        <div class="ob-card">
+          <div class="ob-row"><b>Workspace connection</b><span class="ob-ver" id="st-transport" role="status"></span>
+            <button class="dk-reply-btn" id="st-reconnect" type="button">Retry direct</button></div>
+          <p class="ob-fine">Story, terminal and voice use WebRTC when connected. Opening the app and reconnecting require HTTPS.</p>
+        </div>
         <div class="ob-card" id="st-remotecard">loading…</div>
       </section>
       <section class="st-sec" id="st-storage" data-st-storage data-search="disk local remote spark smb nas files folders migration keychain storage device">
@@ -743,6 +719,9 @@ export function init(el) {
       </div>
     </div>`;
 
+  showTransport();
+  window.addEventListener('supercalm-transport', showTransport);
+  $('#st-reconnect').onclick = () => window.dispatchEvent(new Event('supercalm-reconnect'));
   const search = host.querySelector('[data-st-search]');
   const clear = host.querySelector('[data-st-clear]');
   search.oninput = applySettingsSearch;
@@ -782,6 +761,7 @@ export function init(el) {
 }
 
 export function teardown() {
+  window.removeEventListener('supercalm-transport', showTransport);
   teardownTools?.(); teardownTools = null;
   stopDeviceLink?.(); stopDeviceLink = null;
   teardownExecution?.(); teardownExecution = null;

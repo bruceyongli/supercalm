@@ -24,7 +24,7 @@ export async function voiceProviders() {
       id: 'spark', label: 'Omni voice (Spark)', caps: { tts: true, stt: true }, location: 'server',
       configured: omniOn, available: omniOn && !sparkMuted,
       status: !omniOn ? 'not-configured' : sparkMuted ? 'unavailable' : 'ok',
-      detail: !omniOn ? 'configure the existing local proxy credential' : sparkMuted ? 'muted' : 'Authenticated local proxy · Whisper · Omni voice · Qwen3-TTS BF16',
+      detail: !omniOn ? 'configure the existing local proxy credential' : sparkMuted ? 'muted' : 'Authenticated local proxy · Fun-ASR Nano · Omni voice · Ming 3.0 BF16',
     },
     {
       id: 'codex', label: 'Codex — your ChatGPT login', caps: { tts: false, stt: true }, location: 'cloud',

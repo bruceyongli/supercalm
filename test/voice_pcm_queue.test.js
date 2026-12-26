@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createPcmQueue, nativePcmSamples } from '../web/voice-stream.js';
-import { wavFromPcm, NATIVE_TTS_MODEL } from '../src/tts_native.js';
+import { wavFromPcm } from '../src/tts_native.js';
 
 const pcm = Buffer.alloc(4800); // 100 ms at the actual native sample rate
 pcm.writeInt16LE(-32768, 0); pcm.writeInt16LE(16384, 2);
@@ -19,7 +19,7 @@ const context = {
 };
 let ended = 0;
 const queue = createPcmQueue(context, { rate: 1.75, onSegment: segment => segments.push(segment), onEmpty: () => ended++ });
-const frame = (index, text = '') => ({ index, audio, text, model: NATIVE_TTS_MODEL, engine: 'qwen',
+const frame = (index, text = '') => ({ index, audio, text, model: 'Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice', engine: 'qwen',
   backend: 'faster-ggml', precision: 'BF16', streaming: 'native-pcm-frames', voice: 'Ryan', prosody_profile: 'steady-v3',
   phrase_index: index === 2 ? 1 : 0, frame_index: index === 1 ? 1 : 0, native_startup_one_frames: 2 });
 queue.push(frame(0, 'First phrase.'));

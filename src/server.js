@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { repeatedWrite } from './direct_peer.js';
 import { compressHttpBody } from './http_compression.js';
 import { readFile, readdir } from 'node:fs/promises';
 import { extname, join } from 'node:path';
@@ -111,6 +112,7 @@ const FEATURE_MODULES = [
   './sessions.js',
   './detect.js',
   './spark.js',
+  './direct_api.js',
   './push.js',
   './hooks.js',
   './mcp.js',
@@ -521,6 +523,7 @@ server = http.createServer(async (req, res) => {
     res.once('close', () => settleRequest(false));
   }
   try {
+    if (repeatedWrite(req)) return json(res, 409, { error: 'Previous write outcome unknown. Check the receipt.' });
     if (executionRouter && await executionRouter(req, res, url)) return;
     for (const r of routes) {
       if (r.method !== req.method) continue;

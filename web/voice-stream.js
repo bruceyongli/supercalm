@@ -10,7 +10,7 @@ export function nativePcmSamples(encoded) {
 }
 
 export function createPcmQueue(context, { voice, onSegment, onStarted, onEmpty } = {}) {
-  let player, stopped = false, sealed = false;
+  let player, base = 0, stopped = false, sealed = false;
   const seen = new Set(), markers = new Set();
   const announce = marker => {
     if (stopped || marker.announced) return;
@@ -23,11 +23,21 @@ export function createPcmQueue(context, { voice, onSegment, onStarted, onEmpty }
       index: marker.data.segmentIndex ?? marker.data.phrase_index ?? marker.data.index });
   };
   const queue = {
+    async write(data) {
+      if (seen.has(data.index)) return;
+      if (data.pageStart && player) {
+        await player.drained();
+        player = null; base = data.index;
+      }
+      while (!stopped && player && player.until - context.currentTime > 55)
+        await new Promise(resolve => setTimeout(resolve, 100));
+      if (!stopped) queue.push(data);
+    },
     push(data) {
       if (stopped || sealed) throw new Error('Speech queue is closed');
       if (seen.has(data.index)) return; // a resumed journal must not replay heard audio
-      player ||= new OmniAudioPlayer(context, { voice: voice || data.voice });
-      const when = player.enqueue(data);
+      player ||= new OmniAudioPlayer(context, data.streaming === 'ming-pcm16' ? {} : { voice: !voice || voice === 'auto' ? data.voice : voice });
+      const when = player.enqueue(base ? { ...data, index: data.index - base } : data);
       seen.add(data.index);
       const marker = { data, when, announced: false }; markers.add(marker);
       marker.timer = setTimeout(() => announce(marker), Math.max(0, (when - context.currentTime) * 1000));

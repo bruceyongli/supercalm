@@ -35,7 +35,6 @@ import {
 import { deliverVoiceFeedback } from './voice_delivery.js';
 import { prepareVoicePreview } from './voice_preview.js';
 import { voiceTranscriptDisposition } from '../web/voice-input.js';
-import { nativeVoice } from './tts_native.js';
 import { gatewayConversation, relayOmniConversation } from './voice_gateway.js';
 import { isRecentVoiceSession } from '../web/voice-recency.js';
 import { createVoiceControlReplay } from './voice_control_replay.js';
@@ -538,7 +537,7 @@ route('POST', '/api/voice/prepare', async (req, res) => {
     json(res, 200, { preparationId: entry.id, say: entry.say, expiresAt: entry.expiresAt,
       summary: entry.item._brief?.quick || entry.item._brief?.standard || '',
       audioUrl: `api/voice/prepared/${entry.id}/audio`, ttsSource: entry.headers['x-aios-tts-source'],
-      nativeSpeech: entry.headers['x-tts-precision'] === 'BF16', voice: entry.headers['x-tts-speaker'], segments: entry.segments || [] });
+      nativeSpeech: entry.headers['x-tts-precision'] === 'BF16', voice: decodeURIComponent(entry.headers['x-tts-speaker'] || 'auto'), segments: entry.segments || [] });
   } catch (e) { json(res, e.status || 502, { error: e.message }); }
 });
 route('GET', '/api/voice/prepared/:id/audio', (req, res, { id: preparationId }) => {
@@ -732,11 +731,10 @@ route('POST', '/api/voice/start', async (req, res) => {
   }
   if (!items.length) return json(res, 200, { voiceId: null, say: 'You have nothing waiting right now. All caught up.', done: true, listen: false });
   const config = voiceConfig();
-  const native = config.ttsEngine === 'qwen3-tts-bf16';
   const vs = { id: id('v'), items, pointer: 0, history: [], dialogue: createVoiceDialogueState(), onTheGo, sessionOnly,
-    realtime: b.realtime === true && native && config.backend === 'spark' && !config.sparkDisabled
+    realtime: b.realtime === true && config.backend === 'spark' && !config.sparkDisabled
       && getVoiceConfig().tts.primary === 'spark',
-    voice: native ? nativeVoice(config.ttsVoice) : 'Ryan', createdAt: now(), lastTouch: now() };
+    voice: 'auto', createdAt: now(), lastTouch: now() };
   const profile = vs.realtime ? await omniProfile() : null;
   const streamInput = !!(profile?.extensions?.streaming_input?.protocol === 'omni-voice-stream-v1'
     && profile.extensions.streaming_input.modes?.asr_only?.asr_only === true
@@ -819,16 +817,12 @@ route('POST', '/api/voice/turn', async (req, res) => {
     const userText = normalizeVoiceAddress(disposition.text);
     const speaker = voiceSpeakerControl(userText);
     if (speaker) {
-      const profile = await omniProfile();
-      if (!profile.tts?.ready || !profile.tts.supported_voices?.includes(speaker.voice)) {
-        return json(res, 200, { say: 'That voice is not available right now. I kept the current voice.',
-          voice: vs.voice, acceptedText: userText, done: false, listen: true, current: cur(vs), assistantControl: 'speaker-unavailable' });
-      }
-      vs.voice = speaker.voice; vs.lastSpoken = speaker.say;
-      const item = vs.items[vs.pointer];
-      try { if (item) store.addEvent(item.sessionId, 'voice-control', { control: 'speaker', voice: vs.voice, transcript: userText }); } catch {}
-      return json(res, 200, { say: speaker.say, voice: vs.voice, acceptedText: userText,
-        done: false, listen: true, current: cur(vs), assistantControl: 'speaker' });
+      const say = /[\u3400-\u9fff]/u.test(userText)
+        ? 'Ming 会根据首句自动选择音色，目前不支持手动切换。'
+        : 'Ming chooses the voice automatically from the first phrase. Manual selection is unavailable.';
+      vs.lastSpoken = say;
+      return json(res, 200, { say, voice: vs.voice, acceptedText: userText, done: false, listen: true,
+        current: cur(vs), assistantControl: 'speaker-unavailable' });
     }
     // Questions use the same live source-grounded path as opening a report. They never enter
     // the delivery reducer. Old clients keep receiving JSON answers until they reload.
@@ -1045,7 +1039,7 @@ route('POST', '/api/voice/converse', async (req, res) => {
   try {
     const evidence = await voiceEvidenceFor(item, { refresh: !b.opening });
     if (ctrl.signal.aborted || (vs.actionEpoch || 0) !== epoch || !voiceSessions.has(vs.id)) throw Object.assign(new Error('Voice conversation cancelled. Your question is kept.'), { status: 503 });
-    const payload = gatewayConversation({ item, evidence, question, history: vs.history, opening: !!b.opening, voice: vs.voice });
+    const payload = gatewayConversation({ item, evidence, question, history: vs.history, opening: !!b.opening });
     store.addEvent(item.sessionId, 'voice-conversation-start', { mode: 'realtime', opening: !!b.opening,
       question: question.slice(0, 8000), source: item._storySource, sourceNames: voiceSourceSummary(evidence.sourcePack).names });
     const out = await relayOmniConversation(payload, { res, signal: ctrl.signal, onEvent(event) {
@@ -1057,7 +1051,7 @@ route('POST', '/api/voice/converse', async (req, res) => {
     vs.history.push({ role: 'assistant', content: out.text }); trim(vs.history); touch(vs);
     const evidenceTrace = { mode: 'realtime', action: 'explain', source: item._storySource,
       sourceNames: voiceSourceSummary(evidence.sourcePack).names, question: question.slice(0, 8000), answer: out.text,
-      voice: vs.voice, model: out.actualModel, frames: out.frames };
+      voice: out.speaker, model: out.actualModel, frames: out.frames };
     store.addEvent(item.sessionId, 'voice-grounded-answer', evidenceTrace);
     res.write(`event: done\ndata: ${JSON.stringify({ text: out.text, grounded: true, sourceCount: evidence.sourcePack.sources.length,
       current: cur(vs), voice: vs.voice })}\n\n`); res.end();
@@ -1085,7 +1079,7 @@ async function runResumableConversation(vs, item, question, body, job, epoch) {
   try {
     const evidence = await voiceEvidenceFor(item, { refresh: !body.opening });
     if (ctrl.signal.aborted || (vs.actionEpoch || 0) !== epoch || !voiceSessions.has(vs.id)) throw new Error('Voice report cancelled');
-    const payload = gatewayConversation({ item, evidence, question, history: vs.history, opening: !!body.opening, voice: vs.voice });
+    const payload = gatewayConversation({ item, evidence, question, history: vs.history, opening: !!body.opening });
     store.addEvent(item.sessionId, 'voice-conversation-start', { mode: 'realtime', opening: !!body.opening, requestId: job.requestId,
       question: question.slice(0, 8000), source: item._storySource, sourceNames: voiceSourceSummary(evidence.sourcePack).names });
     const out = await relayOmniConversation(payload, { signal: ctrl.signal,
@@ -1101,7 +1095,7 @@ async function runResumableConversation(vs, item, question, body, job, epoch) {
     vs.history.push({ role: 'assistant', content: out.text }); trim(vs.history); touch(vs);
     store.addEvent(item.sessionId, 'voice-grounded-answer', { mode: 'realtime', action: 'explain', source: item._storySource,
       sourceNames: voiceSourceSummary(evidence.sourcePack).names, question: question.slice(0, 8000), answer: out.text,
-      voice: vs.voice, model: out.actualModel, frames: out.frames, requestId: job.requestId,
+      voice: out.speaker, model: out.actualModel, frames: out.frames, requestId: job.requestId,
       firstTextMs, firstAudioMs, generationMs: now() - started, upstreamTimings: job.timings });
     job.append('done', { text: out.text, grounded: true, sourceCount: evidence.sourcePack.sources.length,
       current: cur(vs), voice: vs.voice });

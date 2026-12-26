@@ -1,10 +1,9 @@
-import https from 'node:https';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { writeFile, readFile, rm, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SPARK, FFMPEG } from './config.js';
+import { FFMPEG } from './config.js';
 import { route, json, readBody } from './server.js';
 import { getSpeech, getVoiceOverride, getVoiceConfig } from './model_providers.js';
 import { transcribeCodex } from './stt_codex.js';
@@ -14,21 +13,10 @@ import { guardTranscript, sttContextPrompt, normalizeLangs } from './stt_guard.j
 import { getSession, getProject } from './store.js';
 import { omniRequest, omniProfile } from './omni_client.js';
 
-// Effective Spark connection = UI override (data/model_providers.json) merged over env (SPARK_IP/HOST),
-// read at REQUEST time so edits hot-reload without a restart. sparkEnabled() also honors the "use" mute.
-export function effectiveSpark() {
-  const o = getVoiceOverride()?.spark || {};
-  return { ip: o.ip || SPARK.ip, host: o.host || SPARK.host, port: SPARK.port };
-}
 export function sparkEnabled() {
-  // Availability is resolved by the credential-aware provider registry. IP/SNI
-  // settings apply only to explicitly selected legacy engines, not Omni.
   return !getVoiceOverride()?.sparkDisabled;
 }
 
-// Reuse TLS connections to Spark across requests (STT + TTS) so we don't pay a fresh
-// handshake each time. Measured small (~30ms) since latency is generation-bound, but free.
-const sparkAgent = new https.Agent({ keepAlive: true, maxSockets: 4 });
 const STT_POLISH_DEFAULT = /^(1|true|yes|on)$/i.test(process.env.AIOS_STT_POLISH || 'false');
 const STT_FORCE_TRANSCODE = /^(1|true|yes|on)$/i.test(process.env.AIOS_STT_TRANSCODE || 'false');
 
@@ -53,45 +41,6 @@ async function toWav(audio, ext) {
   } finally {
     rm(dir, { recursive: true, force: true }).catch(() => {});
   }
-}
-
-// Spark dictation is tailnet-only and MagicDNS does not resolve on host, so we
-// connect to the IP while overriding SNI + Host so the Tailscale-Serve TLS cert
-// and vhost routing match. rejectUnauthorized stays on (cert is valid for SPARK.host).
-export function sparkRequest(method, path, { body, contentType, timeout = 60000, headers: extraHeaders = {}, signal, maxBytes = 16000000, onChunk } = {}) {
-  const spark = effectiveSpark();
-  return new Promise((resolve, reject) => {
-    const headers = { ...extraHeaders, Host: spark.host };
-    if (body) {
-      headers['content-type'] = contentType;
-      headers['content-length'] = body.length;
-    }
-    const req = https.request(
-      { host: spark.ip, port: spark.port, path, method, servername: spark.host, headers, timeout, agent: sparkAgent },
-      (res) => {
-        const chunks = []; let size = 0;
-        res.on('data', (c) => {
-          size += c.length;
-          if (size > maxBytes) return req.destroy(new Error('spark response exceeds limit'));
-          if (onChunk && res.statusCode === 200) {
-            try { onChunk(c, res); } catch (error) { req.destroy(error); }
-          } else chunks.push(c);
-        });
-        res.on('error', reject);
-        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers || {}, body: Buffer.concat(chunks) }));
-      }
-    );
-    req.on('error', reject);
-    const abort = () => req.destroy(new Error('spark request aborted'));
-    if (signal) {
-      signal.addEventListener('abort', abort, { once: true });
-      req.on('close', () => signal.removeEventListener('abort', abort));
-      if (signal.aborted) abort();
-    }
-    req.on('timeout', () => req.destroy(new Error('spark request timed out')));
-    if (body) req.write(body);
-    req.end();
-  });
 }
 
 function extFor(ct = '') {
@@ -124,8 +73,9 @@ function boolQuery(req, name, fallback) {
   return /^(1|true|yes|on)$/i.test(value);
 }
 
-async function transcribeWithSpark({ audio, contentType, language, polish, prompt }) {
+async function transcribeWithSpark({ audio, contentType, language, polish, prompt, signal }) {
   const ext = extFor(contentType);
+  // The file upload endpoint keeps this compatibility alias. Streaming ASR selects Nano via omni-voice.
   const fields = { model: 'openai/whisper-large-v3-turbo', language, polish: String(polish), response_format: 'json' };
   if (prompt) fields.prompt = prompt; // Whisper biasing prompt (context grounding); ignored if Spark predates it
   const { body, contentType: multipartType } = buildMultipart(
@@ -135,7 +85,7 @@ async function transcribeWithSpark({ audio, contentType, language, polish, promp
     `speech.${ext}`,
     baseContentType(contentType) || 'application/octet-stream'
   );
-  return omniRequest('POST', '/audio/transcriptions', { body, contentType: multipartType });
+  return omniRequest('POST', '/audio/transcriptions', { body, contentType: multipartType, signal });
 }
 
 // OpenAI-compatible speech provider (Settings → Voice): the no-Spark STT path. Same multipart
@@ -166,7 +116,8 @@ route('POST', '/api/transcribe', async (req, res) => {
   let language = url.searchParams.get('language') || 'auto';
   const polish = boolQuery(req, 'polish', STT_POLISH_DEFAULT);
   const agentHint = normalizeAgentHint(url.searchParams.get('agent'));
-  const forceProvider = url.searchParams.get('backend') === 'provider'; // ops/test flag → force cloud
+  const backend = url.searchParams.get('backend');
+  const forced = backend === 'provider' ? 'cloud' : backend === 'spark' ? 'spark' : null;
   // Operator 2026-08-12 ("what the heck kind of language … it's not actually read the context"):
   // dictation is grounded in the operator's languages + the real session/project context, and every
   // backend's output goes through guardTranscript before it can become a task/reply/title.
@@ -205,9 +156,9 @@ route('POST', '/api/transcribe', async (req, res) => {
   const speech = getSpeech({ redact: false });
   const avail = availabilityMap(await voiceProviders());
   const cfg = getVoiceConfig();
-  // ?backend=provider forces cloud (ops/test flag) and must NOT be overridden by the chain.
-  const candidates = forceProvider
-    ? (avail.cloud?.available ? ['cloud'] : [])
+  // Diagnostics exercise only the provider being tested, regardless of the saved chain.
+  const candidates = forced
+    ? (avail[forced]?.available ? [forced] : [])
     : resolveChain({ capability: 'stt', primary: cfg.stt.primary, fallbacks: cfg.stt.fallbacks, avail, agentHint });
   if (!candidates.length) {
     return json(res, 502, { error: 'no speech-to-text available — sign in to Codex, enable Spark, add a cloud provider in Settings → Voice, or use on-device dictation' });
@@ -233,7 +184,7 @@ route('POST', '/api/transcribe', async (req, res) => {
         return finish({ text, raw_text: text, polished_text: '', language, polish, transcoded: true, backend: 'codex' });
       }
       if (name === 'spark') {
-        const out = await runSpark({ audio, ct, language, polish, prompt, getWav });
+        const out = await runSpark({ audio, ct, language, polish, prompt, getWav, signal: ctrl.signal });
         if (out) return finish(out);
         errors.push('spark: no result');
       } else if (name === 'cloud') {
@@ -252,13 +203,13 @@ route('POST', '/api/transcribe', async (req, res) => {
 
 // Spark candidate: direct if it accepts the container, else transcode; returns the normalized response
 // object or null (caller falls through). Throws only on a hard error worth logging.
-async function runSpark({ audio, ct, language, polish, prompt, getWav }) {
+async function runSpark({ audio, ct, language, polish, prompt, getWav, signal }) {
   let r = null;
-  if (!STT_FORCE_TRANSCODE && sparkAcceptsAudio(ct)) r = await transcribeWithSpark({ audio, contentType: ct, language, polish, prompt });
+  if (!STT_FORCE_TRANSCODE && sparkAcceptsAudio(ct)) r = await transcribeWithSpark({ audio, contentType: ct, language, polish, prompt, signal });
   let transcoded = false;
-  if (!r || r.status >= 400) {
+  if (!r || [400, 415, 422].includes(r.status)) {
     if (r && r.status >= 400) console.error('[aios] spark direct failed:', r.status, r.body.toString('utf8').slice(0, 180));
-    r = await transcribeWithSpark({ audio: await getWav(), contentType: 'audio/wav', language, polish, prompt });
+    r = await transcribeWithSpark({ audio: await getWav(), contentType: 'audio/wav', language, polish, prompt, signal });
     transcoded = true;
   }
   if (r.status >= 400) { console.error('[aios] spark transcode failed:', r.status); return null; }
@@ -289,6 +240,7 @@ function normalizeSttPayload(txt, { backend, language, polish, transcoded }) {
     polished_text: payload.polished_text || '',
     language: payload.language || language,
     timings: payload.timings || undefined,
+    model: payload.model || undefined,
     polish,
     transcoded,
     backend,
@@ -314,7 +266,7 @@ route('GET', '/api/voice/state', async (req, res) => {
 // Diagnostics: confirm Supercalm -> Spark reachability.
 route('GET', '/api/spark/health', async (req, res) => {
   const profile = await omniProfile();
-  json(res, 200, { status: profile.tts?.health?.state === 'unknown' ? 503 : 200,
+  json(res, 200, { status: profile.asr?.ready && profile.tts?.ready && profile.llm?.ready ? 200 : 503,
     via: 'authenticated loopback proxy', profile });
 });
 

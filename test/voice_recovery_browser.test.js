@@ -5,7 +5,7 @@ import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createVoiceControlReplay } from '../src/voice_control_replay.js';
-import { wavFromPcm, NATIVE_TTS_MODEL } from '../src/tts_native.js';
+import { wavFromPcm } from '../src/tts_native.js';
 
 // Real browser voice loop, PCM player, UI and acknowledgement ledger; only hardware and endpoints
 // are private fixtures. No live sessions, agent messages, Spark GPU work or screenshots.
@@ -131,7 +131,7 @@ try {
     for (let i = 0; i < samples.length - 1; i++) if (samples[i] <= 0 && samples[i + 1] > 0) crossings++;
     queue.stop(); analyser.disconnect(); await context.close();
     return crossings * context.sampleRate / samples.length;
-  }, { index: 0, audio: wavFromPcm(tone).toString('base64'), model: NATIVE_TTS_MODEL, engine: 'qwen', backend: 'faster-ggml',
+  }, { index: 0, audio: wavFromPcm(tone).toString('base64'), model: 'Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice', engine: 'qwen', backend: 'faster-ggml',
     precision: 'BF16', streaming: 'native-pcm-frames', voice: 'Ryan', prosody_profile: 'steady-v3',
     phrase_index: 0, frame_index: 0, native_startup_one_frames: 2 });
   assert.ok(Math.abs(pitch - 440) < 10, `real WebAudio must retain 440Hz, not the sped-up 770Hz voice (${pitch})`);

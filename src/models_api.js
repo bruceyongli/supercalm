@@ -3,19 +3,19 @@
 // registered before any :id patterns (router matches in registration order).
 
 import { route, json } from './server.js';
-import { listProviders, getProvider, upsertProvider, deleteProvider, probeProvider, PROVIDER_KINDS, getSpeech, setSpeech, clearSpeech, probeSpeech, listBuiltinProviders, setBuiltinEnabled, getVoiceOverride, setVoiceOverride, clearVoiceOverride, getVoiceConfig, setVoiceConfig } from './model_providers.js';
+import { listProviders, getProvider, upsertProvider, deleteProvider, probeProvider, PROVIDER_KINDS, getSpeech, setSpeech, clearSpeech, probeSpeech, listBuiltinProviders, setBuiltinEnabled, setVoiceOverride, clearVoiceOverride, getVoiceConfig, setVoiceConfig } from './model_providers.js';
 import { currentProviders, listProxyModels } from './model_catalog.js';
 import { pricingStatus, refreshPrices, clearPricing, SUPERCALM_PRICES_URL } from './pricing.js';
 import { bus } from './bus.js';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-import { DATA_DIR, SPARK } from './config.js';
+import { DATA_DIR } from './config.js';
 import { voiceConfig } from './tts.js';
-import { effectiveSpark, sparkEnabled } from './spark.js';
+import { sparkEnabled } from './spark.js';
 import { db } from './store.js';
 import { nativeVoice } from './tts_native.js';
-import { omniProfile, omniConfigured } from './omni_client.js';
+import { omniConfigured } from './omni_client.js';
 
 function readBody(req) {
   return new Promise((resolve) => { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => resolve(b)); req.on('error', () => resolve('')); });
@@ -27,22 +27,19 @@ async function bodyJson(req) {
 route('GET', '/api/models/providers', async (req, res) => {
   // builtin = the local proxy fleet presented as provider rows (operator: one section, one mental
   // model — subscription auth up top, every model ENDPOINT lives here). Live-derived, key auto.
+  const configured = await omniConfigured();
   const byProxy = {};
   for (const m of listProxyModels({ includeImages: true })) (byProxy[m.provider] = byProxy[m.provider] || []).push(m.id); // entries key the proxy as .provider
   json(res, 200, {
     ok: true, kinds: PROVIDER_KINDS, providers: listProviders(),
     builtin: listBuiltinProviders(currentProviders(), byProxy),
-    speech: getSpeech(), spark_configured: await omniConfigured(),
+    speech: getSpeech(), spark_configured: configured,
     spark: (() => {
-      const eff = effectiveSpark(); const vc = voiceConfig(); const overridden = Object.keys(getVoiceOverride()?.spark || {});
-      // Editor prefills the EFFECTIVE config (env or override) so "the info is there" (operator) — the
-      // Settings page is authenticated + it's the operator's own infra. `overridden` tells the UI which
-      // fields are a saved override vs inherited from data/aios.env (per-field FROM ENV / OVERRIDDEN badge).
-      return { configured: !!eff.ip, enabled: sparkEnabled(), envHost: SPARK.host, host: eff.host,
-        ip: eff.ip, port: eff.port,
-        sttModel: getSpeech()?.stt_model || 'whisper-1', ttsEngine: vc.ttsEngine, ttsVoice: vc.ttsVoice, ttsInstruct: vc.ttsInstruct,
+      const vc = voiceConfig();
+      return { configured, enabled: sparkEnabled(), sttModel: 'FunAudioLLM/Fun-ASR-Nano-2512',
+        ttsEngine: vc.ttsEngine, ttsVoice: vc.ttsVoice,
         localTtsPort: vc.localTtsPort, localVoice: vc.localVoice, backend: vc.backend,
-        transport: 'authenticated-loopback-proxy', source: overridden.length ? 'override' : 'env', overridden };
+        transport: 'authenticated-loopback-proxy', source: 'omni' };
     })(),
     pricing: { ...pricingStatus(), suggested_url: SUPERCALM_PRICES_URL },
   });
@@ -115,19 +112,13 @@ route('DELETE', '/api/models/speech', (req, res) => {
   return json(res, 200, { ok: true });
 });
 
-// Voice override — edit the ACTIVE Spark config (host/engine/voice/instructions) or mute it ("use"),
-// hot-reloaded over the env defaults. DELETE clears the override → reverts to data/aios.env.
+// Preserve the provider mute switch. Engine and speaker are controlled by Omni.
 route('POST', '/api/models/voice', async (req, res) => {
   const b = await bodyJson(req);
   try {
-    const engine = b.ttsEngine || voiceConfig().ttsEngine;
-    if (['qwen3-tts-bf16', 'qwen3-tts', 'native'].includes(engine) && b.ttsVoice) {
-      const voice = nativeVoice(b.ttsVoice);
-      const profile = await omniProfile();
-      if (!profile.tts?.ready || !profile.tts.supported_voices?.includes(voice)
-        || profile.tts.voice_catalog?.some(row => row.id === voice && row.available === false)) {
-        throw new Error('This voice is not currently available from Omni. Your settings were kept.');
-      }
+    if (b.ttsVoice) nativeVoice(b.ttsVoice);
+    if (b.ip || b.host || b.ttsInstruct || (b.ttsEngine && b.ttsEngine !== 'ming')) {
+      throw new Error('Omni manages the endpoint, model and delivery settings.');
     }
     const ov = setVoiceOverride(b);
     bus.emit('changed');

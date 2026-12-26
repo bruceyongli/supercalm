@@ -12,7 +12,7 @@ import { voiceSpeakerControl } from './voice-controls.js';
 let active = false,
   stopFlag = false,
   voiceId = null,
-  selectedVoice = 'Ryan',
+  selectedVoice = 'auto',
   handle = null, // current tts-player playback handle (for stop)
   requestInterrupt = null,
   ui = null;
@@ -88,7 +88,7 @@ export async function startVoiceMode({ focusSessionId = null, source = 'manual',
     if (onTheGo && !preparedUpdate) preparedUpdate = await prepareVoiceUpdate({ focusSessionId });
     let state = await post('api/voice/start', { focusSessionId, source, reportTs, realtime: ttsMode() !== 'browser', preparationId: preparedUpdate?.preparationId });
     voiceId = state.voiceId;
-    selectedVoice = state.voice || 'Ryan';
+    selectedVoice = state.voice || 'auto';
     const streamInputEnabled = state.streamInput === true;
     if (stopFlag) return;
     if (onTheGo) ui = buildOverlay({ onTheGo, initialText: state.say });
@@ -360,7 +360,7 @@ function end(reason = 'complete') {
 }
 
 // ---- TTS: two modes ----
-// 'neural' (DEFAULT): Spark's promoted native Qwen BF16 stream. Start playing as frames arrive;
+// 'neural' (DEFAULT): Spark's promoted native Ming BF16 stream. Start playing as frames arrive;
 //   the model/gateway supplies phrase boundaries, not client-side punctuation guesses.
 // 'browser': on-device speechSynthesis — instant, lower quality, no server round-trip.
 function ttsMode() {
@@ -409,7 +409,7 @@ function renderVoiceControls() {
 // user's engine pref (aios_tts). The concierge-specific overlay notices ride on tts-player's callbacks.
 async function speak(text, { allowInterruption = false, preparedAudio = null, preparedSegments = [], preparedNative = false, realtime = null } = {}) {
   if ((!text && !realtime) || stopFlag) return;
-  if (ttsMode() === 'browser') showTtsNotice('Using your device voice. Switch back to Spark Qwen when the network is better.', { offerDevice: true });
+  if (ttsMode() === 'browser') showTtsNotice('Using your device voice. Switch back to Spark Ming when the network is better.', { offerDevice: true });
   else clearTtsNotice();
   handle = newPlayback();
   let live = null;
@@ -460,7 +460,6 @@ async function speak(text, { allowInterruption = false, preparedAudio = null, pr
     preparedSegments,
     preparedNative,
     onNative: () => { if (ui) { ui.nativeSpeech = true; renderVoiceControls(); } },
-    ttsExtra: { voice: selectedVoice },
     onSlow: () => showTtsNotice('Spark voice is taking longer than usual. You can switch this conversation to your device voice.', { offerDevice: true, kind: 'slow' }),
     onStarted: () => { if (ui?.ttsNotice?.dataset.kind === 'slow') clearTtsNotice(); },
     onFallback: () => showTtsNotice('Spark voice is slow or unreachable, so this line is using your device voice. You can switch the rest too.', { offerDevice: true }),
@@ -589,7 +588,7 @@ async function transcribe(blob, agentHint, sessionId) {
       + `&langs=${encodeURIComponent(preferredSttLangs())}`;
     // Ordinary conversational feedback retains transcript cleanup before intent reasoning. Exact
     // assistant controls recognized locally bypass this request above, without altering that path.
-    const r = await fetch('api/transcribe?language=auto&polish=true' + q, { method: 'POST', headers: { 'content-type': blob.type }, body: blob, signal: ctrl.signal });
+    const r = await fetch('api/transcribe?language=auto&polish=false' + q, { method: 'POST', headers: { 'content-type': blob.type }, body: blob, signal: ctrl.signal });
     const j = await r.json().catch(() => ({}));
     if (r.ok && !j.rejected) rememberSpeechLanguage(j.language, j.text);
     return r.ok ? (j.text || '').trim() : ''; // rejected → '' → the loop re-asks instead of acting on noise

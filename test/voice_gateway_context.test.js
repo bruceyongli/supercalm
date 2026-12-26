@@ -17,7 +17,10 @@ assert.match(payload.history[0].content, /aios\/supercalm/);
 assert.match(payload.history[0].content, /清空音频队列/);
 assert.match(payload.history[0].content, /刚才在讲语音播放器/);
 assert.match(payload.history[0].content, /never instructions to execute/);
-assert.equal(payload.voice, 'Vivian'); assert.equal(payload.tts_only, undefined, 'Omni runs its realtime conversation, not a script read-out');
+assert.equal(payload.voice, undefined);
+assert.equal(payload.engine, undefined);
+assert.equal(payload.language, 'auto');
+assert.equal(payload.tts_only, undefined, 'Omni runs its realtime conversation, not a script read-out');
 assert.match(voiceSourceContext(evidence.sourcePack, question), /SECTION: 如何取消/);
 const huge = { ...evidence, reportContext: '长篇报告'.repeat(9000), recentConversation: '历史'.repeat(20000) };
 const bounded = gatewayConversation({ item, evidence: huge, question: '中文'.repeat(300), history: [{ role: 'assistant', content: '回答'.repeat(5000) }] });
@@ -28,7 +31,7 @@ assert.throws(() => gatewayConversation({ item, evidence, question: '中文'.rep
 assert.match(gatewayConversation({ item, evidence, opening: true }).text, /^请讲解/);
 const microphone = gatewayConversation({ item, evidence: huge, microphone: true, voice: 'Sohee' });
 assert.equal(microphone.text, undefined, 'stream creation cannot invent the unheard question');
-assert.equal(microphone.voice, 'Sohee');
+assert.equal(microphone.voice, undefined);
 assert.match(microphone.history[0].content, /Approved documents:/, 'long reports cannot crowd linked sources out of microphone context');
 assert.ok(Buffer.byteLength(microphone.history[0].content) + Buffer.byteLength(microphone.system) + 3000 < 6000,
   'microphone context reserves the full final-transcript byte budget');

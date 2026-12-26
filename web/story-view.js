@@ -556,7 +556,10 @@ async function listenInline(button) {
       if (audio.src.startsWith('blob:')) URL.revokeObjectURL(audio.src);
       audio.src = URL.createObjectURL(blob);
       audio.hidden = false;
-      audio.playbackRate = Number(speed.value);
+      const natural = response.headers.get('x-tts-engine') === 'ming';
+      speed.hidden = natural;
+      audio.playbackRate = natural ? 1 : Number(speed.value);
+      audio.onratechange = () => { if (natural && audio.playbackRate !== 1) audio.playbackRate = 1; };
       status.textContent = parts.length > 1 ? 'Part ' + (index+1) + ' of ' + parts.length : '';
       audio.onended = () => { if (index+1 < parts.length) play(index+1).catch(fail); };
       try { await audio.play(); }

@@ -275,7 +275,7 @@ function speakStream(text, h, extra = {}, onSlow, onSegment, onPartial, live = {
           if (live.path && ['metadata', 'text', 'audio', 'stage', 'generation_done', 'done'].includes(event)) {
             clearTimeout(cap); cap = setTimeout(expire, capMs);
           }
-          if (event === 'metadata' && data.transport === 'native-pcm-frames') { native = true; live.onNative?.(); }
+          if (event === 'metadata' && ['ming-pcm16', 'native-pcm-frames'].includes(data.transport)) { native = true; live.onNative?.(); }
           else if (event === 'audio') {
             native = true;
             if (!pcmQueue) {
@@ -288,7 +288,7 @@ function speakStream(text, h, extra = {}, onSlow, onSegment, onPartial, live = {
                 onStarted: () => { if (!played) live.onStarted?.(); played = 1; }, onEmpty: () => { if (readingDone) finish(); } });
               h.setRate = value => pcmQueue.setRate(value);
             }
-            pcmQueue.push(data);
+            await pcmQueue.write(data);
           } else if (event === 'text') {
             live.onText?.(String(data.delta || ''));
           } else if (event === 'chunk' && data.audio_base64) {

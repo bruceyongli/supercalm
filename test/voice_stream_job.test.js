@@ -16,9 +16,9 @@ const ctrl = new AbortController(), job = createVoiceStreamJob({ controller: ctr
 const text = 'The exact voice samples must survive compression.';
 const pcm = Buffer.alloc(48000);
 for (let i = 0; i < 24000; i++) pcm.writeInt16LE(Math.round(10000 * Math.sin(i * Math.PI * 2 * 331 / 24000)), i * 2);
-job.append('metadata', { transport: 'native-pcm-frames' }); job.append('text', { delta: text });
-job.append('audio', { index: 0, audio: wavFromPcm(pcm).toString('base64'), model: NATIVE_TTS_MODEL, precision: 'BF16',
-  backend: 'faster-ggml', streaming: 'native-pcm-frames', engine: 'qwen', voice: 'Vivian', prosody_profile: 'steady-v3', text });
+job.append('metadata', { transport: 'ming-pcm16' }); job.append('text', { delta: text });
+job.append('audio', { index: 0, audio: pcm.toString('base64'), model: NATIVE_TTS_MODEL, precision: 'BF16',
+  backend: 'gb10-cuda', streaming: 'ming-pcm16', sample_rate: 44100, engine: 'ming', voice: 'US_Emma', text });
 job.append('done', { text });
 assert.throws(() => job.attach({}, { after: 99 }), /cursor/);
 const incremental = createVoiceStreamJob({ controller: new AbortController() });
@@ -37,7 +37,7 @@ try {
   const raw = await get('identity'), zipped = await get('gzip');
   assert.equal(zipped.headers['content-encoding'], 'gzip');
   assert.deepEqual(gunzipSync(zipped.body), raw.body);
-  assert.deepEqual(nativeSpeechFromSse(gunzipSync(zipped.body), null, { voice: 'Vivian' }).audio, wavFromPcm(pcm),
+  assert.deepEqual(nativeSpeechFromSse(gunzipSync(zipped.body), null).audio, wavFromPcm(pcm, 44100),
     'lossless wire compression does not change pitch, samples or speaker');
   assert.ok(zipped.body.length < raw.body.length * .8, 'compression removes substantial PCM/Base64/protocol overhead');
   await new Promise((resolve, reject) => {

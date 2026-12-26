@@ -138,7 +138,27 @@ export function voiceApiBase(pathname) {
   return /^\/(?:voice\/)?experiment\/?$/.test(pathname) ? '/voice/experiment' : '/voice';
 }
 
-export function playbackStart(currentTime, queuedUntil, data) {
+// Keep one instance per playback queue. Raise the next reserve after a
+// near-underrun, then shorten it gradually after clean replies.
+export function createPlaybackScheduler() {
+  let reserve = .30, observed = false, margin = Infinity;
+  return (currentTime, queuedUntil, data) => {
+    if (!Number.isFinite(currentTime) || !Number.isFinite(queuedUntil) || currentTime < 0 || queuedUntil < 0)
+      throw new Error('Invalid playback clock.');
+    const native = data.streaming === 'native-pcm-frames' && data.backend === 'faster-ggml';
+    if (native && data.frame_index === 0 && data.phrase_index === 0) {
+      if (observed) reserve = margin < .08 ? Math.min(.60, reserve + .15) : Math.max(.30, reserve - .05);
+      observed = false;
+      margin = Infinity;
+    } else if (native && data.frame_index > 0 && data.phrase_index === 0) {
+      observed = true;
+      margin = Math.min(margin, queuedUntil - currentTime - .03);
+    }
+    return playbackStart(currentTime, queuedUntil, data, reserve);
+  };
+}
+
+export function playbackStart(currentTime, queuedUntil, data, reserve = .60) {
   if (![currentTime, queuedUntil].every(value => Number.isFinite(value) && value >= 0))
     throw new Error('Invalid playback clock.');
   // The native decoder ramps up after its tiny first packet. Hold only each
@@ -146,9 +166,9 @@ export function playbackStart(currentTime, queuedUntil, data) {
   // This changes scheduling, never PCM, speech rate, gain or source silence.
   const nativeFirst = data.streaming === 'native-pcm-frames' && data.backend === 'faster-ggml' && data.frame_index === 0;
   // The accepted BF16 codec emits a tiny first packet before its larger ramp
-  // packets. A 600 ms first-phrase reserve bridges the reviewed warm ramp without changing
+  // packets. The shared default is 600 ms. Adaptive queues start at 300 ms without changing
   // PCM, rate or voice. Later phrases reuse already queued audio, or 450 ms.
   const earlyFirst = nativeFirst && data.phrase_index === 0 && data.precision === 'BF16'
     && data.native_startup_one_frames === 2;
-  return Math.max(currentTime + (earlyFirst ? .60 : nativeFirst ? .45 : .03), queuedUntil);
+  return Math.max(currentTime + (earlyFirst ? Math.max(.30, Math.min(.60, reserve)) : nativeFirst ? .45 : .03), queuedUntil);
 }

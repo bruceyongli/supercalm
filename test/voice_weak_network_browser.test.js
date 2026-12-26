@@ -5,7 +5,7 @@ import { resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createVoiceStreamJob } from '../src/voice_stream_job.js';
-import { wavFromPcm, NATIVE_TTS_MODEL } from '../src/tts_native.js';
+import { NATIVE_TTS_MODEL } from '../src/tts_native.js';
 import { createVoiceDialogueState, resolveVoiceTurn } from '../src/voice_turn.js';
 
 // Production PCM player + resumable/gzip journal under mobile bandwidth, a dropped connection,
@@ -17,10 +17,10 @@ const reviewTurns = []; let reviewContinues = 0, receiptErrors = 0;
 const first = 'The connection can recover without repeating the report. ';
 const second = 'Your feedback stays with this project.';
 const pcm = Buffer.alloc(48000);
-for (let i = 0; i < 24000; i++) pcm.writeInt16LE(Math.round(12000 * Math.sin(i * Math.PI * 2 * (210 + i / 1500) / 24000)), i * 2);
-const frame = index => ({ index, audio: wavFromPcm(pcm).toString('base64'), model: NATIVE_TTS_MODEL,
-  engine: 'qwen', precision: 'BF16', backend: 'faster-ggml', voice: 'Ryan', prosody_profile: 'steady-v3',
-  streaming: 'native-pcm-frames', segmentIndex: index ? 1 : 0, text: index === 0 ? first : index === 2 ? second : '' });
+for (let i = 0; i < 24000; i++) pcm.writeInt16LE(Math.round(12000 * Math.sin(i * Math.PI * 2 * (210 + i / 1500) / 44100)), i * 2);
+const frame = index => ({ index, audio: pcm.toString('base64'), model: NATIVE_TTS_MODEL,
+  engine: 'ming', precision: 'BF16', backend: 'gb10-cuda', voice: 'US_Emma', sample_rate: 44100,
+  streaming: 'ming-pcm16', segmentIndex: index ? 1 : 0, text: index === 0 ? first : index === 2 ? second : '' });
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://fixture');
   if (url.pathname === '/aios/harness') {
@@ -29,14 +29,14 @@ const server = createServer(async (req, res) => {
       const v=await import('./voicemode.js');window.__ready=true;document.querySelector('#assistant').onclick=()=>{window.__assistant=v.startVoiceMode({focusSessionId:'private'});};
       document.querySelector('#review').onclick=()=>{window.__review=v.startVoiceMode({source:'fixture-review-later'});};
       document.querySelector('#play').onclick=()=>{p.unlockAudio();window.__phrases=[];window.__text='';window.__reconnects=0;window.__partial=0;
-      window.__h=p.newPlayback();window.__run=p.speakConversation(window.__h,{voiceId:'private',voice:'Ryan',opening:true,
+      window.__h=p.newPlayback();window.__run=p.speakConversation(window.__h,{voiceId:'private',voice:'auto',opening:true,
       onText:delta=>window.__text+=delta,onSegment:p=>window.__phrases.push(p.text),onPartial:()=>window.__partial++,
       onReconnecting:()=>window.__reconnects++}).then(result=>window.__result=result);};</script>`); return;
   }
   if (url.pathname === '/aios/api/tts/stream') {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const b = JSON.parse(raw); res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.write('event: metadata\ndata: {"transport":"native-pcm-frames"}\n\n');
+    res.write('event: metadata\ndata: {"transport":"ming-pcm16"}\n\n');
     if (b.text.startsWith('好，收到')) { receiptErrors++; res.end('event: error\ndata: {"detail":"Fixture receipt audio unavailable"}\n\n'); }
     else res.end(`event: audio\ndata: ${JSON.stringify({ ...frame(0), text: b.text })}\n\nevent: done\ndata: ${JSON.stringify({ text: b.text })}\n\n`);
     return;
@@ -76,7 +76,7 @@ const server = createServer(async (req, res) => {
       if (b.voiceId === 'partial') partialGenerations++; else generations++;
       job = createVoiceStreamJob({ requestId: b.requestId, controller: new AbortController(), orphanMs: 4000 });
       jobs.set(b.requestId, job);
-      job.append('metadata', { transport: 'native-pcm-frames', voice: 'Ryan' });
+      job.append('metadata', { transport: 'ming-pcm16', voice: 'auto' });
       job.append('text', { delta: first });
       if (b.voiceId === 'partial') {
         job.append('audio', frame(0));

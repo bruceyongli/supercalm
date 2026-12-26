@@ -34,10 +34,26 @@ export function decodeSpeechPCM(encoded, context) {
   return buffer;
 }
 
+export function decodeMingPCM(data, context) {
+  if (data.engine!=='ming' || data.backend!=='gb10-cuda' || data.precision!=='BF16' ||
+      data.streaming!=='ming-pcm16' || data.sample_rate!==44100 ||
+      data.model!=='inclusionAI/Ming-3.0-tts-0.5B' || !['灵小柔','US_Emma'].includes(data.voice) ||
+      typeof data.audio!=='string' || data.audio.length>117600) throw Error('Unexpected Ming audio identity');
+  const bytes=fromBase64(data.audio);
+  if (!bytes.byteLength || bytes.byteLength>88200 || bytes.byteLength%2) throw Error('Invalid Ming PCM');
+  const view=new DataView(bytes), audio=context.createBuffer(1,bytes.byteLength/2,44100);
+  const channel=audio.getChannelData(0);
+  for(let i=0;i<channel.length;i++) channel[i]=view.getInt16(2*i,true)/32768;
+  return audio;
+}
+
 export class OmniAudioPlayer {
-  constructor(context, {voice='Ryan'}={}) {
+  constructor(context, {voice='Ryan',deliveryProfile}={}) {
     if (!SUPPORTED_VOICES.includes(voice)) throw Error('Choose a fixed supported voice');
+    if (deliveryProfile!==undefined && (!['standard-v3','vivian-warm-v1'].includes(deliveryProfile)
+        || (deliveryProfile==='vivian-warm-v1' && voice!=='Vivian'))) throw Error('Unsupported voice delivery');
     this.context=context; this.voice=voice; this.nodes=new Set(); this.waiters=[];
+    this.expectedDelivery=deliveryProfile;
     this.index=0; this.until=0; this.identity=null;
   }
   begin() {
@@ -45,12 +61,29 @@ export class OmniAudioPlayer {
     this.index=0; this.until=0; this.identity=null;
   }
   enqueue(data) {
+    if (data.streaming==='ming-pcm16') {
+      const identity='ming:'+data.voice;
+      if (data.index!==this.index || (this.identity!==null && this.identity!==identity))
+        throw Error('Speech identity/order changed; no fallback');
+      const audio=decodeMingPCM(data,this.context);
+      this.identity=identity;
+      return this.play(audio, Math.max(this.until,this.context.currentTime+(this.index ? .025 : .42)));
+    }
     if (data.index!==this.index || data.voice!==this.voice || data.model!==MODEL
         || data.prosody_profile!=='steady-v3' || data.backend!=='faster-ggml' || data.precision!=='BF16'
         || data.streaming!=='native-pcm-frames') throw Error('Speech identity/order changed; no fallback');
-    if (this.context.state!=='running') throw Error('Unlock audio with a user gesture before starting speech');
+    const delivery=data.delivery_profile??'standard-v3';
+    if (!['standard-v3','vivian-warm-v1'].includes(delivery)
+        || (delivery==='vivian-warm-v1' && this.voice!=='Vivian')
+        || (this.expectedDelivery!==undefined && this.expectedDelivery!==delivery)
+        || (this.identity!==null && this.identity!==delivery)) throw Error('Voice delivery changed; no fallback');
+    this.identity=delivery;
     const audio=decodeSpeechPCM(data.audio,this.context);
     const when=playbackStart(this.context.currentTime,this.until,data);
+    return this.play(audio,when);
+  }
+  play(audio,when) {
+    if (this.context.state!=='running') throw Error('Unlock audio with a user gesture before starting speech');
     if (when+audio.duration-this.context.currentTime>60) throw Error('Speech playback backpressure');
     const node=this.context.createBufferSource();
     node.buffer=audio; node.playbackRate.value=1; node.connect(this.context.destination);
@@ -105,11 +138,12 @@ export async function consumeSpeech(response, {player,onEvent=()=>{},isCurrent=(
 }
 
 export class OmniSpeechClient {
-  constructor({context,voice='Ryan',character,appId,turnUrl='/voice/api/turn',sessionUrl='/voice/api/speech/sessions',
+  constructor({context,voice='Ryan',deliveryProfile,character,appId,turnUrl='/voice/api/turn',sessionUrl='/voice/api/speech/sessions',
                headers={'X-Voice-Demo':'1'},onEvent=()=>{},onError=()=>{},fetcher=globalThis.fetch}={}) {
     if (!/^[\w.-]{1,64}$/.test(appId||'')) throw Error('Use a non-personal appId');
     Object.assign(this,{voice,appId,turnUrl,sessionUrl,headers,onEvent,onError,fetcher});
-    this.player=new OmniAudioPlayer(context,{voice});
+    this.player=new OmniAudioPlayer(context,{voice,deliveryProfile});
+    Object.defineProperty(this,'deliveryProfile',{value:deliveryProfile,writable:false});
     // Snapshot and lock the persona for this client's conversation, not each
     // sentence. The server validates bounds; only respond() sends it to LLM.
     if(character!==undefined && (!character || typeof character!=='object' || Array.isArray(character)
@@ -143,7 +177,8 @@ export class OmniSpeechClient {
     const epoch=this.epoch;
     try {
       const response=await this.request(this.turnUrl,'POST',{
-        ...input,model:'omni-voice',voice:this.voice,app_id:this.appId});
+        ...input,model:'omni-voice',voice:this.voice,app_id:this.appId,
+        ...(this.deliveryProfile===undefined?{}:{delivery_profile:this.deliveryProfile})});
       if(epoch!==this.epoch)throw Error('Speech cancelled');
       const done=await consumeSpeech(response,{player:this.player,onEvent:this.onEvent,isCurrent:()=>epoch===this.epoch});
       if (epoch!==this.epoch) throw Error('Speech cancelled');
@@ -155,7 +190,8 @@ export class OmniSpeechClient {
     this.begin();
     const epoch=this.epoch;
     try {
-      const r=await this.request(this.sessionUrl,'POST',{model:'omni-voice',voice:this.voice,app_id:this.appId});
+      const r=await this.request(this.sessionUrl,'POST',{model:'omni-voice',voice:this.voice,app_id:this.appId,
+        ...(this.deliveryProfile===undefined?{}:{delivery_profile:this.deliveryProfile})});
       const s=await r.json();
       if(epoch!==this.epoch)throw Error('Speech cancelled');
       if (s.protocol!==SPEECH_PROTOCOL || !/^[a-f0-9]{32}$/.test(s.session_id) || s.voice!==this.voice)

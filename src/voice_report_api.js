@@ -51,20 +51,13 @@ const waitBudget = () => new Promise((resolve) => {
 // Report-specific delivery hints for TTS engines that support speaking instructions. An explicit
 // operator env override wins; Kokoro safely ignores the hint.
 function ttsHints(level) {
-  const engine = process.env.AIOS_TTS_REPORT_ENGINE || '';
-  const voice = process.env.AIOS_TTS_REPORT_VOICE || '';
   const explicitInstruct = process.env.AIOS_TTS_REPORT_INSTRUCT || '';
   const instruct = explicitInstruct || (level === 'brief'
     ? 'Speak briskly and warmly. Emphasize the outcome and owner action. Use short natural pauses.'
     : level === 'verbatim'
       ? 'Read steadily and clearly with natural pauses. Keep technical names precise.'
       : 'Sound engaged and conversational, like a trusted engineer briefing one person. Emphasize spoken signposts and key conclusions, with natural attention-reset pauses.');
-  if (!engine && !voice && !instruct) return null;
-  const hints = {};
-  if (engine) hints.engine = engine;
-  if (voice) hints.voice = voice;
-  if (instruct) hints.instruct = instruct.slice(0, 300);
-  return hints;
+  return { instruct: instruct.slice(0, 300) };
 }
 
 route('POST', '/api/session/:id/voice-report', async (req, res, { id: sid }) => {

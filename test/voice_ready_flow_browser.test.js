@@ -64,7 +64,7 @@ const spark = httpServer(async (req, res) => {
   assert.equal(req.headers.authorization, 'Bearer private-fixture', 'voice transport retains server-side proxy authentication');
   if (req.url === '/v1/voice/profile') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ asr: { ready: true }, llm: { ready: true }, tts: { ready: true, supported_voices: ['Ryan', 'Vivian'] }, extensions: {} })); return;
+    res.end(JSON.stringify({ asr: { ready: true }, llm: { ready: true }, tts: { ready: true, supported_voices: ['auto'], streaming: 'ming-pcm16' }, extensions: {} })); return;
   }
   if (req.url.startsWith('/v1/voice/sessions')) {
     if (req.method === 'GET') {
@@ -103,6 +103,7 @@ const spark = httpServer(async (req, res) => {
     return;
   }
   const body = await readBody(req);
+  assert.equal(body.engine, undefined); assert.equal(body.voice, undefined);
   if (!body.tts_only) {
     const context = body.history?.map(row => row.content).join('\n') || '';
     const zh = body.text.startsWith('为什么');
@@ -114,9 +115,9 @@ const spark = httpServer(async (req, res) => {
     if (behavior?.busy) { res.writeHead(429); res.end('{}'); return; }
     res.on('close', () => { if (behavior) { behavior.closed = true; behavior.release?.(); } });
     res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const frame = { index: 0, audio: wavFromPcm(Buffer.alloc(48000)).toString('base64'), model: NATIVE_TTS_MODEL,
-      precision: 'BF16', engine: 'qwen', backend: 'faster-ggml', streaming: 'native-pcm-frames', voice: body.voice,
-      prosody_profile: 'steady-v3', phrase_index: 0, frame_index: 0, native_startup_one_frames: 2, text: first };
+    const frame = { index: 0, audio: Buffer.alloc(88200).toString('base64'), model: NATIVE_TTS_MODEL,
+      precision: 'BF16', engine: 'ming', backend: 'gb10-cuda', streaming: 'ming-pcm16', sample_rate: 44100, voice: zh ? '灵小柔' : 'US_Emma',
+      phrase_index: 0, frame_index: 0, native_startup_one_frames: 2, text: first };
     res.write(`event: text\ndata: ${JSON.stringify({ delta: first, model: 'qwen38-flash-next-nvfp4' })}\n\nevent: audio\ndata: ${JSON.stringify(frame)}\n\n`);
     if (behavior?.gate) await behavior.gate;
     if (res.destroyed) return;
@@ -130,8 +131,8 @@ const spark = httpServer(async (req, res) => {
     const behavior = streamBehavior;
     res.on('close', () => { behavior.closed = true; behavior.release(); });
     res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const frame = { index: 0, audio: wavFromPcm(Buffer.alloc(48000)).toString('base64'), model: NATIVE_TTS_MODEL,
-      precision: 'BF16', engine: 'qwen', backend: 'faster-ggml', streaming: 'native-pcm-frames', voice: 'Ryan', prosody_profile: 'steady-v3',
+    const frame = { index: 0, audio: Buffer.alloc(88200).toString('base64'), model: NATIVE_TTS_MODEL,
+      precision: 'BF16', engine: 'ming', backend: 'gb10-cuda', streaming: 'ming-pcm16', sample_rate: 44100, voice: 'US_Emma',
       phrase_index: 0, frame_index: 0, native_startup_one_frames: 2, text: 'First update uses PIXY. Gimbal, not the laptop camera.' };
     res.write(`event: audio\ndata: ${JSON.stringify(frame)}\n\n`);
     await behavior.gate;
@@ -143,8 +144,8 @@ const spark = httpServer(async (req, res) => {
   await audioGate;
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   const pcm = Buffer.alloc(24000 * 2);
-  const frame = { index: 0, audio: wavFromPcm(pcm).toString('base64'), model: NATIVE_TTS_MODEL, precision: 'BF16',
-    engine: 'qwen', backend: 'faster-ggml', streaming: 'native-pcm-frames', voice: 'Ryan', prosody_profile: 'steady-v3' };
+  const frame = { index: 0, audio: pcm.toString('base64'), model: NATIVE_TTS_MODEL, precision: 'BF16',
+    engine: 'ming', backend: 'gb10-cuda', streaming: 'ming-pcm16', sample_rate: 44100, voice: 'US_Emma' };
   res.end(`event: audio\ndata: ${JSON.stringify(frame)}\n\nevent: done\ndata: ${JSON.stringify({ text: body.text })}\n\n`);
 });
 await new Promise(resolve => model.listen(0, '127.0.0.1', resolve));
@@ -257,7 +258,7 @@ try {
   const speech = trace.find(item => item.event === 'tts');
   assert.equal(speech.path, '/v1/voice/turns'); assert.equal(speech.ttsOnly, true); assert.equal(speech.explicit, '1');
   assert.equal(speech.history, undefined, 'TTS-only never sends conversation history');
-  assert.equal(speech.voice, 'Ryan', 'the speaker is explicit and fixed, not selected by language');
+  assert.equal(speech.voice, undefined, 'Omni selects the speaker');
 
   // The device UI is English. Upload WAV bytes through the real STT handler using the same shared
   // language preference as every mic surface, then feed its accepted Chinese transcript to the real
@@ -327,7 +328,7 @@ try {
     assert.equal(item.sourceResolved, true); assert.equal(item.bilingualPrompt, true); assert.equal(item.workload, 'voice');
   }
   assert.ok(trace.filter(item => item.event === 'live-conversation').length >= 2);
-  assert.ok(trace.filter(item => item.event === 'live-conversation').every(item => item.sourceResolved && item.voice === 'Ryan'));
+  assert.ok(trace.filter(item => item.event === 'live-conversation').every(item => item.sourceResolved && item.voice === undefined));
   assert.equal(store.messagesFor('s_voice_fixture').filter(message => message.direction === 'in').length, inboundBefore,
     'Chinese and English questions were not delivered as coding-agent instructions');
 
@@ -487,13 +488,13 @@ try {
     body: JSON.stringify({ voiceId: liveSession.voiceId, requestId: 'speaker-control', userText: 'okay can you change to your female voice instead of male voice' }) });
   assert.equal(speakerResponse.status, 200);
   const switched = await speakerResponse.json();
-  assert.equal(switched.assistantControl, 'speaker'); assert.equal(switched.voice, 'Vivian');
+  assert.equal(switched.assistantControl, 'speaker-unavailable'); assert.equal(switched.voice, 'auto');
   assert.equal(trace.filter(item => item.event === 'conversation').length, beforeSpeaker, 'the exact failed spoken request must work without a model call');
   const femaleAnswer = await fetch(base + 'api/voice/converse', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ voiceId: liveSession.voiceId, userText: 'What changed in the plan?' }) });
   const femaleStream = await femaleAnswer.text();
-  assert.match(femaleStream, /event: done/); assert.match(femaleStream, /"voice":"Vivian"/);
-  assert.equal(trace.filter(item => item.event === 'live-conversation').at(-1).voice, 'Vivian', 'the real next gateway request uses the operator-selected speaker');
+  assert.match(femaleStream, /event: done/); assert.match(femaleStream, /"voice":"US_Emma"/);
+  assert.equal(trace.filter(item => item.event === 'live-conversation').at(-1).voice, undefined, 'manual voice commands never override Omni');
   const failures = store.db.prepare("SELECT payload FROM events WHERE session_id = ? AND type = 'voice-conversation-failed'").all('s_voice_fixture').map(row => JSON.parse(row.payload));
   assert.ok(failures.some(event => event.partialChars > 0 && event.error), 'interrupted answers capture their partial length and exact handler failure');
   const beforeReplay = trace.filter(item => item.event === 'conversation').length;

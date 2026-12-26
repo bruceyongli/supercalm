@@ -10,8 +10,8 @@ import { createOmniInput } from '../src/omni_input.js';
 // Omni integration 2026-10-08e. Lock the accepted paired upstream assets; future updates replace the whole
 // package, never patch a private AIOS sound-fix implementation.
 const hashes = {
-  'voice-core.mjs': '23f12062bd5b5dbea8713992b63155e7991817a3cdb702603b6846ce38273931',
-  'omni-speech.mjs': '0103adede86a95b8eb7c7041db6535fa8a048c9f1d4a9ab985d9be3e2d15fa70',
+  'voice-core.mjs': '191f9dc27089a1c2349e316fe6216c0529aa18e14ae0fc615a9c6cf8fc73a3c8',
+  'omni-speech.mjs': '8127b86e96622772ce00bd8e6f17ba9000fae5e98258fddc80417da661ac6b72',
   'voice-stream-client.mjs': '0dbc4d347c2eac17b8d3af0a82704dbd7bbb4e1607621b40d6056ead18a333e5',
   'voice-stream-capture.mjs': '4b89a2736710ae82513f9f337e4e26b08d2c9811bfc44fd80dc7472709fadf31',
   'capture-worklet.js': '7fe1047ce31a4ca3793fa56f5770e9cb298378e5d1dd1fdb2e95f815f56190a3',
@@ -19,9 +19,9 @@ const hashes = {
 };
 for (const [file, hash] of Object.entries(hashes)) assert.equal(createHash('sha256')
   .update(readFileSync(new URL('../web/vendor/omni/' + file, import.meta.url))).digest('hex'), hash);
-for (const voice of SUPPORTED_VOICES) assert.equal(nativeVoice(voice), voice);
-assert.equal(nativeVoice('auto'), 'Ryan');
-assert.throws(() => nativeVoice('Vivian_Sichuan'), /no silent/);
+for (const voice of SUPPORTED_VOICES) assert.throws(() => nativeVoice(voice), /automatically/);
+assert.equal(nativeVoice('auto'), 'auto');
+assert.throws(() => nativeVoice('Vivian_Sichuan'), /automatically/);
 
 // Recover a lost APP → PROXY creation acknowledgement, not just a browser ACK.
 // The successful native session already exists: freeze its context and reserve
@@ -114,7 +114,7 @@ const context = { state: 'running', currentTime: 1, destination: {},
   createBuffer(_n, length, rate) { return { duration: length / rate, getChannelData: () => new Float32Array(length) }; },
   createBufferSource() { const node = { playbackRate: { value: 2 }, connect() {}, disconnect() {},
     start(when) { this.when = when; }, stop() {} }; nodes.push(node); return node; } };
-const frame = voice => ({ index: 0, voice, model: NATIVE_TTS_MODEL, prosody_profile: 'steady-v3',
+const frame = voice => ({ index: 0, voice, model: 'Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice', prosody_profile: 'steady-v3',
   backend: 'faster-ggml', precision: 'BF16', streaming: 'native-pcm-frames', engine: 'qwen',
   phrase_index: 0, frame_index: 0, native_startup_one_frames: 2,
   audio: wavFromPcm(Buffer.from([1, 0, 2, 0])).toString('base64') });
@@ -123,6 +123,14 @@ for (const voice of SUPPORTED_VOICES) {
   assert.equal(nodes.at(-1).playbackRate.value, 1); nodes.at(-1).onended();
   await player.drained();
 }
+const ming = new OmniAudioPlayer(context);
+ming.enqueue({ index: 0, voice: '灵小柔', model: NATIVE_TTS_MODEL, backend: 'gb10-cuda', precision: 'BF16',
+  engine: 'ming', streaming: 'ming-pcm16', sample_rate: 44100, audio: Buffer.alloc(8820).toString('base64') });
+assert.equal(nodes.at(-1).when, 1.42);
+assert.equal(nodes.at(-1).buffer.duration, .1);
+assert.equal(nodes.at(-1).playbackRate.value, 1);
+nodes.at(-1).onended();
+await ming.drained();
 const speech = new OmniSpeechClient({ context, voice: 'Serena', appId: 'supercalm', turnUrl: '/api/tts',
   fetcher: async (_url, options) => {
     inputs.push(JSON.parse(options.body));
