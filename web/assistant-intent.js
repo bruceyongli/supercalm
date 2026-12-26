@@ -2,6 +2,8 @@
 export function assistantIntent(input, pending = '') {
   const value = input.trim().toLowerCase().replace(/[.!。！,，、]+$/g, '').replace(/\s+/g, ' ');
   if (/[?？]/.test(value)) return '';
+  if (/^(end (the )?(call|conversation)|goodbye|结束对话|结束通话|挂断|再见)$/.test(value)) return 'end';
+  if (/^(mute( the)?( mic)?|pause|stop listening|暂停|静音|关闭麦克风|先停一下)$/.test(value)) return 'pause';
   if (/^(cancel|cancel that|never mind|don't send|取消|算了|不发了|不要发|先不发)$/.test(value)) return 'cancel';
   if (pending === 'send' && /^(confirm send|confirm and send|yes,? send it|确认发送|确认发给代理|确定发送)$/.test(value)) return 'confirm';
   if (pending === 'dismiss' && /^(confirm dismiss|confirm dismissal|确认忽略|确认移除|确认dismiss|确认 dismiss)$/.test(value)) return 'confirm';

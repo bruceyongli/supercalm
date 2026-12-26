@@ -621,14 +621,23 @@ try {
   store.addMessage(target, 'out', 'agent', 'Release blocked. Should we use the Juniper palette?');
   const assistant = await browser.newPage({ viewport: { width: 1280, height: 820 } });
   assistant.setDefaultTimeout(10000);
+  await assistant.addInitScript(() => {
+    window.__assistantTracks = [];
+    navigator.mediaDevices.getUserMedia = async () => {
+      const stream = new AudioContext().createMediaStreamDestination().stream;
+      window.__assistantTracks.push(stream.getAudioTracks()[0]);
+      return stream;
+    };
+  });
   let actionRequest;
   assistant.on('request', r => { if (r.url().endsWith('/voice/action')) actionRequest = r.postDataJSON(); });
   assistant.on('pageerror', error => console.log('assistant browser error', error.message));
   await assistant.goto(base + '?desktop=1', { waitUntil: 'domcontentloaded' });
   await assistant.locator('#dk-voice').click();
   const dialog = assistant.locator('dialog.va');
-
-  await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Ready when you are');
+  await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Listening…' && window.__assistantTracks.length === 1);
+  assert.equal(await dialog.locator('[data-start]').isVisible(), false);
+  assert.equal(await assistant.evaluate(() => window.__assistantTracks[0].readyState), 'live');
   assert.equal(await dialog.locator('#va-thread').inputValue(), target, 'a new blocker outranks older routine reviews');
   assert.equal(await dialog.locator('[data-priority]').innerText(), 'Blocker');
   assert.equal(await dialog.locator('article[data-author=Omni]').count(), 1, 'assistant speaks first');
@@ -638,6 +647,7 @@ try {
   };
   await shot('va-ready');
   await dialog.locator('form textarea').fill('What was the Juniper decision?');
+  assert.equal(await assistant.evaluate(() => window.__assistantTracks[0].readyState), 'ended', 'typing releases the mic immediately');
   await dialog.locator('form textarea').press('Enter');
   await dialog.locator('article details summary').first().click();
   assert.match(await dialog.locator('details').first().innerText(), /graphite with a mint/);
@@ -684,10 +694,13 @@ try {
   await dialog.locator('form textarea').fill('What was the Juniper decision?');
   await dialog.locator('form textarea').press('Enter');
   await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Ready when you are');
-  assert.equal(await dialog.locator('details').count(), 0);
+  assert.equal(await dialog.locator('article details').count(), 0);
   assert.equal(trace.findLast(row => row.event === 'live-conversation').projectHistory, false);
   assert.equal(trace.findLast(row => row.event === 'live-conversation').route, 'local-only');
+  await dialog.locator('[data-start]').click();
+  await assistant.waitForFunction(() => window.__assistantTracks.length === 2);
   await dialog.locator('[data-close]').click();
+  assert.ok(await assistant.evaluate(() => window.__assistantTracks.every(t => t.readyState === 'ended')));
   assert.equal(await dialog.count(), 0);
   assert.equal(store.messagesFor('s_voice_fixture').filter(row => row.direction === 'in').length, inboundBefore);
   const stale = (await postVoice('start', { source: 'project-assistant', focusSessionId: 's_dismiss_second' })).body;

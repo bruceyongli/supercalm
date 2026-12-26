@@ -135,7 +135,7 @@ try {
     precision: 'BF16', streaming: 'native-pcm-frames', voice: 'Ryan', prosody_profile: 'steady-v3',
     phrase_index: 0, frame_index: 0, native_startup_one_frames: 2 });
   assert.ok(Math.abs(pitch - 440) < 10, `real WebAudio must retain 440Hz, not the sped-up 770Hz voice (${pitch})`);
-  await page.evaluate(() => { window.__running = window.__voice.startVoiceMode(); });
+  await page.evaluate(() => { window.__running = window.__voice.startVoiceMode({source:'review'}); });
   await page.waitForFunction(() => document.querySelector('.vm-state')?.textContent === 'Connection paused');
   assert.equal(handled, 1);
   assert.equal(turns.length, 2, 'only the unprocessed busy control is automatically retried');
@@ -159,7 +159,7 @@ try {
   await page.waitForFunction(() => !window.__voice.isVoiceModeActive());
   assert.deepEqual(await page.evaluate(() => window.__ended), ['user']);
   assert.equal(stops, 1);
-  await page.evaluate(() => { window.__running = window.__voice.startVoiceMode(); });
+  await page.evaluate(() => { window.__running = window.__voice.startVoiceMode({source:'review'}); });
   await page.waitForFunction(() => document.querySelector('.vm-tts-notice')?.textContent.includes('fixture startup unavailable'));
   await page.waitForTimeout(2000); // the old outer catch automatically closed the UI after 1800ms
   assert.equal(await page.evaluate(() => window.__voice.isVoiceModeActive()), true, 'startup failure also stays visible until deliberately ended');
@@ -174,7 +174,7 @@ try {
       }
       abort() { this.onend?.(); } stop() { this.onend?.(); }
     };
-    window.__running = window.__voice.startVoiceMode();
+    window.__running = window.__voice.startVoiceMode({source:'review'});
   });
   for (let i = 0; !heldTurn && i < 100; i++) await page.waitForTimeout(30);
   assert.equal(heldTurn, true);

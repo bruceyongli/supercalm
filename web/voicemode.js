@@ -77,9 +77,9 @@ export async function prepareVoiceUpdate({ focusSessionId, reportId } = {}) {
   return { ...prepared, audioBlob };
 }
 
-export async function startVoiceMode({ focusSessionId = null, source = 'review', preparedUpdate = null, reportTs = null, signal, reviewOnly = false } = {}) {
+export async function startVoiceMode({ focusSessionId = null, source = 'manual', preparedUpdate = null, reportTs = null, signal } = {}) {
   if (isVoiceModeActive() || signal?.aborted) return;
-  if (!reviewOnly && ['manual', 'project', 'session-explain'].includes(source)) {
+  if (['manual', 'project', 'session-explain'].includes(source)) {
     unlockAudio();
     const controller = assistant = new AbortController();
     const leave = () => controller.abort();
@@ -91,12 +91,7 @@ export async function startVoiceMode({ focusSessionId = null, source = 'review',
     }, { once: true });
     try {
       const { openAssistant } = await import('./voice-assistant.js');
-      if (!controller.signal.aborted) openAssistant({ focusSessionId, reportTs, controller,
-        review: (selected, timestamp) => {
-          leave();
-          const target = focusSessionId && selected;
-          startVoiceMode({ source: target ? 'session-explain' : 'review', focusSessionId: target, reportTs: timestamp, reviewOnly: true });
-        } });
+      if (!controller.signal.aborted) openAssistant({ focusSessionId, reportTs, controller });
     } catch (error) { leave(); console.error('Voice assistant unavailable', error); }
     return;
   }

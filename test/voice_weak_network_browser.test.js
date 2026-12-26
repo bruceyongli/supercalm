@@ -26,7 +26,7 @@ const server = createServer(async (req, res) => {
   if (url.pathname === '/aios/harness') {
     res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<base href="/aios/"><link rel="stylesheet" href="styles.css"><button id="play">Play</button><button id="assistant">Assistant</button><button id="review">Review</button>
       <script type="module">const p=await import('./tts-player.js');
-      const v=await import('./voicemode.js');window.__ready=true;document.querySelector('#assistant').onclick=()=>{window.__assistant=v.startVoiceMode({focusSessionId:'private'});};
+      const v=await import('./voicemode.js');window.__ready=true;document.querySelector('#assistant').onclick=()=>{window.__assistant=v.startVoiceMode({source:'review',focusSessionId:'private'});};
       document.querySelector('#review').onclick=()=>{window.__review=v.startVoiceMode({source:'fixture-review-later'});};
       document.querySelector('#play').onclick=()=>{p.unlockAudio();window.__phrases=[];window.__text='';window.__reconnects=0;window.__partial=0;
       window.__h=p.newPlayback();window.__run=p.speakConversation(window.__h,{voiceId:'private',voice:'auto',opening:true,

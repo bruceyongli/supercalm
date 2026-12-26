@@ -828,7 +828,9 @@ route('POST', '/api/voice/start', async (req, res) => {
       vs.lookup = projectLookup(projectHistory, item);
       void vs.lookup.warm();
     }
-    return json(res, 200, { voiceId: vs.id, current: cur(vs), streamInput, confirmationRequired: true, actionKey: vs.actionKey, priority: item.priority });
+    return json(res, 200, { voiceId: vs.id, current: cur(vs), streamInput, confirmationRequired: true,
+      actionKey: vs.actionKey, priority: item.priority,
+      reportPreview: item.reportTs ? '' : sanitizeForSpeech(item.latestReport).slice(0, 480) });
   }
   if (prepared && onTheGo) {
     items[0] = prepared.item;
@@ -860,7 +862,7 @@ route('POST', '/api/voice/turn', async (req, res) => {
   if (replayControl('turn', b, res)) return;
   const json = controlResponder('turn', b);
   const vs = voiceSessions.get(b.voiceId);
-  if (vs?.assistant) return json(res, 409, { error: 'Project conversations are read-only. Use Review for feedback.' });
+  if (vs?.assistant) return json(res, 409, { error: 'Use the assistant confirmation controls to apply a decision.' });
   if (!vs) return json(res, 404, { error: 'no voice session' });
   // One turn at a time per voice session: the client never legitimately overlaps, so a second /turn
   // is a retry/duplicate — processing it would double-advance the pointer or double-send.
@@ -1294,7 +1296,7 @@ route('POST', '/api/voice/dismiss', async (req, res) => {
   const b = await readJson(req).catch(() => ({}));
   if (replayControl('dismiss', b, res)) return;
   const vs = voiceSessions.get(b.voiceId), item = vs?.items[vs.pointer];
-  if (vs?.assistant) return json(res, 409, { error: 'Project conversations are read-only. Use Review for feedback.' });
+  if (vs?.assistant) return json(res, 409, { error: 'Use the assistant confirmation controls to apply a decision.' });
   if (!vs) return json(res, 404, { error: 'no voice session' });
   if (!item?.reportId || item.sessionId !== b.sessionId || item.reportId !== Number(b.reportId)) {
     return json(res, 409, { code: 'voice_report_changed', error: 'The displayed report changed. Nothing else was dismissed.' });
@@ -1317,7 +1319,7 @@ route('POST', '/api/voice/continue', async (req, res) => {
   if (replayControl('continue', b, res)) return;
   const json = controlResponder('continue', b);
   const vs = voiceSessions.get(b.voiceId);
-  if (vs?.assistant) return json(res, 409, { error: 'Project conversations are read-only. Use Review for feedback.' });
+  if (vs?.assistant) return json(res, 409, { error: 'Use the assistant confirmation controls to apply a decision.' });
   if (!vs) return json(res, 404, { error: 'no voice session' });
   if (vs.inflight) return json(res, 409, { error: 'turn already in flight' }); // a /continue racing a live /turn would double-advance
   touch(vs);

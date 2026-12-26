@@ -7,27 +7,25 @@ const icon = paths => '<svg width="20" height="20" viewBox="0 0 24 24" fill="non
 const mic = icon('<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/>');
 const wave = icon('<path d="M3 10v4m4-9v14m5-17v20m5-15v10m4-7v4"/>');
 const arrow = icon('<path d="M12 20V4m-7 7 7-7 7 7"/>');
-const layout = '<header><strong>' + wave + 'Voice Assistant</strong><button data-review>Review &amp; reply</button>'
-  + '<button data-close aria-label="Close Voice Assistant">' + icon('<path d="m6 6 12 12M18 6 6 18"/>') + '</button></header>'
-  + '<div class="va-scope"><label for="va-thread">Context</label><select id="va-thread" disabled><option>Loading conversations…</option></select>'
-  + '<span>Local only</span></div>'
-  + '<div class="va-topic"><b data-priority></b><span data-topic></span><button data-next hidden>Next topic →</button></div>'
-  + '<div class="va-grid"><section class="va-controls"><div class="va-orbit"><div>' + mic + '</div></div>'
-  + '<div class="va-state"><h2 aria-live="polite">Connecting…</h2><p data-status role="status"></p><div class="va-level"><i></i></div></div>'
-  + '<div class="va-actions"><button data-start disabled>Speak</button>'
-  + '<button data-now disabled>Send now</button><button data-stop disabled>Stop</button></div>'
-  + '<small>Pause for 1.1 seconds to send. The mic pauses while Omni answers.</small></section>'
-  + '<section class="va-chat"><div class="va-bar"><b>Conversation</b><button data-clear>Clear</button></div>'
+const layout = '<header><strong>' + wave + 'Voice Assistant</strong>'
+  + '<button data-next hidden>Next topic →</button><button data-clear title="Clear this conversation">Clear</button>'
+  + '<button data-close aria-label="End conversation" title="End conversation">' + icon('<path d="m6 6 12 12M18 6 6 18"/>') + '</button></header>'
+  + '<div class="va-scope"><select aria-label="Conversation and project" id="va-thread" disabled><option>Loading conversations…</option></select>'
+  + '<span data-priority></span></div><small data-receipt hidden role="status"></small>'
   + '<div class="va-feed" role="log" aria-label="Conversation"><div class="va-empty"><strong>What should we focus on?</strong>'
-  + '<p>Ask in English or Chinese. Omni can look up earlier conversations in this project.</p>'
+  + '<p>Ask about an earlier decision or choose a different project.</p>'
   + '<button data-sample>What did we decide last time? ↗</button></div></div>'
   + '<div class="va-decide" hidden><b></b><textarea aria-label="Agent prompt" maxlength="4000" rows="3"></textarea><small></small>'
   + '<div><button data-cancel>Cancel</button><button data-confirm></button></div></div>'
   + '<div class="va-tools"><button data-prompt>Draft prompt</button><button data-dismiss>Dismiss</button></div>'
-  + '<div class="va-metrics"><span>Context <b>—</b></span><span>First text <b>—</b></span><span>First audio <b>—</b></span></div>'
+  + '<section class="va-controls"><div class="va-orbit">' + mic + '</div>'
+  + '<div class="va-state"><h2 aria-live="polite">Connecting…</h2><p data-status role="status"></p></div>'
+  + '<button data-start hidden></button><button data-now hidden>Finish</button><button data-stop hidden>Mute mic</button>'
+  + '<div class="va-level"><i></i></div></section>'
   + '<form><textarea rows="1" aria-label="Message Omni" placeholder="Or type a question…" maxlength="1000"></textarea>'
-  + '<button type="submit" aria-label="Send question" disabled>' + arrow + '</button></form></section></div>'
-  + '<footer><span>Hear <b data-hear>Nano</b></span><span>Think <b data-think>Omni</b></span><span>Speak <b data-speak>Ming</b></span></footer>';
+  + '<button type="submit" aria-label="Send question" disabled>' + arrow + '</button></form>'
+  + '<details class="va-info"><summary>Voice details</summary><div class="va-metrics"><span>Context <b>—</b></span><span>First text <b>—</b></span><span>First audio <b>—</b></span></div>'
+  + '<footer><span>Local only</span><b data-hear>Nano</b><b data-think>Omni</b><b data-speak>Ming</b></footer></details>';
 
 async function api(path, body, signal) {
   const response = await fetch('api/voice/' + path, { signal: AbortSignal.any([AbortSignal.timeout(15000), ...(signal ? [signal] : [])]),
@@ -44,7 +42,7 @@ function node(parent, tag, text) {
 }
 const formatTime = ms => ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(1) + ' s';
 
-export function openAssistant({ focusSessionId, reportTs, controller, review }) {
+export function openAssistant({ focusSessionId, reportTs, controller }) {
   if (!document.getElementById('va-style')) {
     const css = document.createElement('link');
     css.id = 'va-style'; css.rel = 'stylesheet'; css.href = new URL('./voice-assistant.css', import.meta.url);
@@ -57,7 +55,7 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
   const $ = selector => root.querySelector(selector);
   const thread = $('#va-thread'), feed = $('.va-feed'), empty = $('.va-empty'), input = $('form textarea');
   const decision = $('.va-decide'), editor = $('.va-decide textarea'), nextTopic = $('[data-next]');
-  let pending = '', agenda = [], acted = false, applying = false;
+  let pending = '', agenda = [], acted = false, applying = false, draftLine;
   const visited = new Set();
   const start = $('[data-start]'), stop = $('[data-stop]'), send = $('form button'), now = $('[data-now]');
   const metrics = root.querySelectorAll('.va-metrics b');
@@ -81,7 +79,6 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
   const controls = () => {
     const listening = !!capture, working = !!handle;
     thread.disabled = applying || busy || !thread.options.length;
-    $('[data-review]').disabled = applying;
     nextTopic.disabled = busy;
     $('[data-prompt]').hidden = !selected || acted || !!pending;
     $('[data-dismiss]').hidden = !session?.current?.reportId || acted || !!pending;
@@ -91,14 +88,15 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
     $('[data-cancel]').disabled = applying;
     editor.readOnly = applying;
     input.placeholder = pending ? 'Confirm, cancel or keep discussing…' : 'Or type a question…';
-    start.disabled = busy || listening || !!(session && !session.streamInput);
-    start.textContent = working ? 'Interrupt & speak' : session || busy ? 'Speak' : 'Reconnect';
-    stop.disabled = !listening && !working;
-    now.disabled = !commit;
+    start.hidden = busy || listening || (session && !session.streamInput);
+    start.textContent = working ? 'Interrupt' : session ? 'Unmute mic' : 'Reconnect';
+    stop.hidden = !listening && !working;
+    stop.textContent = listening ? 'Mute mic' : 'Stop';
+    now.hidden = !commit || !currentMessage?.textContent;
     send.disabled = busy || !session || listening || working || !input.value.trim();
-    $('[data-sample]').disabled = busy || !session || listening || working;
+    $('[data-sample]').disabled = busy || !session || working;
     $('[data-clear]').disabled = busy;
-    if (retry) retry.disabled = busy || listening || working || !session;
+    if (retry) retry.disabled = busy || working || !session;
   };
   const follow = () => { feed.scrollTop = feed.scrollHeight; };
   function message(author, text) {
@@ -148,16 +146,15 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
     if (action) {
       retry?.remove();
       retry = node(feed, 'button', 'Retry this question');
-      retry.onclick = () => { unlockAudio(); action(); };
+      retry.onclick = () => { const resume = handsFree; unlockAudio(); halt(); handsFree = resume; action(); };
       follow();
     }
     controls();
   }
-  async function reset(opening = false, resume = false) {
+  async function reset(opening = false, resume = handsFree) {
     const token = ++revision;
     halt(); release(); lastSpoken = ''; acted = false;
     dismissCard();
-    $('[data-topic]').textContent = thread.selectedOptions[0]?.textContent.split(' / ').slice(1).join(' / ') || '';
     $('[data-priority]').textContent = selected ? 'Project' : 'General';
     nextTopic.hidden = !agenda.some(item => !visited.has(item.sessionId) && item.sessionId !== selected);
     feed.replaceChildren(empty); empty.hidden = false; retry = null;
@@ -176,15 +173,21 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
       busy = false;
       ready(); controls();
       if (!next.streamInput) phase('idle', 'Type to talk', 'Streaming microphone input is unavailable.');
-      handsFree = resume && next.streamInput;
+      handsFree = resume && next.streamInput && !document.hidden && !input.value;
       if (opening) void ask('', true);
+      else if (handsFree) void listen();
     } catch (error) {
       if (signal.aborted || revision !== token) return;
       busy = false; failure(error);
-      start.textContent = 'Reconnect'; start.disabled = false;
+      start.textContent = 'Reconnect'; start.hidden = false;
     }
   }
   function dismissCard() {
+    if (draftLine) {
+      draftLine.hidden = false;
+      draftLine.querySelector('p').textContent = editor.value.trim() || 'Draft cancelled';
+      draftLine = null;
+    }
     pending = ''; decision.hidden = true; editor.value = '';
     controls();
   }
@@ -201,7 +204,7 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
   }
   async function confirm() {
     if (!pending || !session || busy || handle || $('[data-confirm]').disabled) return;
-    const action = pending;
+    const action = pending, resume = handsFree, chinese = /[\p{Script=Han}]/u.test(feed.lastElementChild?.innerText || '');
     const body = { voiceId: session.voiceId, sessionId: selected, reportId: session.current.reportId,
       confirmed: true, action, requestId: session.actionKey, text: editor.value.trim() };
     halt(); applying = busy = true; controls();
@@ -219,6 +222,16 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
       if (signal.aborted) return;
       failure(error);
     } finally { applying = busy = false; controls(); }
+    if (acted && !signal.aborted && !document.hidden && resume) {
+      const title = $('h2').textContent;
+      const cue = chinese ? ({ 'Sent to agent': '已发给当前会话。', 'Queued for agent': '已加入发送队列。', 'Report dismissed': '已移除这条报告。' })[title] : title;
+      const notice = $('[data-receipt]');
+      notice.textContent = title + ' · ' + thread.selectedOptions[0].textContent;
+      handsFree = true;
+      if (!await speakCue(cue)) return;
+      if (!nextTopic.hidden) { notice.hidden = false; await advance(); }
+      else void listen();
+    }
   }
   async function advance() {
     if (busy) return;
@@ -242,6 +255,16 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
     } catch (error) { if (!signal.aborted) failure(error); }
     finally { busy = false; controls(); }
   }
+  async function speakCue(cue) {
+    const token = ++step, playback = handle = newPlayback();
+    lastSpoken = cue; controls();
+    try { await speakSmart(cue, playback, { ttsExtra: { backend: 'spark' } }); }
+    catch { /* The action and its receipt remain visible. */ }
+    finally { playback.stop(); }
+    if (signal.aborted || step !== token) return false;
+    handle = null; controls();
+    return handsFree && !document.hidden;
+  }
   async function resumeListening() {
     if (!handsFree || document.hidden || signal.aborted) return;
     if (pending) {
@@ -250,14 +273,7 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
       const cue = pending === 'send'
         ? (zh ? '这是草稿，还没发。要发给当前会话，还是继续修改？' : 'This is a draft. Send it to this agent, or revise it?')
         : (zh ? '只从待办移除这条报告，不会停止任务。确定吗？' : 'Remove only this report from Needs You and keep the agent running?');
-      const token = ++step;
-      const playback = handle = newPlayback();
-      lastSpoken = cue; controls();
-      try { await speakSmart(cue, playback, { ttsExtra: { backend: 'spark' } }); }
-      catch { /* The prompt and the confirmation controls remain visible. */ }
-      finally { playback.stop(); }
-      if (signal.aborted || step !== token) return;
-      handle = null; controls();
+      if (!await speakCue(cue)) return;
     }
     if (handsFree && !document.hidden) void listen();
   }
@@ -266,6 +282,8 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
     if (!intent) { dismissCard(); return ask(text, false, existing); }
     if (!existing) message('You', text);
     if (intent === 'confirm') return confirm();
+    if (intent === 'end') return controller.abort();
+    if (intent === 'pause') return stopTurn();
     if (intent === 'next') return advance();
     if (intent === 'cancel') {
       dismissCard(); phase('idle', 'Cancelled', 'Nothing was sent or dismissed.');
@@ -326,11 +344,12 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
       if (draft) {
         const manual = result.model === 'Manual draft';
         showCard('send', manual ? (text.startsWith('Draft a prompt for the agent from our discussion.') ? '' : text) : result.text);
+        if (!manual) { draftLine = answer.parentNode; draftLine.hidden = true; }
         if (manual) { handsFree = false; editor.placeholder = 'Write the instruction to send…'; }
         follow();
       }
-      node(answer.parentNode, 'small', [result.model, result.voice].filter(Boolean).join(' · '));
-      $('[data-think]').textContent = result.model?.startsWith('qwen') ? 'Qwen' : result.model || 'Omni';
+      if (result.model === 'Source only') node(answer.parentNode, 'small', 'Source only · local reasoning unavailable');
+      $('[data-think]').textContent = result.model || 'Omni';
       $('[data-think]').title = result.model || '';
       currentMessage = null;
       if (result.model === 'Manual draft') phase('idle', 'Manual draft', 'Local reasoning is unavailable. Nothing sent yet.');
@@ -340,26 +359,33 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
     } catch (error) {
       if (!valid()) return;
       currentMessage = null;
-      if (!answer.textContent && !answer.parentNode.querySelector('details')) answer.parentNode.remove();
+      const resume = handsFree && opening && session.streamInput;
+      if (opening && !answer.textContent) {
+        answer.parentNode.querySelector('b').textContent = 'SuperCalm';
+        answer.textContent = session.reportPreview || 'The spoken briefing was interrupted. You can still ask a question or choose another topic.';
+      } else if (!answer.textContent && !answer.parentNode.querySelector('details')) answer.parentNode.remove();
       else if (!answer.textContent) node(answer.parentNode, 'small', 'No reply · sources preserved');
       else node(answer.parentNode, 'small', 'Speech interrupted · text preserved');
-      failure(error, !answer.textContent ? () => ask(text, opening, true, draft) : null);
+      failure(error, opening || !answer.textContent ? () => ask(text, opening, true, draft) : null);
+      if (resume) { handsFree = true; retry.textContent = 'Retry briefing'; }
     } finally {
       playback.stop();
       if (valid()) { handle = null; controls(); void resumeListening(); }
     }
   }
   async function listen() {
-    if (!session || !session.streamInput || capture || handle || signal.aborted) return;
+    if (!session || !session.streamInput || capture || handle || signal.aborted || document.hidden) return;
     const token = ++step, ctrl = capture = new AbortController();
     const valid = () => step === token && !signal.aborted;
-    const draft = currentMessage = message('You', '');
-    phase('listening', 'Listening…', 'Speak when you’re ready.'); controls();
+    let draft;
+    phase('listening', 'Listening…', pending ? 'Confirm, revise or cancel.' : 'Pause to finish your thought.'); controls();
     try {
       const result = await listenOmni({ voiceId: session.voiceId, context: voiceAudioContext(), signal: ctrl.signal,
+        idleMs: 60000,
         onPartial: text => {
-          if (!valid()) return;
-          draft.textContent = text; follow();
+          if (!valid() || !text) return;
+          draft ||= currentMessage = message('You', '');
+          draft.textContent = text; now.hidden = !commit; follow();
           if (text && selected) $('[data-status]').textContent = 'Checking project history…';
         },
         onLevel: rms => { if (valid()) $('.va-level i').style.transform = 'scaleX(' + Math.min(1, rms * 7) + ')'; },
@@ -370,18 +396,27 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
       const words = voiceTranscriptDisposition(result.text, { spoken: lastSpoken });
       currentMessage = null;
       if (!words.accepted) {
-        draft.parentNode.remove(); empty.hidden = feed.children.length > 1;
-        handsFree = false; phase('idle', 'Mic paused', 'No clear speech detected. Tap Start to continue.'); return;
+        draft?.parentNode.remove(); empty.hidden = feed.children.length > 1;
+        if (result.text && handsFree && !document.hidden) {
+          capture = null; commit = null; void listen(); return;
+        }
+        handsFree = false; phase('idle', 'Mic paused', 'No speech detected for a minute.'); return;
       }
+      draft ||= message('You', '');
       draft.textContent = words.text;
       capture = null; commit = null;
       controls(); void respond(words.text, draft);
     } catch (error) {
       if (!valid()) return;
       currentMessage = null;
-      if (error.finalText) draft.textContent = error.finalText;
-      if (!draft.textContent) draft.parentNode.remove();
-      else node(draft.parentNode, 'small', 'Not sent');
+      if (error.finalText) { draft ||= message('You', ''); draft.textContent = error.finalText; }
+      if (draft?.textContent) node(draft.parentNode, 'small', 'Not sent');
+      else draft?.parentNode.remove();
+      if (['NotAllowedError','NotFoundError','NotReadableError'].includes(error.name) || !navigator.mediaDevices?.getUserMedia) {
+        handsFree = false;
+        phase('idle', 'Type to reply', error.name === 'NotAllowedError' ? 'Microphone access is off.' : 'Microphone unavailable.');
+        return;
+      }
       failure(error, error.finalText ? () => respond(error.finalText, draft) : null);
     } finally {
       if (valid()) { capture = null; commit = null; controls(); }
@@ -390,29 +425,40 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
   function stopTurn() {
     halt();
     empty.hidden = feed.children.length > 1;
-    if (session) phase('idle', 'Stopped', 'Microphone and playback are off.');
+    if (session) phase('idle', 'Mic muted', 'Microphone and playback are off.');
   }
   start.onclick = () => {
     unlockAudio();
-    if (!session) return void reset();
+    if (!session) return void reset(true, true);
     halt(); lastSpoken = ''; handsFree = true; void listen();
   };
   stop.onclick = stopTurn;
   nextTopic.onclick = () => { unlockAudio(); void advance(); };
   $('[data-confirm]').onclick = confirm;
-  $('[data-cancel]').onclick = () => { halt(); dismissCard(); ready(); };
-  $('[data-dismiss]').onclick = () => { halt(); showCard('dismiss'); phase('idle', 'Confirm dismissal'); };
+  $('[data-cancel]').onclick = () => {
+    const resume = handsFree;
+    halt(); dismissCard(); ready();
+    if (resume) { handsFree = true; void listen(); }
+  };
+  $('[data-dismiss]').onclick = () => {
+    const resume = handsFree;
+    halt(); showCard('dismiss'); phase('idle', 'Confirm dismissal');
+    if (resume) { handsFree = true; void listen(); }
+  };
   $('[data-prompt]').onclick = () => {
-    unlockAudio(); halt();
+    const resume = handsFree;
+    unlockAudio(); halt(); handsFree = resume;
     void ask('Draft a prompt for the agent from our discussion. Use the language of my last request.', false, true, true);
   };
-  editor.oninput = controls;
+  function typing() {
+    if (capture || handle) { halt(); phase('idle', 'Mic muted', 'Type your reply below.'); }
+    handsFree = false;
+  }
+  editor.oninput = () => { typing(); controls(); };
   now.onclick = () => { if (commit) { const sendNow = commit; commit = null; controls(); phase('working', 'Transcribing…'); void sendNow(); } };
   $('[data-close]').onclick = () => controller.abort();
-  $('[data-clear]').onclick = () => reset();
-  $('[data-review]').textContent = focusSessionId ? 'Review & reply' : 'Review Needs You';
-  $('[data-review]').onclick = () => review(selected, historical);
-  $('[data-sample]').onclick = () => { input.value = 'What did we decide last time?'; controls(); input.focus(); };
+  $('[data-clear]').onclick = () => { $('[data-receipt]').hidden = true; void reset(); };
+  $('[data-sample]').onclick = () => { typing(); input.value = 'What did we decide last time?'; controls(); input.focus(); };
   $('form').onsubmit = event => {
     event.preventDefault();
     if (send.disabled) return;
@@ -421,13 +467,13 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
     input.value = ''; input.style.height = '';
     void respond(text);
   };
-  input.oninput = () => { input.style.height = 'auto'; input.style.height = Math.min(100, input.scrollHeight) + 'px'; controls(); };
+  input.oninput = () => { typing(); input.style.height = 'auto'; input.style.height = Math.min(100, input.scrollHeight) + 'px'; controls(); };
   input.onkeydown = e => {
     if (e.key === 'Enter' && !e.isComposing && !e.shiftKey) { e.preventDefault(); $('form').requestSubmit(); }
   };
   thread.onchange = () => {
     selected = thread.value; historical = null;
-    $('[data-review]').textContent = focusSessionId && selected ? 'Review & reply' : 'Review Needs You';
+    $('[data-receipt]').hidden = true;
     void reset(!!selected);
   };
   root.oncancel = event => { event.preventDefault(); controller.abort(); };
@@ -462,7 +508,7 @@ export function openAssistant({ focusSessionId, reportTs, controller, review }) 
     }
     if (selected && !threads.some(item => item.id === selected)) thread.append(new Option(selected, selected));
     thread.value = selected; thread.disabled = false;
-    void reset(true);
+    void reset(true, true);
   }).catch(error => {
     if (signal.aborted) return;
     thread.replaceChildren(new Option(selected || 'General · No project', selected || ''));

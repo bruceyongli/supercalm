@@ -6,7 +6,7 @@ import { OmniASR } from './vendor/omni/omni-asr.mjs';
 
 const loaded = new WeakSet();
 export async function listenOmni({ context, voiceId, signal, onPartial, onFinal,
-  onConnection, onLevel, installCommit, recording } = {}) {
+  onConnection, onLevel, installCommit, recording, idleMs = 8000 } = {}) {
   let stream, source, captureNode, gain, asr, ready, final = '', finalDelivered = false,
     recordingTimer, idleTimer, committing = false, queuedSamples = 0;
   let pushes = Promise.resolve();
@@ -93,7 +93,7 @@ export async function listenOmni({ context, voiceId, signal, onPartial, onFinal,
       captureNode = new AudioWorkletNode(context, 'voice-capture');
       gain = context.createGain(); gain.gain.value = 0;
       source.connect(captureNode); captureNode.connect(gain); gain.connect(context.destination);
-      idleTimer = setTimeout(commit, 8000);
+      idleTimer = setTimeout(commit, idleMs);
       captureNode.port.onmessage = event => {
         if (committing || abort.signal.aborted) return;
         try {
