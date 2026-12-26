@@ -74,17 +74,29 @@ try {
   await search.close(); db.close(); rmSync(folder, { recursive: true, force: true });
 }
 
-const { assistantIntent } = await import('../web/assistant-intent.js');
+const { assistantIntent, invalidAgentPrompt } = await import('../web/assistant-intent.js');
 for (const [input, pending, expected] of [
   ['把结论转成给 agent 的 prompt', '', 'draft'], ['Tell the agent to ship online first.', '', 'draft'],
   ['不要发给 agent', '', ''], ['忽略这条', '', 'dismiss'], ['下一条', '', 'next'],
-  ['确认发送', '', ''], ['确认发送？', 'send', ''], ['确认发送。', 'send', 'confirm'],
-  ['确认忽略', 'send', ''], ['yes', 'send', ''], ['confirm dismiss', 'dismiss', 'confirm'],
+  ['确认发送', '', 'clarify'], ['确认发送？', 'send', 'clarify'], ['确认发送。', 'send', 'confirm'],
+  ['确认忽略', 'send', 'clarify'], ['yes', 'send', ''], ['confirm dismiss', 'dismiss', 'confirm'],
   ['Can you write a prompt and send it to this session?', '', 'draft'],
   ['Tell them to run the smoke tests.', '', 'draft'], ['Send it.', 'send', 'confirm'],
   ['我需要你告诉这个agent先测试', '', 'draft'], ['下一项', '', 'next'],
   ['Please test session continuity.', '', 'draft'], ['Also include memory usage.', 'send', 'draft'],
-  ['Send it?', 'send', ''], ['Go back', '', 'back'], ['Why?', 'send', ''],
+  ['Send it?', 'send', 'clarify'], ['Go back', '', 'back'], ['Why?', 'send', ''],
+  ['Nothing needed, so we’ll dismiss this one.', '', 'dismiss'],
+  ['不用处理了，忽略这条吧。', 'send', 'dismiss'],
+  ['Actually discard.', 'send', 'cancel'], ['其实，取消吧。', 'dismiss', 'cancel'],
+  ['不要丢弃草稿', 'send', 'clarify'], ["Don't discard it", 'send', 'clarify'],
+  ['Discard the draft?', 'send', 'clarify'], ['Discard the draft', 'dismiss', 'clarify'],
+  ['Dismiss this one and send it.', 'send', 'clarify'], ['Dismiss it?', 'send', 'clarify'],
+  ['小进，那我们', 'send', 'incomplete'], ['小进那我们。', '', 'incomplete'], ['So we should…', '', 'incomplete'],
+  ['小进，那我们怎么做？', '', ''], ['Remove the PDF link.', 'send', 'draft'],
   ['Make it shorter', 'send', 'draft'], ['取消', 'send', 'cancel'],
 ]) assert.equal(assistantIntent(input, pending), expected, input);
+for (const text of ['Dismiss this report.', 'Draft for review: Dismiss this report.', 'Actually discard.',
+  '待确认草稿：忽略这条', '小进，那我们', 'Discarded.', '已发送。', 'Send it.', 'Next item']) assert.ok(invalidAgentPrompt(text), text);
+for (const text of ['Cancel the deployment.', 'Discard the stale cache.', 'Remove the PDF link.',
+  'Remove this item from the shopping cart.', '删除过期缓存。', 'Do not deploy before testing.', 'Do not delete the old database.', '不要删除用户数据。']) assert.ok(!invalidAgentPrompt(text), text);
 console.log('voice_history.test ok');

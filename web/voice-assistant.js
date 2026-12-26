@@ -1,6 +1,6 @@
 import { createPreview, mediaPager } from './common.js';
 import { isPlaybackEcho, extractVoiceInterruption } from './voice-interruption.js';
-import { assistantIntent } from './assistant-intent.js';
+import { assistantIntent, invalidAgentPrompt } from './assistant-intent.js';
 import { listenOmni } from './omni-input.js';
 import { unlockAudio, voiceAudioContext, newPlayback, speakConversation, speakSmart, stopAllPlayback } from './tts-player.js';
 import { voiceTranscriptDisposition } from './voice-input.js';
@@ -202,7 +202,9 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     $('[data-dismiss]').hidden = !session?.current?.reportId || acted || !!pending;
     $('.va-tools').hidden = !selected || acted || !!pending;
     $('[data-prompt]').disabled = $('[data-dismiss]').disabled = busy || !session || working;
-    $('[data-confirm]').disabled = busy || working || (pending === 'send' && !editor.value.trim());
+    const invalid = pending === 'send' && invalidAgentPrompt(editor.value.trim());
+    editor.setCustomValidity(invalid ? 'Describe the work for the agent.' : '');
+    $('[data-confirm]').disabled = busy || working || invalid || (pending === 'send' && !editor.value.trim());
     $('[data-cancel]').disabled = applying;
     editor.readOnly = applying || working;
     input.placeholder = pending ? 'Confirm, cancel or keep discussing…' : 'Or type a question…';
@@ -210,7 +212,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     start.textContent = working ? 'Interrupt' : session ? 'Unmute mic' : 'Reconnect';
     stop.hidden = !listening && !working && !media;
     stop.textContent = listening && !working ? 'Mute mic' : 'Stop';
-    now.hidden = !commit || !currentMessage?.textContent;
+    now.hidden = !commit || working || !currentMessage?.textContent || currentMessage.parentNode.dataset.author !== 'You';
     send.disabled = busy || !session || listening || working || !input.value.trim();
     $('[data-sample]').disabled = busy || !session || working;
     $('[data-clear]').disabled = busy;
@@ -231,7 +233,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
   function context(line, data) {
     if (data.incomplete) node(line.parentNode, 'small', 'Live Story unavailable · using synced messages');
     if (data.unavailable) { node(line.parentNode, 'small', 'Project search unavailable · using this session'); return; }
-    if (!data.threads) return;
+    if (!data.threads || !data.sources?.length) return;
     const count = data.sources.length;
     const details = node(line.parentNode, 'details', '');
     node(details, 'summary', count + ' match' + (count === 1 ? '' : 'es') + ' · ' + data.threads
@@ -456,7 +458,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     $('.va-decide small').textContent = isSend ? 'Edit before sending. Say “confirm send” or “确认发送”.'
       : 'Only removes this report from Needs You. Say “confirm dismiss” or “确认忽略”.';
     $('[data-confirm]').textContent = isSend ? 'Confirm send' : 'Confirm dismiss';
-    controls();
+    controls(); follow();
   }
   async function confirm() {
     if (!pending || !session || busy || handle || $('[data-confirm]').disabled) return;
@@ -538,10 +540,56 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     }
     if (handsFree && !document.hidden) void listen();
   }
+  async function acknowledge(line) {
+    message('SuperCalm', line);
+    ready(); controls();
+    if (handsFree && await speakCue(line)) void listen();
+  }
+  async function cancelReview(zh, replaceWithDismiss = false) {
+    const action = pending;
+    if (!action) return acknowledge(zh ? '当前没有待确认的操作。' : 'There’s nothing pending to cancel.');
+    // Clear the card immediately. No old confirmation or retry can be used
+    // while the server invalidates this exact draft and its revision history.
+    busy = true;
+    retry?.remove(); retry = null;
+    draftLine?.remove(); draftLine = null;
+    dismissCard();
+    try {
+      if (action === 'send') {
+        const result = await api('discard-draft', { voiceId: session.voiceId, sessionId: selected, requestId: session.actionKey }, signal);
+        if (signal.aborted) return;
+        session.actionKey = result.actionKey;
+      }
+    } catch {
+      if (!signal.aborted) {
+        release();
+        failure(Error('Could not verify cancellation. Reconnect to review this session.'));
+      }
+      return;
+    } finally { busy = false; controls(); }
+    const line = action === 'send'
+      ? (zh ? '已丢弃草稿，没有发送。' : 'Draft discarded. Nothing was sent.')
+      : (zh ? '已取消移除，报告仍在待办中。' : 'Dismissal cancelled. The report stays in Needs You.');
+    if (!replaceWithDismiss) return acknowledge(line);
+    message('SuperCalm', line);
+    showCard('dismiss'); phase('idle', 'Confirm dismissal');
+    void resumeListening();
+  }
   function respond(text, existing) {
     const intent = assistantIntent(text, pending);
     if (!intent) return ask(text, false, existing);
+    if (intent === 'incomplete') {
+      ready(); controls();
+      if (handsFree) void listen();
+      return;
+    }
     if (!existing) message('You', text);
+    const zh = /[\p{Script=Han}]/u.test(text);
+    if (intent === 'clarify') {
+      if (!pending) return acknowledge(zh ? '当前没有待确认的操作。' : 'There’s no pending action to confirm.');
+      message('SuperCalm', zh ? '没有进行更改，请核对当前操作。' : 'Nothing changed. Please review the current action.');
+      ready(); controls(); return resumeListening();
+    }
     if (intent === 'confirm') return confirm();
     if (intent === 'end') return controller.abort();
     if (intent === 'wait') { ready(); if (handsFree) void listen(); return; }
@@ -552,11 +600,11 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       return;
     }
     if (intent === 'next') return advance();
-    if (intent === 'cancel') {
-      dismissCard(); phase('idle', 'Cancelled', 'Nothing was sent or dismissed.');
-    } else if (intent === 'dismiss') {
-      if (session.current?.reportId && !acted) { showCard('dismiss'); phase('idle', 'Confirm dismissal'); }
-      else phase('idle', 'No pending report', 'Nothing was dismissed.');
+    if (intent === 'cancel') return cancelReview(zh);
+    if (intent === 'dismiss') {
+      if (!session.current?.reportId || acted) return acknowledge(zh ? '没有可移除的报告。' : 'There’s no current report to dismiss.');
+      if (pending === 'send') return cancelReview(zh, true);
+      showCard('dismiss'); phase('idle', 'Confirm dismissal');
     } else if (intent === 'draft') {
       if (selected && !acted) return ask(text, false, true, true);
       phase('idle', 'Choose an agent session', 'Nothing was sent.');
@@ -621,7 +669,11 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       if (!valid()) return;
       if (!result) throw partial || Error('Reply interrupted. Your words are preserved.');
       answer.textContent = result.text;
-      draft ||= !!result.proposal;
+      draft = !result.blocked && (draft || !!result.proposal);
+      if (draft && result.model !== 'Manual draft' && invalidAgentPrompt(result.proposal || result.text)) {
+        answer.textContent = '';
+        throw Error('No agent instruction found. Describe the work to send.');
+      }
       record(draft ? 'Draft' : 'Omni', result.proposal || result.text);
       lastSpoken = result.text;
       session.actionKey = result.actionKey;
@@ -704,7 +756,10 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       const reference = echo || spoken;
       if (isPlaybackEcho(text, reference)) return '';
       const direct = extractVoiceInterruption(text, reference);
-      const words = direct || text;
+      // Strip a prefix only when it really is playback. A correction or
+      // negation in the owner's own words must survive transcription.
+      const prefix = direct && text.slice(0, text.lastIndexOf(direct)).trim();
+      const words = prefix && !assistantIntent(text, pending) && isPlaybackEcho(prefix, reference) ? direct : text;
       const intent = assistantIntent(words, pending);
       // Neither a quoted command nor the tail of the preceding narration
       // may confirm a card, including across the switch to a fixed cue.
@@ -724,7 +779,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
           if (!text) return;
           draft ||= currentMessage = message('You', '');
           draft.textContent = text; now.hidden = !commit; follow();
-          if (text && selected) $('[data-status]').textContent = 'Checking project history…';
+          $('[data-status]').textContent = selected && !assistantIntent(text, pending) ? 'Checking project history…' : 'Listening';
         },
         onLevel: rms => { if (valid()) $('.va-level i').style.transform = 'scaleX(' + Math.min(1, rms * 7) + ')'; },
         installCommit: fn => { if (valid()) { commit = fn; controls(); } },
@@ -734,6 +789,10 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       const words = result.text && filter(result.text, true);
       if (draft) currentMessage = null;
       capture = null; commit = null;
+      if (words && assistantIntent(words, pending) === 'incomplete') {
+        draft?.parentNode.remove(); empty.hidden = feed.children.length > 1;
+        controls(); void listen(); return;
+      }
       if (!words) {
         draft?.parentNode.remove(); empty.hidden = feed.children.length > 1;
         if ((result.text || handle || interrupted) && handsFree && !document.hidden) {
@@ -786,8 +845,8 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
   $('[data-confirm]').onclick = confirm;
   $('[data-cancel]').onclick = () => {
     const resume = handsFree;
-    halt(); dismissCard(); ready();
-    if (resume) { handsFree = true; void listen(); }
+    halt(); handsFree = resume;
+    void cancelReview(/[\p{Script=Han}]/u.test(feed.lastElementChild?.innerText || ''));
   };
   $('[data-visual]').onclick = async () => {
     const id = selected;

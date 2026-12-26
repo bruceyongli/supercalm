@@ -1,3 +1,4 @@
+import { assistantIntent, invalidAgentPrompt, unsupportedReceipt } from '../web/assistant-intent.js';
 import { DB_PATH } from './config.js';
 import { createHistorySearch, projectLookup } from './voice_history.js';
 import { projectConversation } from './voice_gateway_context.js';
@@ -122,7 +123,7 @@ const microphoneInput = createOmniInput({
     touch(vs);
     // Drafts only warm local search. Generation waits for the final question.
     return { voiceId, vs, item, epoch,
-      preview: text => vs.lookup?.preview(text, lastQuestion(vs)),
+      preview: text => vs.lookup?.preview(assistantIntent(text) ? '' : text, lastQuestion(vs)),
       alive: () => voiceSessions.has(vs.id) && (vs.actionEpoch || 0) === epoch && vs.items[vs.pointer] === item };
   },
   released(owner) {
@@ -744,6 +745,27 @@ function briefingPriority(item) {
   return { rank: 1, reason: 'Ready for review' };
 }
 
+// Discard only the reviewed draft. Replays cannot erase a later revision,
+// and an earlier stream cannot restore a key that has been revoked.
+route('POST', '/api/voice/discard-draft', async (req, res) => {
+  gcVoiceSessions();
+  const b = await readJson(req).catch(() => ({}));
+  const vs = voiceSessions.get(b.voiceId);
+  if (!vs?.assistant || !b.sessionId || vs.items[0]?.sessionId !== b.sessionId || vs.acted || vs.inflight)
+    return json(res, 409, { error: 'This conversation changed.' });
+  if (!vs.draftReady && b.requestId && b.requestId === vs.discardedKey)
+    return json(res, 200, { actionKey: vs.actionKey });
+  if (!vs.draftReady || b.requestId !== vs.actionKey)
+    return json(res, 409, { error: 'This draft changed.' });
+  vs.history = vs.history.filter(row => !row.draft);
+  vs.draftReady = false;
+  vs.discardedKey = vs.actionKey;
+  vs.actionKey = id('voice');
+  for (const job of vs.streamJobs.values()) job.dispose();
+  touch(vs);
+  return json(res, 200, { actionKey: vs.actionKey });
+});
+
 // Only a separate confirmation from the owner's UI can reach this boundary.
 // A model reply, transcript event or reconnected voice stream cannot execute it.
 route('POST', '/api/voice/action', async (req, res) => {
@@ -764,6 +786,8 @@ route('POST', '/api/voice/action', async (req, res) => {
   if (b.action === 'dismiss' && (!item.reportId || b.reportId !== item.reportId))
     return reject('There is no matching report to dismiss.');
   const text = typeof b.text === 'string' ? b.text.trim() : '';
+  if (b.action === 'send' && invalidAgentPrompt(text))
+    return reject('Describe the work for the agent before sending.');
   if (b.action === 'send' && (!vs.draftReady || !text || text.length > 4000 || active.status !== 'waiting'))
     return reject('This agent must be waiting for input. Your draft is still here.');
   vs.inflight = true;
@@ -1115,6 +1139,8 @@ route('POST', '/api/voice/converse', async (req, res) => {
   const item = vs.items[vs.pointer];
   const question = normalizeVoiceAddress(String(b.userText || '').trim());
   if (!item || (!vs.sessionOnly && !stillNeedsAttention(item.sessionId))) return json(res, 409, { error: 'This report was handled or replaced' });
+  if (vs.assistant && !b.opening && invalidAgentPrompt(question))
+    return json(res, 409, { error: 'Use the current review controls or finish your request.' });
   if (b.edit && (!vs.assistant || !vs.draftReady || typeof b.edit !== 'string' || b.edit.length > 4000))
     return json(res, 409, { error: 'Reopen the current draft before revising.' });
   if (vs.assistant && b.draft && (!item.sessionId || b.opening || vs.acted))
@@ -1215,10 +1241,34 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
       job.append(name, data);
       return true;
     } };
+    // Check the opening phrase before releasing its paired text/audio.
+    // A generated receipt is never evidence that a review action ran.
+    let firstText = '', blocked = false;
+    const screen = (name, data) => {
+      if (body.opening || audioStarted) return relay.emit(name, data);
+      if (blocked) return true;
+      if (name === 'text') { firstText += data.delta || ''; return true; }
+      if (name === 'audio') {
+        const phrase = data.text || firstText;
+        if (unsupportedReceipt(phrase) || unsupportedReceipt(firstText) || ((body.draft || /^(?:draft for review|待确认草稿)\s*[:：]/i.test(firstText))
+          && invalidAgentPrompt(firstText || phrase))) blocked = true;
+        if (blocked) return true;
+        if (firstText) relay.emit('text', { delta: firstText });
+      }
+      return relay.emit(name, data);
+    };
     try {
       // If the local reasoning server refuses admission, an opening or a
       // matched quote can still be read by Ming without a cloud model.
-      out = await relayOmniConversation({ ...payload, reply_reconnect: !body.opening && !body.draft && !sources.length }, relay);
+      out = await relayOmniConversation({ ...payload, reply_reconnect: !body.opening && !body.draft && !sources.length }, { ...relay, emit: screen });
+      if (!alive()) return;
+      if (blocked) {
+        const line = /\p{Script=Han}/u.test(question) ? '没有执行操作。请说明要交给代理的任务。'
+          : 'No action was taken. What would you like the agent to work on?';
+        job.append('text', { delta: line });
+        out = await relayOmniConversation(speechRequest(line), relay);
+        out.actualModel = 'Review guidance';
+      }
     } catch (error) {
       if (!alive() || audioStarted || job.text || error.retry?.code !== 'llm_unavailable') throw error;
       const excerpt = sanitizeForSpeech(body.opening ? spokenReport(report) : sources[0]?.excerpt).slice(0, 245).trim();
@@ -1241,23 +1291,25 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
       out.actualModel = body.draft ? 'Manual draft' : 'Source only';
     }
     if (!alive()) return;
-    if (!body.opening) vs.history.push({ role: 'user', content: question });
-    vs.history.push({ role: 'assistant', content: out.text });
-    trim(vs.history); touch(vs);
     // A conversational suggestion may only stage an editable card.
     const candidate = canPropose && /^(?:draft for review|待确认草稿)\s*[:：]\s*([\s\S]+)/i.exec(out.text)?.[1]?.trim();
-    const proposal = candidate && candidate.length <= 4000 && voiceDraftGrounding(question, candidate).ok ? candidate : '';
-    if (body.draft || proposal) {
+    const proposal = candidate && candidate.length <= 4000 && !invalidAgentPrompt(candidate) && voiceDraftGrounding(question, candidate).ok ? candidate : '';
+    const draft = !blocked && (!!body.draft || !!proposal);
+    if (draft && invalidAgentPrompt(out.text)) throw Error('Describe the work for the agent before drafting.');
+    if (!body.opening) vs.history.push({ role: 'user', content: question, draft });
+    vs.history.push({ role: 'assistant', content: out.text, draft });
+    trim(vs.history); touch(vs);
+    if (draft) {
       vs.draftReady = true;
       vs.actionKey = id('voice');
     }
     if (item.sessionId) {
       try { store.addEvent(item.sessionId, 'voice-assistant-turn', {
-        reportId: item.reportId, mode: body.opening ? 'briefing' : body.draft || proposal ? 'draft' : 'question',
+        reportId: item.reportId, mode: body.opening ? 'briefing' : draft ? 'draft' : 'question',
         model: out.actualModel, sources: sources.length, files: artifacts.length,
       }); } catch {}
     }
-    job.append('done', { text: out.text, model: out.actualModel, voice: out.speaker, frames: out.frames, proposal, actionKey: vs.actionKey });
+    job.append('done', { text: out.text, model: out.actualModel, voice: out.speaker, frames: out.frames, proposal, blocked, actionKey: vs.actionKey });
   } catch (error) {
     job.append(error.retry ? 'retry' : 'error', { ...error.retry, detail: error.message, partial: !!job.text });
   } finally {

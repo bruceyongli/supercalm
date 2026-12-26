@@ -109,8 +109,9 @@ const spark = httpServer(async (req, res) => {
   if (!body.tts_only) {
     const context = body.history?.map(row => row.content).join('\n') || '';
     const zh = body.text.startsWith('为什么');
-    const first = context.includes('graphite with a mint') ? 'We chose graphite for the Juniper panel.' : zh ? '现在中英文都允许自动识别。' : 'Chinese and English are now both allowed.';
-    const second = context.includes('graphite with a mint') ? ' Mint is the accent color.' : zh ? '报告已经提前准备好，你也可以继续问计划里的细节。' : 'The briefing is prepared before Accept, and you can ask about its plan.';
+    const first = conversationBehavior?.reply || (context.includes('graphite with a mint') ? 'We chose graphite for the Juniper panel.' : zh ? '现在中英文都允许自动识别。' : 'Chinese and English are now both allowed.');
+    const second = conversationBehavior?.reply ? '' : context.includes('graphite with a mint') ? ' Mint is the accent color.' : zh ? '报告已经提前准备好，你也可以继续问计划里的细节。' : 'The briefing is prepared before Accept, and you can ask about its plan.';
+    if (conversationBehavior) conversationBehavior.context = context;
     trace.push({ event: 'live-conversation', projectHistory: context.includes('graphite with a mint'), route: body.llm_route,
       sourceResolved: context.includes('The delay came from generating the briefing after Accept.'),
       text: body.text, voice: body.voice, ttsOnly: body.tts_only });
@@ -611,6 +612,44 @@ try {
   for (const path of ['turn', 'continue', 'dismiss']) {
     assert.equal((await postVoice(path, { voiceId: project.voiceId, userText: 'Send it now' })).status, 409);
   }
+  const scoped = { voiceId: project.voiceId, sessionId: 's_voice_fixture' };
+  for (const userText of ["Nothing needed, so we'll dismiss this one.", 'Actually discard.', '小进，那我们']) {
+    assert.equal((await postVoice('converse', { ...scoped, userText, requestId: 'control-only' })).status, 409);
+  }
+  const converse = async (requestId, userText, draft = false) => {
+    const response = await fetch(base + 'api/voice/converse', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...scoped, requestId, userText, draft }) });
+    const wire = await response.text();
+    assert.equal(response.status, 200, wire.slice(-200));
+    const done = wire.split('\n\n').find(row => row.includes('event: done'));
+    assert.ok(done, wire.slice(-200));
+    return { ...JSON.parse(done.split('data: ')[1]), wire };
+  };
+  for (const [i, reply] of ['Discarded.', 'Draft for review: Dismiss this report.', 'Dismiss this report.'].entries()) {
+    conversationBehavior = { reply };
+    const result = await converse('bad-reply-' + i, 'The release seems fine.', i === 2);
+    assert.ok(result.blocked);
+    assert.equal(result.proposal, '');
+    assert.equal(result.actionKey, project.actionKey);
+    assert.ok(!result.wire.includes(reply), 'fabricated receipt or prompt never reached the player');
+  }
+  conversationBehavior = { reply: 'Test the indigo toolbar.' };
+  const reviewed = await converse('discard-test', 'Test the indigo toolbar.', true);
+  const discard = { ...scoped, requestId: reviewed.actionKey };
+  const deliver = { ...discard, confirmed: true, action: 'send', text: 'Dismiss this report.' };
+  assert.equal((await postVoice('action', deliver)).status, 409);
+  assert.equal((await postVoice('discard-draft', { ...discard, sessionId: 's_related' })).status, 409);
+  const revoked = await postVoice('discard-draft', discard);
+  assert.equal(revoked.status, 200);
+  assert.notEqual(revoked.body.actionKey, reviewed.actionKey);
+  assert.deepEqual(await postVoice('discard-draft', discard), revoked);
+  assert.equal((await postVoice('action', { ...deliver, text: 'Test the indigo toolbar.' })).status, 409);
+  assert.equal((await postVoice('converse', { ...scoped, requestId: 'discard-test', userText: 'Test the indigo toolbar.', draft: true })).status, 410);
+  conversationBehavior = { reply: 'Verify the graphite panel.' };
+  await converse('replacement-test', 'Verify the graphite panel.', true);
+  assert.doesNotMatch(conversationBehavior.context, /indigo toolbar/);
+  assert.equal((await postVoice('discard-draft', discard)).status, 409);
+  conversationBehavior = null;
   await postVoice('stop', { voiceId: project.voiceId });
   const target = 's_briefing', log = join(scratch, 'agent.ndjson');
   assert.equal(spawnSync(wrapper, ['new-session', '-d', '-s', target, '-x', '100', '-y', '30',
@@ -683,6 +722,12 @@ try {
   await dialog.locator('[data-prompt]').click();
   await dialog.locator('[data-confirm]').waitFor();
   await shot('va-draft');
+  await dialog.locator('.va-decide textarea').fill('Dismiss this report.');
+  assert.ok(await dialog.locator('[data-confirm]').isDisabled());
+  await dialog.locator('[data-cancel]').click();
+  await dialog.getByText('Draft discarded. Nothing was sent.').waitFor();
+  await dialog.locator('[data-prompt]').click();
+  await dialog.locator('[data-confirm]').waitFor();
   await dialog.locator('.va-decide textarea').fill('Keep the launch screen unchanged.');
   await dialog.locator('form textarea').fill('Why?');
   await dialog.locator('form textarea').press('Enter');
