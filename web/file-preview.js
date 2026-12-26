@@ -31,6 +31,33 @@ export async function previewWorkbook(body, url, bytes, signal, current) {
   }
 }
 
+export function previewPdf(body, url, name, signal) {
+  const link = document.createElement('a');
+  link.href = url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = 'Open PDF ↗';
+  const fallback = document.createElement('div');
+  fallback.className = 'asset-detail-file';
+  fallback.append(link);
+  if (navigator.pdfViewerEnabled === false || (navigator.userAgent.includes('AppleWebKit') && !/Chrome\/|Chromium\//.test(navigator.userAgent))) {
+    const host = document.createElement('div');
+    host.className = 'pdf-reader';
+    host.tabIndex = 0;
+    host.textContent = 'Loading PDF…';
+    body.replaceChildren(host);
+    return import('./pdf-preview.js').then(({ showPdf }) => showPdf(host, url, name, signal, fallback))
+      .catch(() => host.replaceWith(fallback));
+  }
+  const viewer = document.createElement('object');
+  viewer.className = 'attachment-pdf';
+  viewer.type = 'application/pdf';
+  viewer.setAttribute('aria-label', name);
+  viewer.data = url;
+  viewer.append(fallback);
+  body.replaceChildren(viewer);
+}
+
 // Shared by clicked report/terminal links and the Files/Preview workspaces.
 export function mountFilePreview(host, meta, { signal, isCurrent = () => true, actions } = {}) {
   const stopMedia = () => host.querySelectorAll('audio, video').forEach(media => media.pause());
@@ -105,6 +132,7 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, a
     if (meta.contentKind === 'image') { body.innerHTML = `<img class="asset-detail-image" src="${escapeHtml(meta.viewUrl)}" alt="${escapeHtml(meta.path)}">`; return; }
     if (meta.contentKind === 'video') { body.innerHTML = `<video class="asset-detail-video" controls playsinline preload="metadata" src="${escapeHtml(meta.viewUrl)}"></video>`; return; }
     if (meta.contentKind === 'audio') { body.innerHTML = `<audio class="asset-detail-audio" controls preload="metadata" aria-label="${escapeHtml(meta.name || meta.path)}" src="${escapeHtml(meta.viewUrl)}"></audio>`; return; }
+    if (meta.contentKind === 'pdf') return previewPdf(body, meta.viewUrl, meta.name || meta.path, signal);
     if (workbook) return previewWorkbook(body, meta.downloadUrl, meta.bytes, signal, current);
     if (meta.binary && /\.zip$/i.test(meta.path)) {
       body.innerHTML = '<div class="workspace-empty">Reading ZIP contents…</div>';
@@ -120,7 +148,7 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, a
       body.innerHTML = `<div class="asset-detail-file">ZIP preview unavailable. <a href="${escapeHtml(meta.downloadUrl)}" download>Download ZIP</a></div>`;
       return;
     }
-    if (!textFile) { body.innerHTML = `<div class="asset-detail-file"><a href="${escapeHtml(openUrl)}" target="_blank" rel="noopener noreferrer">${meta.contentKind === 'pdf' ? 'Open PDF ↗' : 'Download file'}</a></div>`; return; }
+    if (!textFile) { body.innerHTML = `<div class="asset-detail-file"><a href="${escapeHtml(openUrl)}" target="_blank" rel="noopener noreferrer">Download file</a></div>`; return; }
     if (!textPromise && meta.previewText == null) body.innerHTML = '<div class="workspace-empty">Loading…</div>';
     try {
       const text = await loadText();

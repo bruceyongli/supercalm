@@ -762,14 +762,16 @@ export function createPreview(title, { parent = document.body, inline = false, c
 }
 
 // Keep the controls mounted across slides so touch and keyboard focus stay put.
-export function mediaPager(host, total, initial, select) {
+export function mediaPager(host, total, initial, select, kind = 'media') {
   if (total < 2) return;
   let index = initial;
   const nav = document.createElement('nav');
   nav.className = 'media-pager';
-  nav.setAttribute('aria-label', 'Images and videos');
-  nav.innerHTML = '<button type="button" aria-label="Previous media">←</button><output aria-live="polite"></output><button type="button" aria-label="Next media">→</button>';
+  nav.setAttribute('aria-label', kind === 'page' ? 'PDF pages' : 'Images and videos');
+  nav.innerHTML = '<button type="button">←</button><output aria-live="polite"></output><button type="button">→</button>';
   const [prev, next] = nav.querySelectorAll('button');
+  prev.setAttribute('aria-label', 'Previous ' + kind);
+  next.setAttribute('aria-label', 'Next ' + kind);
   const update = () => { nav.querySelector('output').textContent = (index + 1) + ' / ' + total; };
   function move(delta) {
     index = (index + delta + total) % total;

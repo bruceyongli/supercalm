@@ -14,7 +14,7 @@ import { cleanFileReference, localFilePath, isFileReference } from './file-refer
 import { terminalFileReferences, installTerminalLinkTaps } from './terminal-file-links.js';
 import { fitTerminalGrid } from './terminal-layout.js';
 import { installTerminalScrolling, terminalScrollMode, terminalHasNativeLatest, terminalLatestVisible } from './terminal-scroll.js';
-import { mountFilePreview, previewWorkbook } from './file-preview.js';
+import { mountFilePreview, previewPdf, previewWorkbook } from './file-preview.js';
 import { attachmentDraft, captureTransferredFiles, COMPOSER_FILE_LIMIT, missingMediaBytes, previewDescriptor } from './composer-files.js';
 import { installSessionHandoff } from './session-handoff.js';
 import { groupedModelOptions, modelOptionLabel } from './model-select.js';
@@ -3583,7 +3583,7 @@ function openComposerAttachmentDetail(a) {
     }
     if (a.kind === 'image') body.innerHTML = `<img class="asset-detail-image" src="${src}" alt="${label}">`;
     else if (a.kind === 'audio' || a.kind === 'video') body.innerHTML = `<${a.kind} class="asset-detail-${a.kind}" controls playsinline preload="metadata" src="${src}" aria-label="${label}"></${a.kind}>`;
-    else if (a.kind === 'pdf' && navigator.pdfViewerEnabled !== false) body.innerHTML = `<object class="attachment-pdf" type="application/pdf" data="${src}" aria-label="${label}"><p class="asset-detail-text">Save the PDF to view it on this device.</p></object>`;
+    else if (a.kind === 'pdf') return previewPdf(body, a.previewUrl, a.name, preview.signal);
     else return note('No inline preview for this file type. You can still save or send it.');
     const media = body.querySelector('img, audio, video');
     if (media) media.onerror = () => { if (media.isConnected) { a.previewFailed = true; renderAttachments(); } };

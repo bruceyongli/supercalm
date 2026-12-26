@@ -205,7 +205,7 @@ main { padding: 14px 16px 60px; max-width: 1200px; margin: 0 auto; }
   line-height: 1.4; text-overflow: ellipsis;
 }
 .attachment-chip .asset-card-badge { bottom: 30px; }
-.attachment-pdf { display: block; width: 100%; height: min(65dvh, 720px); border: 0; }
+.attachment-pdf { display: block; width: 100%; height: min(65dvh, 720px); border: 0; color-scheme: dark; background: #171a1f; }
 .asset-card-actions {
   position: absolute; top: 6px; right: 6px; display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end;
   max-width: calc(100% - 12px); padding: 3px; border-radius: 6px; background: rgba(13, 17, 23, 0.93);
@@ -3249,14 +3249,21 @@ body.map-expanded-open { overflow: hidden; }
   .ev-pane { padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
 }
 
-.preview-surface > .media-pager, .va-files > .media-pager {
+.pdf-reader {
+  display: grid; grid-template-rows: minmax(0, 1fr) auto; align-items: center;
+  height: var(--preview-height, 70dvh); background: #171a1f; color: #a8beba; text-align: center;
+}
+.pdf-page { display: grid; place-items: center; width: 100%; height: 100%; min-height: 0; overflow: auto; }
+.pdf-page canvas { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.pdf-reader > .media-pager { margin-block: 6px; }
+.preview-surface > .media-pager, .va-files > .media-pager, .pdf-reader > .media-pager {
   display:flex; align-items:center; justify-content:center; gap:4px;
   width:max-content; margin:0 auto; border-radius:22px; color:#d0e0df;
   background:#172124ef; font:13px/1.4 system-ui; font-variant-numeric:tabular-nums;
 }
 .preview-surface > .media-pager { position:absolute; bottom:max(9px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); z-index:4; }
 .preview-surface:has(> .media-pager):has(video) > .media-pager { bottom:68px }
-.preview-surface > .media-pager button, .va-files > .media-pager button {
+.preview-surface > .media-pager button, .va-files > .media-pager button, .pdf-reader > .media-pager button {
   display:grid; place-items:center; cursor:pointer; font:20px/1 system-ui; border:none;
   color:#a5d4cb; width:42px; height:40px; padding:0; border-radius:50%; background:none;
 }

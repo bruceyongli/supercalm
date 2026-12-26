@@ -225,7 +225,7 @@ try {
     }
     await cards.nth(4).locator('.asset-card-open').click();
     const pdfDialog = page.getByRole('dialog',{name:'报告.pdf'});
-    assert.equal(await pdfDialog.locator('.attachment-pdf').count(), await page.evaluate(() => navigator.pdfViewerEnabled === false ? 0 : 1));
+    await pdfDialog.locator('object.attachment-pdf, .pdf-page canvas').waitFor({ state: 'visible' });
     assert.equal(await pdfDialog.locator('[data-save-attachment]').evaluate(async a => (await fetch(a.href)).text()),pdf);
     if (mobile) await page.locator('.preview-reveal').tap();
     else await page.locator('.preview-content').hover();

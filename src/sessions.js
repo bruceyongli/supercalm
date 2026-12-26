@@ -4209,7 +4209,9 @@ route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
 
   try {
     const type = FILE_VIEW_CONTENT_TYPES[ext] || (isImg || isVideo || isAudio || isPdf ? 'application/octet-stream' : 'text/plain; charset=utf-8');
-    if (isVideo || isAudio || workbook || download) {
+    // PDF viewers need the cross-reference table at EOF, often via a
+    // suffix range. The bounded text preview can omit it entirely.
+    if (isVideo || isAudio || isPdf || workbook || download) {
       streamMediaFile(req, res, target, file, {
         'content-type': type,
         'cache-control': 'private, max-age=15',
@@ -4219,7 +4221,7 @@ route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
     }
     const data = await storedFileRead(target, file, FILE_VIEW_MAX_BYTES);
     const truncated = st.size > FILE_VIEW_MAX_BYTES;
-    const inline = !download && (/^text\//.test(type) || /json|pdf|markdown/.test(type) || isImg);
+    const inline = !download && (/^text\//.test(type) || /json|markdown/.test(type) || isImg);
     const headers = {
       'content-type': type,
       'cache-control': 'private, max-age=15',

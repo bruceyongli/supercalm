@@ -493,6 +493,30 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
   assert.match(rawBook.headers.get('content-type'), /spreadsheetml/);
   assert.equal((await rawBook.arrayBuffer()).byteLength, book.bytes);
   assert.ok(book.bytes > 2 * 1024 * 1024);
+  // Put a real PDF cross-reference table beyond the 2 MiB text preview cap.
+  const pdfName = '季度报告.PDF';
+  const commands = '0.1 0.2 0.23 rg 0 0 500 640 re f 0.5 0.85 0.78 rg BT /F1 26 Tf 32 562 Td (Quarterly report) Tj ET\n';
+  const offsets = [];
+  let pdf = '%PDF-1.4\n' + ('%' + ' '.repeat(120) + '\n').repeat(18000);
+  for (const obj of ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Count 2/Kids [3 0 R 6 0 R]>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox [0 0 500 640]/Resources <</Font <</F1 4 0 R>>>>/Contents 5 0 R>>',
+    '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', `<</Length ${commands.length}>>\nstream\n${commands}endstream`,
+    '<</Type/Page/Parent 2 0 R/MediaBox [0 0 500 640]/Resources <<>>>>']) {
+    offsets.push(pdf.length);
+    pdf += offsets.length + ' 0 obj\n' + obj + '\nendobj\n';
+  }
+  pdf += 'xref\n0 7\n0000000000 65535 f \n' + offsets.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('') +
+    'trailer\n<</Size 7/Root 1 0 R>>\nstartxref\n' + pdf.length + '\n%%EOF\n';
+  await writeFile(join(projectRoot, pdfName), pdf);
+  const pdfMeta = await (await fileRequest(pdfName)).json();
+  assert.equal(pdfMeta.contentKind, 'pdf');
+  const rawPdf = await fileRequest(pdfName, '&raw=1');
+  assert.equal(rawPdf.headers.get('content-type'), 'application/pdf');
+  assert.match(rawPdf.headers.get('content-disposition'), /^inline/);
+  assert.equal((await rawPdf.text()).length, pdf.length);
+  const tail = await fetch(base + '/' + pdfMeta.viewUrl, { headers: { Range: 'bytes=-16' } });
+  assert.equal(tail.status, 206);
+  assert.equal(await tail.text(), pdf.slice(-16));
   const checkWorkbook = async page => {
     await page.setViewportSize({ width: 390, height: 780 });
     await page.evaluate(meta => window.openPreview(meta), book);
@@ -541,6 +565,28 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     await page.route('**/__file-preview-test', route => route.fulfill({ contentType: 'text/html', body: fixture }));
     await page.goto(`${base}/aios/__file-preview-test`);
     await page.waitForFunction(() => window.mountPreview);
+    await page.evaluate(meta => window.openPreview(meta), pdfMeta);
+    const pdfDialog = page.getByRole('dialog', { name: pdfName });
+    assert.equal(await pdfDialog.locator('[data-file-open]').getAttribute('href'), pdfMeta.viewUrl);
+    assert.equal(await pdfDialog.locator('a[download]').getAttribute('href'), pdfMeta.downloadUrl);
+    if (await pdfDialog.locator('object').count()) {
+      const viewer = pdfDialog.locator('object[type="application/pdf"]');
+      assert.equal(await viewer.getAttribute('data'), pdfMeta.viewUrl);
+      assert.ok((await viewer.boundingBox()).height > 300);
+    } else {
+      const canvas = pdfDialog.locator('.pdf-page canvas');
+      assert.equal(await canvas.evaluate(el => el.getContext('2d').getImageData(10, 10, 1, 1).data[1]), 51);
+      await pdfDialog.getByRole('button', { name: 'Next page' }).click();
+      await pdfDialog.locator('canvas[aria-label$="2 / 2"]').waitFor();
+      await pdfDialog.getByRole('button', { name: 'Previous page' }).click();
+      await pdfDialog.locator('canvas[aria-label$="1 / 2"]').waitFor();
+    }
+    if (process.env.AIOS_PDF_VISUAL_DIR) {
+      await page.waitForTimeout(1600);
+      await page.screenshot({ path: join(process.env.AIOS_PDF_VISUAL_DIR, page.context().browser().browserType().name() + '.png') });
+    }
+    await page.mouse.click(3, 3);
+    await pdfDialog.waitFor({ state: 'detached' });
     await page.evaluate(meta => window.mountPreview(meta), listeningRoom);
     await checkPlayers(page.frameLocator('.file-render-frame'));
     await page.emulateMedia({ colorScheme: 'light' });
