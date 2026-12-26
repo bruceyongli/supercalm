@@ -1,3 +1,4 @@
+import { delimitedTable } from './delimited.js';
 import { zipDirectory } from './zip-directory.js';
 import { glyph } from './workspace-ui.js';
 import { escapeHtml, renderMarkdown } from './common.js';
@@ -43,30 +44,31 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, a
   }
   const workbook = /\.xlsx$/i.test(meta.name || meta.path);
   const textFile = !workbook && !meta.binary && (Boolean(meta.renderUrl) || !['image', 'video', 'audio', 'pdf'].includes(meta.contentKind));
+  const delimited = textFile && /\.(csv|tsv)$/i.test(meta.name || meta.path);
   const markdown = textFile && /\.(md|markdown)$/i.test(meta.path);
-  const rendered = textFile && (meta.renderUrl ? meta.renderInline !== false : markdown);
+  const rendered = textFile && (meta.renderUrl ? meta.renderInline !== false : markdown || delimited);
   let mode = rendered ? 'rendered' : 'source', revision = 0, textPromise;
   const current = () => !signal?.aborted && isCurrent() && host.isConnected;
-  const loadText = () => textPromise ||= fetch(meta.viewUrl, { signal }).then(r => {
+  const loadText = () => meta.previewText ?? (textPromise ||= fetch(meta.viewUrl, { signal }).then(r => {
     if (!r.ok) throw new Error(`Could not load source (HTTP ${r.status})`);
     return r.text();
-  }).catch(error => { textPromise = null; throw error; });
+  }).catch(error => { textPromise = null; throw error; }));
   const openUrl = meta.previewUrl || meta.renderUrl || meta.viewUrl;
   const control = (name, icon, attributes, link = false) => {
     const tag = link ? 'a' : 'button';
     const style = actions ? '' : ' class="btn ghost sm"';
-    const label = actions ? (icon ? glyph(icon) : 'ZIP') : name;
+    const label = actions && icon ? glyph(icon) : actions && name === 'Download ZIP' ? 'ZIP' : name;
     return `<${tag}${style} ${attributes} title="${name}" aria-label="${name}">${label}</${tag}>`;
   };
   const toolbar = document.createElement('div');
-  toolbar.className = 'file-toolbar';
+  toolbar.className = delimited ? 'file-toolbar delimited-tools' : 'file-toolbar';
   toolbar.innerHTML = [
-    rendered && control('Rendered', 'eye', 'type="button" data-file-mode="rendered"'),
-    rendered && control('Source', 'code', 'type="button" data-file-mode="source"'),
+    rendered && control(delimited ? 'Table' : 'Rendered', delimited ? null : 'eye', 'type="button" data-file-mode="rendered"'),
+    rendered && control(delimited ? 'Raw' : 'Source', delimited ? null : 'code', 'type="button" data-file-mode="source"'),
     textFile && control('Copy source', 'copy', 'type="button" data-file-copy'),
-    (!workbook || meta.previewUrl) && control(meta.renderUrl ? 'Open rendered' : 'Open tab', 'external',
+    openUrl && (!(workbook || delimited) || meta.previewUrl) && control(meta.renderUrl ? 'Open rendered' : 'Open tab', 'external',
       `data-file-open href="${escapeHtml(openUrl)}" target="_blank" rel="noopener noreferrer"`, true),
-    control('Download', 'download', `href="${escapeHtml(meta.downloadUrl)}" download`, true),
+    meta.downloadUrl && control('Download', 'download', `href="${escapeHtml(meta.downloadUrl)}" download`, true),
     meta.renderUrl && /\.html?$/i.test(meta.path) && control('Download ZIP', null, `href="${escapeHtml(meta.renderUrl)}?zip=1" download`, true),
     '<span data-file-message role="status"></span>',
   ].filter(Boolean).join('');
@@ -74,7 +76,9 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, a
   (actions || host).prepend(toolbar);
   const body = host.querySelector('[data-file-body]');
   const message = toolbar.querySelector('[data-file-message]');
+  let pendingFrame;
   async function paint() {
+    pendingFrame?.abort();
     const rev = ++revision;
     for (const button of toolbar.querySelectorAll('[data-file-mode]')) {
       const on = button.dataset.fileMode === mode;
@@ -82,7 +86,20 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, a
       button.setAttribute('aria-pressed', String(on));
     }
     if (mode === 'rendered' && meta.renderUrl) {
-      body.innerHTML = `<iframe class="file-render-frame" title="Rendered ${escapeHtml(meta.name || meta.path)}" ${markdown ? 'sandbox="allow-scripts allow-downloads allow-popups"' : 'sandbox="allow-scripts allow-popups"'} referrerpolicy="no-referrer" src="${escapeHtml(meta.renderUrl)}"></iframe>`;
+      body.innerHTML = `<iframe class="file-render-frame" aria-busy="true" title="Rendered ${escapeHtml(meta.name || meta.path)}" ${markdown ? 'sandbox="allow-scripts allow-downloads allow-popups"' : 'sandbox="allow-scripts allow-popups"'} referrerpolicy="no-referrer" src="${escapeHtml(meta.renderUrl)}"></iframe>`;
+      // WebKit paints an opaque white about:blank even on a dark iframe.
+      // Reveal on DOM readiness, without waiting for embedded media to finish.
+      const frame = body.firstElementChild;
+      const pending = pendingFrame = new AbortController();
+      const lifetime = signal ? AbortSignal.any([signal, pending.signal]) : pending.signal;
+      const reveal = () => {
+        pending.abort();
+        if (current() && rev === revision) frame.removeAttribute('aria-busy');
+      };
+      frame.addEventListener('load', reveal, { signal: lifetime });
+      window.addEventListener('message', event => {
+        if (event.source === frame.contentWindow && event.data === 'supercalm:report-ready') reveal();
+      }, { signal: lifetime });
       return;
     }
     if (meta.contentKind === 'image') { body.innerHTML = `<img class="asset-detail-image" src="${escapeHtml(meta.viewUrl)}" alt="${escapeHtml(meta.path)}">`; return; }
@@ -104,13 +121,26 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, a
       return;
     }
     if (!textFile) { body.innerHTML = `<div class="asset-detail-file"><a href="${escapeHtml(openUrl)}" target="_blank" rel="noopener noreferrer">${meta.contentKind === 'pdf' ? 'Open PDF ↗' : 'Download file'}</a></div>`; return; }
-    body.innerHTML = '<div class="workspace-empty">Loading source…</div>';
+    if (!textPromise && meta.previewText == null) body.innerHTML = '<div class="workspace-empty">Loading…</div>';
     try {
       const text = await loadText();
       if (!current() || rev !== revision) return;
-      const note = meta.truncated ? '\n\n… Source truncated at 2 MB — download for the full file.' : '';
-      body.innerHTML = mode === 'rendered' ? `<div class="md-view">${renderMarkdown(text)}</div>`
-        : `<pre class="asset-detail-text">${escapeHtml(text + note)}</pre>`;
+      if (mode === 'rendered') {
+        body.innerHTML = delimited ? delimitedTable(text, meta.name || meta.path, meta.truncated)
+          : '<div class="md-view">' + renderMarkdown(text) + '</div>';
+      } else {
+        const pre = document.createElement('pre');
+        pre.className = 'asset-detail-text';
+        pre.textContent = text;
+        body.replaceChildren(pre);
+        if (meta.truncated) {
+          const note = document.createElement('div');
+          note.className = 'sheet-note';
+          note.textContent = 'Partial source. Download for the full file.';
+          body.append(note);
+        }
+      }
+      host.scrollTop = 0;
     } catch (error) {
       if (current() && rev === revision) body.innerHTML = `<div class="workspace-empty">${escapeHtml(error.message)}</div>`;
     }

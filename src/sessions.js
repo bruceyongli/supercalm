@@ -1,3 +1,4 @@
+import { reportPage } from './report_theme.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { stat, open, writeFile, readdir, mkdir, readFile, realpath } from 'node:fs/promises';
@@ -184,6 +185,10 @@ copy to Downloads, save the same folder under $AIOS_SESSION_ARTIFACTS/Downloads/
 Story link pointed at the session artifact. Include the link in progress updates too, even when
 also describing a Finder path with arrows. For HTML reports, keep
 relative assets with the page in a dedicated subfolder and link the entry page.
+Use a dark background by default for reports, HTML pages and visual deliverables unless the user
+or business requirements call for another theme. Set color-scheme: dark and inline dark html/body
+backgrounds before loading assets, including during loading and overscroll. Keep text readable.
+For a required custom/light HTML theme, add data-supercalm-theme="original" to the html element.
 Never create ad-hoc files or folders directly in $HOME. AIOS provides these dedicated locations and
 sweeps them when a session ends; create permanent projects through AIOS rather than under home yourself.
 Reuse an existing repository through an isolated git worktree instead of cloning the same repo for
@@ -4157,9 +4162,9 @@ route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
     const links = paths.sort().map(path => ({ name: basename(path),
       url: '/aios/api/session/' + encodeURIComponent(sid) + '/file?path=' + encodeURIComponent('$AIOS_SESSION_ARTIFACTS/' + path) + '&open=1' }));
     if (u.searchParams.get('open') !== '1') return json(res, 200, { path: rel, contentKind: 'directory', links });
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'" });
-    return res.end('<!doctype html><meta charset="utf-8"><h1>' + escapeHtml(rel) + '</h1>' +
-      (links.map(link => '<p><a href="' + escapeHtml(link.url) + '">' + escapeHtml(link.name) + '</a></p>').join('') || 'No shared files in this folder.'));
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" });
+    return res.end(reportPage(rel, '<h1>' + escapeHtml(rel) + '</h1>' +
+      (links.map(link => '<p><a href="' + escapeHtml(link.url) + '">' + escapeHtml(link.name) + '</a></p>').join('') || 'No shared files in this folder.')));
   }
   if (st.isDirectory()) return json(res, 400, { error: 'path is a directory' });
   const ext = extname(target).toLowerCase();
@@ -4170,7 +4175,7 @@ route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
   const viewBase = `api/session/${encodeURIComponent(sid)}/file?path=${encodeURIComponent(rel)}`;
 
   const workbook = ext === '.xlsx';
-  const previewUrl = workbook && 'workbook.html?session=' + encodeURIComponent(sid) + '&path=' + encodeURIComponent(rel);
+  const previewUrl = (workbook || ext === '.csv' || ext === '.tsv') && 'workbook.html?session=' + encodeURIComponent(sid) + '&path=' + encodeURIComponent(rel);
   if (u.searchParams.get('open') === '1' && !raw) {
     const rendered = renderedFileMeta(sid, file.canonicalTarget || target, st.size);
     const destination = previewUrl || rendered.renderInline !== false && rendered.renderUrl || `${viewBase}&raw=1`;
@@ -4194,7 +4199,7 @@ route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
     return json(res, 200, {
       path: displayPath, rel, name: basename(target),
       bytes: st.size, mtime: st.mtimeMs, contentKind: kind, binary: kind === 'binary' || workbook,
-      ...(workbook && { previewUrl }),
+      ...(previewUrl && { previewUrl }),
       storage: file.archive ? 'archive' : 'local',
       truncated: kind === 'text' && st.size > FILE_VIEW_MAX_BYTES,
       viewUrl: `${viewBase}&raw=1`, downloadUrl: `${viewBase}&raw=1&download=1`,

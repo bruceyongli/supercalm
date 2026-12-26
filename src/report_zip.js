@@ -1,3 +1,4 @@
+import { reportPage } from './report_theme.js';
 // A report export contains the report and its local dependency graph. Never
 // walk the checkout or export an entire artifact folder. No network fetches.
 import { crc32 } from 'node:zlib';
@@ -93,11 +94,6 @@ function dependencies(text, ext) {
   return refs;
 }
 
-function page(title, body) {
-  return '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' +
-    escapeHtml(title) + '</title><style>body{max-width:920px;margin:3em auto;padding:0 20px;font:16px/1.65 system-ui;color:#20252b;overflow-wrap:anywhere}pre{white-space:pre-wrap}a{color:#0969da}td,th{padding:.4em;border:1px solid #ddd}table{border-collapse:collapse}</style>' + body;
-}
-
 // The same extension list and real-directory boundary as rendered previews.
 // Top-level references come from a server-read Story event or a verified grant.
 export async function sendReportZip(res, { session, story, resolveFile, entry, types }) {
@@ -169,13 +165,13 @@ export async function sendReportZip(res, { session, story, resolveFile, entry, t
     return urlPath(relative(base, node.name + (markdown.test(node.name) ? '.html' : ''))) + (href.match(/#.*$/)?.[0] || '');
   } });
   for (const doc of docs) {
-    if (markdown.test(doc.name)) generated(doc.name + '.html', page(basename(doc.name),
+    if (markdown.test(doc.name)) generated(doc.name + '.html', reportPage(basename(doc.name),
       offline(doc.data.toString('utf8'), doc.links, dirname(doc.name))));
   }
   const title = story ? 'Session report' : basename(entry.path);
   const links = [...seen.values()].map(n => '<li><a href="' + urlPath(n.name + (markdown.test(n.name) ? '.html' : '')) +
     '">' + escapeHtml(n.name.split('/').slice(2).join('/')) + '</a></li>').join('');
-  generated('index.html', page(title, (story ? offline(story, destinations, '.') : '<h1>' + escapeHtml(title) + '</h1>') +
+  generated('index.html', reportPage(title, (story ? offline(story, destinations, '.') : '<h1>' + escapeHtml(title) + '</h1>') +
     (links ? '<h2>Included files</h2><ul>' + links + '</ul>' : '') +
     (skipped.size ? '<p>Unavailable local references: ' + [...skipped].map(escapeHtml).join(', ') + '</p>' : '')));
   res.writeHead(200, { 'content-type': 'application/zip', 'cache-control': 'private, no-store',

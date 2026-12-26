@@ -1,3 +1,6 @@
+import { pipeline } from 'node:stream/promises';
+import { reportPage, themedHtml } from './report_theme.js';
+import { delimitedTable } from '../web/delimited.js';
 // Read-only, directory-scoped artifact hosting. A rendered document gets an
 // opaque browser origin, including when opened directly in a new tab.
 import { randomBytes } from 'node:crypto';
@@ -55,7 +58,13 @@ export function renderedFileMeta(sessionId, target, bytes = 0) {
 }
 
 export async function serveRenderedFile(req, res, { session, token, asset, resolveFile }) {
-  const fail = (code, message) => { res.writeHead(code, {'content-type': 'text/plain', 'cache-control': 'no-store'}); res.end(message); };
+  const dest = req.headers['sec-fetch-dest'];
+  const navigation = ['document', 'frame', 'iframe'].includes(dest) || (!dest && /text\/html/.test(req.headers.accept || ''));
+  const fail = (code, message) => {
+    res.writeHead(code, { 'content-type': navigation ? 'text/html; charset=utf-8' : 'text/plain', 'cache-control': 'no-store',
+      'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'" });
+    res.end(navigation ? reportPage('Preview', escapeHtml(message)) : message);
+  };
   const grant = db.prepare('SELECT entry_path FROM file_render_grants WHERE token=? AND session_id=?').get(token, session.id);
   if (!grant) return fail(404, 'Preview not found');
   // Re-check the original entry's authorization; a token never grants arbitrary
@@ -154,20 +163,34 @@ export async function serveRenderedFile(req, res, { session, token, asset, resol
       }
       return `/aios/api/session/${encodeURIComponent(session.id)}/file?path=${encodeURIComponent(absolute)}&open=1`;
     } });
-    res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(basename(target))}</title><style>
-      :root{color-scheme:light dark}
-      body{font:16px/1.65 system-ui,sans-serif;max-width:880px;margin:28px auto;padding:0 20px;color:#20252b;background:#fff;overflow-wrap:anywhere}
-      pre{overflow:auto;padding:16px;border-radius:10px;background:#f3f4f6}
-      code{font: .88em/1.65 ui-monospace,monospace}
-      :not(pre)>code{background:#8882;padding:.1em .35em;border-radius:5px}
-      table{border-collapse:collapse;display:block;overflow:auto}
-      th,td{padding:8px;border:1px solid #8885}
-      img{max-width:100%}a{color:#0969da;text-underline-offset:3px}
-      footer{margin-top:2rem;padding-top:1rem;border-top:1px solid #8884;font-size:14px}
-      @media screen and (prefers-color-scheme:dark){
-        body{color:#e7e9ec;background:#171a1f}pre{background:#0e1014}a{color:#93baff}
-      }
-    </style>${html}<footer><a href="?zip=1" download>Download ZIP</a> · Report and linked files</footer>`);
+    res.end(reportPage(basename(target), html + '<footer><a href="?zip=1" download>Download ZIP</a> · Report and linked files</footer>' +
+      `<script>if (parent !== window) parent.postMessage('supercalm:report-ready', '*')</script>`));
+    return;
+  }
+  // Only browser navigations receive presentation markup. Script fetches of
+  // relative assets, raw source, downloads and ZIPs keep the original bytes.
+  if (navigation && /\.(csv|tsv)$/i.test(name)) {
+    const limit = 2 * 1024 * 1024;
+    let text;
+    try { text = (await storedFileRead(target, file, limit)).toString('utf8'); }
+    catch { return fail(503, 'Spreadsheet unavailable. Retry when storage reconnects.'); }
+    const table = delimitedTable(text, basename(name), info.size > limit);
+    res.writeHead(200, { ...headers, 'content-type': 'text/html; charset=utf-8' });
+    return res.end(reportPage(basename(name),
+      '<style>body{max-width:none}td,th{white-space:pre-wrap}button{margin-bottom:12px;padding:6px 12px}</style>' +
+      '<button type="button">Raw</button>' + table + '<pre hidden>' + escapeHtml(text) + '</pre>' +
+      `<script>
+        const button = document.querySelector('button'), grid = document.querySelector('.delimited');
+        button.onclick = () => {
+          grid.hidden = !grid.hidden;
+          document.querySelector('pre').hidden = !grid.hidden;
+          button.textContent = grid.hidden ? 'Table' : 'Raw';
+        };
+      </script>`));
+  }
+  if (navigation && /\.html?$/i.test(name) && new URL(req.url, 'http://local').searchParams.get('theme') !== 'original') {
+    res.writeHead(200, headers);
+    await pipeline(storedFileStream(target, file), themedHtml, res).catch(() => res.destroy());
     return;
   }
   // Stream full HTML (large dashboards commonly exceed the source viewer's 2 MB

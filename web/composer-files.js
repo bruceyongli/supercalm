@@ -165,7 +165,7 @@ export async function previewDescriptor(file) {
   let type = knownType(file.type) || nameType(file.name);
   if (!type) type = sniff(new Uint8Array(await file.slice(0, 512).arrayBuffer()));
   else if (type === types.pdf && !/^\s*%PDF-/.test(await file.slice(0, 128).text())) type = 'application/octet-stream';
-  const kind = /^(image|audio|video)\//.exec(type)?.[1] || (type === types.pdf ? 'pdf' :
+  const kind = /\.(csv|tsv)$/i.test(file.name) ? 'text' : /^(image|audio|video)\//.exec(type)?.[1] || (type === types.pdf ? 'pdf' :
     /^(?:text\/|application\/(?:json|xml|javascript|[\w.-]+\+(?:json|xml))$)/.test(type) ? 'text' : 'file');
   const fallbackExt = Object.keys(types).find(key => types[key] === type);
   const name = leaf(file.name) || ({image:'Image',audio:'Audio',video:'Video',pdf:'Document',text:'Text',file:'Attachment'}[kind] +

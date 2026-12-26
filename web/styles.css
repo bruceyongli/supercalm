@@ -19,7 +19,7 @@
   --purple: #bc8cff;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; }
+html, body { margin: 0; background-color: #0a0e14; }
 body {
   background: var(--bg);
   color: var(--ink);
@@ -289,12 +289,21 @@ dialog.asset-detail-backdrop::backdrop { background: #050609da; backdrop-filter:
   font-size: 12px; text-align: center; font-weight: 500; font-variant-numeric: tabular-nums;
 }
 .sheet-grid thead th { top: 0; }
-.sheet-grid th:first-child { left: 0; width: 48px; min-width: 44px; }
+.sheet-grid th:first-child { left: 0; white-space: nowrap; padding-inline: 6px; width: 48px; min-width: 44px; }
 .sheet-grid thead th:first-child { z-index: 2; }
 .sheet-grid td { font-family: inherit; }
 .sheet-grid td.numeric { text-align: right; font-variant-numeric: tabular-nums; }
 .sheet-grid tbody tr:hover { background: #202d30; }
 .sheet-grid tbody tr:hover th { background: #2c4143; color: #b6e5db; }
+.delimited .sheet-grid thead th {
+  background: #233738; color: #c2e6df; font-size: 13px; font-weight: 600; text-align: left;
+}
+.delimited .sheet-grid tbody tr:nth-child(even):not(:hover) { background: #1a1e24; }
+.delimited .sheet-grid :is(th,td):not(:first-child) { min-width: 76px; width: auto; }
+.delimited .sheet-grid :is(th,td):first-child { min-width: 40px; width: 40px; }
+.delimited .sheet-grid td.numeric { white-space: nowrap; }
+.delimited .sheet-grid table { width: max-content; }
+.preview-bar .file-toolbar button[data-file-mode]:not(:has(svg)) { font-size: 12px; padding: 0 6px; }
 .sheet-list {
   display: flex; flex: none; gap: 4px; padding: 5px 8px; overflow-x: auto;
   background: #1c2127; border-top: 1px solid #30383e;
@@ -371,6 +380,10 @@ dialog.asset-detail-backdrop::backdrop { background: #050609da; backdrop-filter:
   .preview-bar:has([data-file-copy]) .asset-detail-sub { display: inline; }
   .preview-bar:has(.file-toolbar) :is(button,a) { min-width: min(40px,calc((100cqw - 24px)/8)); }
   .preview-bar [data-file-message] { top: calc(100% + 36px); }
+  .preview-bar:has(.delimited-tools) .preview-label {
+    position: static; background: none; flex: 1; padding: 0 6px;
+  }
+  .preview-bar:has(.delimited-tools) .asset-detail-sub { display: none; }
 }
 @container preview (max-width: 360px) {
   .preview-bar :is(button,a) { padding-inline: 5px; font-size: 12px; }
@@ -970,18 +983,6 @@ dialog:is(.rail-compare,.po-dialog,.storage-confirm,.st-modal)::backdrop, .dk-pa
 .workspace-file-status.new { color: var(--green); border-color: #3fb95055; }
 .workspace-file-status.modified { color: var(--yellow); border-color: #d2992255; }
 .workspace-detail { min-width: 0; min-height: 0; overflow: auto; display: grid; grid-template-rows: minmax(0, 1fr); background: #0d1117; }
-.workspace-document { min-width: 0; min-height: 0; margin: 0; overflow: auto; }
-.workspace-document.source {
-  padding: 14px; color: #c9d1d9; background: #090d13;
-  white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-.workspace-document.markdown { padding: 18px 22px; }
-.workspace-document.image { display: grid; place-items: center; padding: 14px; background: #090d13; }
-.workspace-document.image img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
-.workspace-document.video { display: grid; place-items: center; padding: 14px; background: #000; }
-.workspace-document.video video { display: block; width: 100%; height: auto; max-height: 100%; object-fit: contain; background: #000; }
-.workspace-document.html { padding: 10px; background: #e8eaed; }
-.workspace-document.html iframe { display: block; width: 100%; height: 100%; min-height: 480px; border: 0; background: white; }
 .workspace-empty { padding: 18px; color: var(--muted); }
 .workspace-empty.error { color: var(--red); }
 @media (max-width: 720px) {
@@ -989,7 +990,6 @@ dialog:is(.rail-compare,.po-dialog,.storage-confirm,.st-modal)::backdrop, .dk-pa
   .workspace-head input { order: 3; width: 100%; margin-left: 0; }
   .workspace-split { grid-template-columns: 1fr; grid-template-rows: minmax(120px, 34%) minmax(0, 1fr); }
   .workspace-file-list { border-right: 0; border-bottom: 1px solid var(--line); }
-  .workspace-document.markdown { padding: 14px; }
 }
 .timeline-empty {
   color: var(--muted); border: 1px dashed var(--line2); border-radius: 7px; padding: 14px;
@@ -2710,7 +2710,8 @@ body.map-expanded-open { overflow: hidden; }
 .file-toolbar .btn.on { border-color: var(--blue); color: var(--blue); }
 .file-toolbar a.btn { text-decoration: none; }
 .file-preview-host { display: grid; gap: 10px; min-width: 0; min-height: 0; }
-.file-render-frame { display: block; width: 100%; height: min(68dvh, 820px); min-height: 260px; border: 0; background: white; }
+.file-render-frame[aria-busy=true] { opacity: 0; pointer-events: none; }
+.file-render-frame { display: block; width: 100%; height: min(68dvh, 820px); min-height: 260px; border: 0; color-scheme: dark; background: #171a1f; }
 /* Rendered-markdown reading surface — GitHub .markdown-body conventions on our dark palette:
    ~70ch measure centered (66cpl readability sweet spot), reading sans (NOT the app mono — this is
    prose, not terminal), 1.6 leading, bordered + striped tables, 85% code. */

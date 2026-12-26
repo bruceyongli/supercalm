@@ -3568,6 +3568,14 @@ function openComposerAttachmentDetail(a) {
         () => !preview.signal.aborted && shown === state && body.isConnected);
       return;
     }
+    if (/\.(csv|tsv)$/i.test(a.name) && a.detailText != null) {
+      preview.actions.querySelector('.file-toolbar')?.remove();
+      void mountFilePreview(body, { name: a.name, path: a.name, contentKind: 'text',
+        previewText: a.detailText, truncated: a.textTruncated }, {
+        signal: preview.signal, actions: preview.actions, isCurrent: () => shown === state,
+      });
+      return;
+    }
     if (a.kind === 'text') {
       const pre = document.createElement('pre'); pre.className = 'asset-detail-text';
       pre.textContent = a.detailText ?? 'Reading text…'; if (pre.textContent === '') pre.textContent = 'Empty file';
@@ -3788,7 +3796,8 @@ async function fillTextPreview(item, file) {
     const text = await file.slice(0, limit).text();
     if (signal.aborted) return;
     item.previewText = compactPreviewText(text);
-    item.detailText = file.size > limit ? text + '\n\n[truncated for preview]' : text;
+    item.textTruncated = file.size > limit;
+    item.detailText = item.textTruncated && !/\.(csv|tsv)$/i.test(item.name) ? text + '\n\n[truncated for preview]' : text;
     fileDraft.paint?.();
   } catch (error) {
     if (!signal.aborted) { item.previewFailed = true; fileDraft.paint?.(); }

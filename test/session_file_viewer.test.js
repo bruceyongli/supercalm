@@ -543,6 +543,35 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     await page.waitForFunction(() => window.mountPreview);
     await page.evaluate(meta => window.mountPreview(meta), listeningRoom);
     await checkPlayers(page.frameLocator('.file-render-frame'));
+    await page.emulateMedia({ colorScheme: 'light' });
+    const csvMeta = await (await fileRequest(managedCsv)).json();
+    await page.evaluate(meta => window.mountPreview(meta), csvMeta);
+    const host = page.locator('#preview');
+    assert.deepEqual(await host.locator('th[scope=col]').allTextContents(), ['类型', '字词', '释义']);
+    assert.equal(await host.locator('td').last().textContent(), '依法享有的资格');
+    assert.equal(await host.locator('[data-file-open]').getAttribute('href'), csvMeta.previewUrl);
+    await host.getByRole('button', { name: 'Raw', exact: true }).click();
+    assert.equal(await host.locator('pre').textContent(), csvText);
+    await host.getByRole('button', { name: 'Table', exact: true }).click();
+    await host.locator('.sheet-grid').waitFor();
+    assert.equal(await host.locator('.workbook').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(23, 26, 31)');
+    const lightHtml = '<!doctype html><html><head><style>body{background:white;color:black}main{background:#eee}</style></head><body><main>Example</main></body></html>';
+    await writeFile(join(projectRoot, 'dashboard', 'light.html'), lightHtml);
+    const light = await (await fileRequest('dashboard/light.html')).json();
+    const gate = Promise.withResolvers();
+    await page.route('**/render/*/light.html', async route => { await gate.promise; await route.continue(); });
+    await page.evaluate(meta => window.openPreview(meta), light);
+    const loading = page.locator('dialog iframe');
+    assert.equal(await loading.evaluate(el => getComputedStyle(el).opacity), '0');
+    assert.equal(await page.locator('dialog .preview-content').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(23, 26, 31)');
+    gate.resolve();
+    await page.waitForSelector('dialog iframe:not([aria-busy])');
+    const doc = page.frameLocator('dialog iframe');
+    assert.deepEqual(await doc.locator('body').evaluate(el => [document.documentElement, el, el.firstElementChild]
+      .map(node => getComputedStyle(node).backgroundColor)), ['rgb(23, 26, 31)', 'rgb(23, 26, 31)', 'rgb(34, 41, 48)']);
+    assert.equal(await (await fetch(base + '/' + light.downloadUrl)).text(), lightHtml);
+    await page.keyboard.press('Escape');
+    await page.locator('dialog[open]').waitFor({ state: 'detached' });
     await checkWorkbook(page);
   };
   const webkitBrowser = await webkit.launch({ headless: true });
@@ -553,9 +582,6 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
   try {
     const page = await browser.newPage();
     await checkAudioViews(page);
-    const csvMeta = await (await fileRequest(managedCsv)).json();
-    await page.evaluate(meta => window.mountPreview(meta), csvMeta);
-    assert.equal(await page.locator('[data-file-body] pre').textContent(), csvText, 'the real CSV source is visible in the shared browser preview');
     for (const width of [1440, 820, 390]) {
       await page.setViewportSize({ width, height: 844 });
       await page.evaluate(meta => window.mountPreview(meta), meta);
