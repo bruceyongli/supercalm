@@ -20,6 +20,9 @@ const attachment = '/fixture/.aios/attachments/s_web_links_fixture/123-u_abcd-it
 const laterAttachment = '/fixture/.aios/attachments/s_web_links_fixture/456-u_abcd-iteration-49-brief.md';
 const spacedAttachment = '/fixture/.aios/attachments/s_web_links_fixture/789-u_abcd-计划 (最终).md';
 const manifest = (path, message = 'Read iteration-49-brief.md.') => `${message}\n\nAttached files available locally to this coding CLI:\n1. iteration-49-brief.md (MD, text/markdown): ${path}\n2. 计划 (最终).md (MD, text/markdown): ${spacedAttachment}\n\nOpen these paths directly when you need the uploaded content.`;
+const zip = Buffer.from('UEsDBBQAAAgAAAAAIQBDv6ajAgAAAAIAAAAVAAAA5Y2V6aKY5aSN5rWLLzxiPi5qc29ue31QSwECFAMUAAAIAAAAACEAQ7+mowIAAAACAAAAFQAAAAAAAAAAAAAAgAEAAAAA5Y2V6aKY5aSN5rWLLzxiPi5qc29uUEsFBgAAAAABAAEAQwAAADUAAAAAAA==', 'base64');
+const note = { kind: 'note', ts: 1700000001000,
+  body: '[查看](sandbox:/tmp/单题复测.html) · [下载请求](sandbox:/tmp/qwen.json) · [下载复测包](sandbox:/tmp/单题复测.zip) · [再看](/tmp/单题复测.html)' };
 const uploadEvents = [
   ...parseSessionLog(JSON.stringify({ type: 'user', timestamp: '2023-11-14T22:14:00Z', message: { content: manifest(attachment) } })),
   messageToEvent({ ts: 1700000100000, direction: 'in', source: 'text+attachments', text: manifest(laterAttachment) }),
@@ -30,9 +33,18 @@ const server = createServer((req, res) => {
   if (req.method !== 'GET') mutations.push({ method: req.method, path });
   if (path === '/aios/api/session/s_web_links_fixture') return json(res, session);
   if (path === '/aios/api/session/s_web_links_fixture/story') return json(res,
-    { ok: true, sessionId: session.id, events: [{ kind: 'report', ts: 1700000000000, body }, ...uploadEvents], status: 'waiting', meta: {} });
+    { ok: true, sessionId: session.id, events: [{ kind: 'report', ts: 1700000000000, body }, note, ...uploadEvents], status: 'waiting', meta: {} });
   if (path === '/aios/api/session/s_web_links_fixture/file') {
-    fileRequests.push(url.searchParams.get('path'));
+    const file = url.searchParams.get('path');
+    if (url.searchParams.get('download') === '1' && url.searchParams.get('raw') === '1') {
+      const data = file.endsWith('.zip') ? zip : Buffer.from(file);
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': data.length,
+        'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(file.split('/').at(-1)) });
+      return res.end(data);
+    }
+    fileRequests.push(file);
+    if (file.endsWith('.zip')) return json(res, { path: file, contentKind: 'binary', binary: true,
+      bytes: zip.length, downloadUrl: req.url + '&raw=1&download=1', viewUrl: req.url + '&raw=1' });
     return json(res, { path: 'report.md', contentKind: 'text', viewUrl: '/aios/fixture-source.txt', downloadUrl: '/aios/fixture-source.txt' });
   }
   if (path === '/aios/fixture-source.txt') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('Local preview still works.'); }
@@ -137,6 +149,26 @@ try {
     else await page.locator('.preview-content').hover();
     await page.locator('.asset-detail-close').click();
 
+    const cards = page.locator('[data-kind=note] .story-file');
+    assert.deepEqual(await cards.locator('strong').allTextContents(), ['单题复测.html', 'qwen.json', '单题复测.zip']);
+    assert.equal(await page.locator('[data-kind=report] .story-file').count(), 1, 'exclude hosted links');
+    assert.equal(await page.locator('[data-kind=note] .story-body a').count(), 4);
+    assert.equal(await page.locator('[data-kind=note] .story-body a[download]').count(), 2);
+    assert.ok(await cards.evaluateAll(els => els.every(el => el.getBoundingClientRect().right <= innerWidth)));
+    const activate = link => width < 1000 ? link.tap() : link.click();
+    await activate(cards.last().locator('.story-file-view'));
+    await page.locator('[data-file-body] pre').filter({ hasText: '单题复测/<b>.json' }).waitFor();
+    assert.equal(await page.locator('[data-file-body] b').count(), 0, 'archive names stay inert');
+    assert.equal(fileRequests.at(-1), '/tmp/单题复测.zip');
+    await page.keyboard.press('Escape');
+    for (const link of [cards.nth(1).locator('a[download]'), page.locator('[data-kind=note] .story-body a[download]').first()]) {
+      const [download] = await Promise.all([page.waitForEvent('download'), activate(link)]);
+      assert.equal(download.suggestedFilename(), 'qwen.json');
+      assert.equal(readFileSync(await download.path(), 'utf8'), '/tmp/qwen.json');
+      await download.delete();
+      assert.equal(await page.locator('dialog[open]').count(), 0, 'save bypasses preview');
+    }
+
     await page.locator('.workspace-tabs [data-mode="terminal"]').click();
     await page.locator('#term .xterm-screen').waitFor({ state: 'visible' });
     await page.waitForFunction(() => window.__aiosTerminalTestWrite);
@@ -176,7 +208,7 @@ try {
       reportRequestsBefore + 1, 'fallback plus native provider still opens exactly one tab');
     if (width >= 1000) assert.equal(await page.evaluate(() => __nativeMouseUps), mouseUpsBefore + 1,
       'native mouseup still reaches document-level selection cleanup');
-    assert.deepEqual(fileRequests, ['/tmp/report.md', attachment, laterAttachment, spacedAttachment], 'terminal web links do not open the file viewer');
+    assert.deepEqual(fileRequests, ['/tmp/report.md', attachment, laterAttachment, spacedAttachment, '/tmp/单题复测.zip'], 'terminal web links do not open the file viewer');
     assert.deepEqual(mutations, [], 'link navigation sends no input or session mutation');
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ width, tool, hostedStoryLinks: 7, hostedTerminalLink: true, fileRequests, webRequests: webRequests.length }));

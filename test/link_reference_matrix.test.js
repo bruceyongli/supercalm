@@ -5,6 +5,9 @@ import { safeLinkHref } from '../web/markdown-inline.js';
 
 const host = 'box.example.test';
 for (const [reference, path] of [
+  ['sandbox:/Users/apple/单题复测/qwen.json', '/Users/apple/单题复测/qwen.json'],
+  ['sandbox:/tmp/报告%20(最终).html#summary', '/tmp/报告 (最终).html'],
+  ['sandbox:/tmp/100%2520.zip', '/tmp/100%20.zip'],
   ['/tmp/report.md:12:3', '/tmp/report.md'], ['docs/a.md#L20C4', 'docs/a.md'],
   ['./review.html?v=2#results', './review.html'],
   ['\u200c/Users/ann/saved-maps/Morph.html', '/Users/ann/saved-maps/Morph.html'],
@@ -61,6 +64,8 @@ for (const part of ['..', '.ssh', 'a/b', '%2e%2e', '']) {
 }
 
 const examples = [
+  ['[查看](sandbox:/Users/apple/单题复测.html)', '/Users/apple/单题复测.html'],
+  ['[下载][archive]\n\n[archive]: sandbox:/tmp/我的%20报告.zip', '/tmp/我的%20报告.zip'],
   ['[Open](/tmp/report.html)', '/tmp/report.html'],
   ['[Open](</tmp/My report (final).html>)', '/tmp/My report (final).html'],
   ['[Open](/tmp/report(final).html "Report")', '/tmp/report(final).html'],
@@ -89,6 +94,14 @@ for (const extension of ['wav', 'mp3', 'm4a', 'aac', 'ogg', 'opus', 'flac', 'aif
   assert.equal(fileReferences(`Listen: data/samples/mandarin.${extension}`)[0]?.text, `data/samples/mandarin.${extension}`);
 }
 assert.match(renderMarkdown('```html\n<a href="javascript:alert(1)">example</a>\n```'), /&lt;a href=/);
+assert.match(renderLinkedText('Result: sandbox:/tmp/单题复测.zip'), /href="\/tmp\/单题复测.zip"/);
+for (const href of ['sandbox://remote/file.md', 'sandbox:/%2Fremote/file.md', 'sandbox:/%5chost/file.md',
+  'sandbox:/api/file.md', 'sandbox:/aios/api/file.md', 'sandbox:/tmp/%2e%2e/api/file.md', 'sandbox:/tmp/bad%00.zip',
+  'sandbox:https://example.com/file.md', 'sandbox:relative.md', 'sandbox:/https://example.com/file.md']) {
+  assert.equal(isFileReference(href), false, href);
+  assert.equal(safeLinkHref(href), null, href);
+  assert.doesNotMatch(renderMarkdown(`[bad](${href})`), /<a /, href);
+}
 for (const href of ['javascript:alert(1)', 'javascript:/tmp/evil.md:12', 'data:text/html,x', 'vbscript:msgbox(1)', 'java\nscript:alert(1)', 'file://elsewhere/tmp/a.md']) {
   assert.equal(safeLinkHref(href), null, href);
   assert.doesNotMatch(renderMarkdown(`[bad](${href})`), /<a /, href);

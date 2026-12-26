@@ -109,6 +109,10 @@ try {
   assert.deepEqual([...new Set(links.map(link => link.text))], [first]);
   await clickCell(4, 2, first);
 
+  links = await load('sandbox:/Users/apple/artifacts/\r\n  单题复测.zip');
+  assert.deepEqual([...new Set(links.map(link => link.text))], ['sandbox:/Users/apple/artifacts/单题复测.zip']);
+  await clickCell(4, 2, '/Users/apple/artifacts/单题复测.zip');
+
   // Native xterm soft wraps at desktop/tablet/phone widths. Every visible row maps to one full link.
   for (const cols of [96, 64, 32]) {
     links = await load(`小进 😀 e\u0301 report: (${first})`, cols);

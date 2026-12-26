@@ -28,8 +28,21 @@ function decodedPathname(url) {
   try { return withoutSourceLocation(decodeURIComponent(url.pathname)); } catch { return ''; }
 }
 
+// Some agents wrap absolute file paths in sandbox:. It is never a browser
+// protocol or a grant. Keep the original encoding until localFilePath runs.
+export function sandboxFileHref(ref) {
+  if (!/^sandbox:\/(?!\/)/i.test(ref)) return '';
+  const href = ref.slice('sandbox:'.length);
+  let decoded;
+  try { decoded = decodeURIComponent(href); } catch { return ''; }
+  if (!/^\/[^/]/.test(decoded) || /[\\\x00-\x1f\x7f]|:\/\//.test(decoded)
+    || /^\/(?:aios|api)(?:[/?#]|$)/i.test(decoded) || decoded.split('/').includes('..')) return '';
+  return href;
+}
+
 export function localFilePath(value, currentHostname = globalThis.location?.hostname || '') {
-  const ref = cleanFileReference(value);
+  let ref = cleanFileReference(value);
+  if (/^sandbox:/i.test(ref)) ref = sandboxFileHref(ref);
   if (!ref) return '';
   if (/^https?:\/\//i.test(ref) || ref.startsWith('//')) {
     try {
@@ -73,7 +86,7 @@ export function isFileReference(value, currentHostname = globalThis.location?.ho
   // Rendered URLs and API downloads already ARE web routes, not paths on disk.
   if (!path || /^(?:\/aios(?:\/|$)|\/?api\/)/i.test(path)) return false;
   if (/^(?:https?:)?\/\//i.test(ref)) return hasKnownFileExtension(path) || /^\/(?:private\/)?tmp\//.test(path);
-  if (/^[a-z][a-z\d+.-]*:/i.test(ref) && !/^file:\/\//i.test(ref)
+  if (/^[a-z][a-z\d+.-]*:/i.test(ref) && !/^(?:file:\/\/|sandbox:\/)/i.test(ref)
     && !(/^[^:]+:\d+(?::\d+)?$/.test(ref) && hasKnownFileExtension(withoutSourceLocation(ref)))) return false;
   return path.includes('/') || hasKnownFileExtension(path) || /^(?:README|LICENSE|Dockerfile|Makefile|\.env|\.gitignore)$/i.test(path);
 }
@@ -117,7 +130,7 @@ export function fileReferences(value) {
     const target = cleanFileReference(m[0]).replace(/\/\s+/g, '/');
     add(m[0], m.index, target);
   }
-  const rx = /(?:https?:\/\/|file:\/\/|\/\/)[^\s\x00<>"'`|]+|(?:\$(?:AIOS_SESSION_ARTIFACTS|\{AIOS_SESSION_ARTIFACTS\}))?[~\p{L}\p{N}_./@%+-][~\p{L}\p{N}_./@%+()-]*(?::\d+(?::\d+)?)?(?:#L\d+(?:C\d+)?)?/gu;
+  const rx = /(?:https?:\/\/|file:\/\/|sandbox:\/|\/\/)[^\s\x00<>"'`|]+|(?:\$(?:AIOS_SESSION_ARTIFACTS|\{AIOS_SESSION_ARTIFACTS\}))?[~\p{L}\p{N}_./@%+-][~\p{L}\p{N}_./@%+()-]*(?::\d+(?::\d+)?)?(?:#L\d+(?:C\d+)?)?/giu;
   for (const m of text.matchAll(rx)) {
     if (m.index && /[\p{L}\p{N}_:$]/u.test(text[m.index - 1])) continue;
     add(m[0], m.index);

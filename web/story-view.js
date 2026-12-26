@@ -603,6 +603,7 @@ const storyIcons = {
   checks: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7.5 12l3 3L17 8',
   code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
   listen: 'M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v7H5a2 2 0 0 1-2-2zM21 13h-4v7h2a2 2 0 0 0 2-2z',
+  archive: 'M4 4h16v4H4zM5 8v12h14V8M10 12h4',
   download: 'M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4',
   chart: 'M4 3v17h17M8 6h6M8 11h12M8 16h9',
   table: 'M3 4h18v16H3zM3 9h18M3 14h18M10 9v11',
@@ -913,6 +914,20 @@ function operatorText(text, linkHref) {
 
 const codexMark = '<svg aria-hidden="true" class="codexIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m10 2.5-6.5 4Q2 7.5 2 9v6q0 1.5 1.5 2.5l6.5 4q2 1 4 0l6.5-4Q22 16.5 22 15V9q0-1.5-1.5-2.5l-6.5-4q-2-1-4 0Z"/><path d="m7.2 9 3.2 3-3.2 3M13 15h4"/></svg>';
 
+function storyFileCards(files, fileHref) {
+  return files.size ? `<div class="story-files">${[...files].map(path => {
+    const name = path.split('/').at(-1);
+    const ext = name.split('.').at(-1).toUpperCase();
+    const type = /^(MD|MARKDOWN)$/.test(ext) ? 'Markdown' : ext;
+    const icon = ext === 'ZIP' ? 'archive' : /^(JSON|HTML?|XML|CSS|JS)$/.test(ext) ? 'code' : 'document';
+    return `<div class="story-file">
+      <a class="story-file-view" href="${esc(fileHref(path))}" target="_blank" rel="noopener noreferrer" title="${esc(path)}" aria-label="Preview ${esc(name)}">
+        ${storyIcon(icon, 20)}<span><strong>${esc(name)}</strong><small>${esc(type)}</small></span></a>
+      <a class="story-file-save" href="${esc(fileHref(path, true))}" download title="Download ${esc(name)}" aria-label="Download ${esc(name)}">${storyIcon('download', 18)}</a>
+    </div>`;
+  }).join('')}</div>` : '';
+}
+
 function eventHtml(ev, i, previewVideo = false) {
   if (Number.isInteger(ev._sourceIndex)) i = ev._sourceIndex;
   if (ev.kind === 'gap') {
@@ -944,8 +959,9 @@ function eventHtml(ev, i, previewVideo = false) {
     }).join('')}</div>`
     : '';
   const linkedUploads = new Set();
-  const fileHref = path => `api/session/${encodeURIComponent(sid)}/file?path=${encodeURIComponent(path)}&open=1`;
-  const linkHref = href => {
+  const files = new Set();
+  const fileHref = (path, download = false) => `api/session/${encodeURIComponent(sid)}/file?path=${encodeURIComponent(path)}&${download ? 'raw=1&download=1' : 'open=1'}`;
+  const linkHref = (href, { explicit, label, sandbox }) => {
     if (!isFileReference(href)) return href;
     const path = localFilePath(href);
     const matches = (ev.attachments || []).filter(a => a.path === path || a.name === path.replace(/^\.\//, ''));
@@ -954,6 +970,12 @@ function eventHtml(ev, i, previewVideo = false) {
     const destination = upload?.path || path;
     if (videoPaths && videoPaths.size < 3 && STORY_VIDEO_EXT_RX.test(destination)) {
       videoPaths.add(destination);
+    }
+    // Avoid turning incidental mentions of source files in prose into cards.
+    if (rich && (explicit || sandbox || /\/(?:session-artifacts|artifacts)\//.test(destination))
+        && /\.[a-z0-9]{1,10}$/i.test(destination)) {
+      files.add(destination);
+      if (explicit && /^(?:<strong>)?\s*(?:下载|下載|download\b)/i.test(label)) return { download: fileHref(destination, true) };
     }
     return fileHref(destination);
   };
@@ -999,6 +1021,7 @@ function eventHtml(ev, i, previewVideo = false) {
     ${messageTools(ev, sendState)}
     ${head}
     ${body}
+    ${storyFileCards(files, fileHref)}
     ${stateChip}
     ${report}
     ${evidenceResultHtml(ev)}

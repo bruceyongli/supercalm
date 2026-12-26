@@ -1,10 +1,11 @@
-import { fileReferences, isFileReference, hasKnownFileExtension } from './file-reference.js';
+import { sandboxFileHref, fileReferences, isFileReference, hasKnownFileExtension } from './file-reference.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function safeLinkHref(value) {
   const href = String(value || '').trim();
   if (!href || /[\x00-\x1f\x7f<>]/.test(href)) return null;
   if (/^(?:https?:|mailto:|#)/i.test(href)) return href;
+  if (/^sandbox:/i.test(href)) return sandboxFileHref(href) || null;
   if (/^file:\/\/(?:localhost)?\//i.test(href)) return href;
   if (href.includes(':') && !(/^[^:]+:\d+(?::\d+)?$/.test(href) && isFileReference(href))) return null;
   if (/^[a-z][a-z\d+.-]*:/i.test(href) && !isFileReference(href)) return null;
@@ -13,8 +14,9 @@ export function safeLinkHref(value) {
 function anchor(href, label, options, explicit = false) {
   const safe = safeLinkHref(href);
   if (!safe) return null;
-  const mapped = options?.linkHref ? options.linkHref(safe, { explicit }) : safe;
+  const mapped = options?.linkHref ? options.linkHref(safe, { explicit, label, sandbox: /^sandbox:/i.test(href) }) : safe;
   if (!mapped) return label;
+  if (mapped.download) return `<a href="${esc(mapped.download)}" download>${label || esc(safe)}</a>`;
   return `<a href="${esc(mapped)}" target="_blank" rel="noopener noreferrer">${label || esc(safe)}</a>`;
 }
 export function renderLinkedText(value, options = {}) {

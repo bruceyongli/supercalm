@@ -4,8 +4,8 @@ import { fileReferences, localFilePath, hasKnownFileExtension } from './file-ref
 // isn't enough (and a reconnect snapshot loses that flag entirely). Only stitch an unfinished path
 // token to a filename-like continuation. Complete files and separate absolute paths stay separate.
 function pathContinuation(before, after, inTable = false) {
-  const tail = before.trimEnd().match(/(?:^|[\s([{<"'`])((?:https?:\/\/|file:\/\/|~?\/|\.{1,2}\/|[\p{L}\p{N}_@+-]+\/)[^\s<>()"'`,;]*)$/u)?.[1]
-    || before.trimEnd().match(/["'`(<]((?:file:\/\/|~?\/|\.{1,2}\/|[\p{L}\p{N}_@+-]+\/)[^<>"'`]+)$/u)?.[1];
+  const tail = before.trimEnd().match(/(?:^|[\s([{<"'`])((?:https?:\/\/|file:\/\/|sandbox:\/|~?\/|\.{1,2}\/|[\p{L}\p{N}_@+-]+\/)[^\s<>()"'`,;]*)$/u)?.[1]
+    || before.trimEnd().match(/["'`(<]((?:file:\/\/|sandbox:\/|~?\/|\.{1,2}\/|[\p{L}\p{N}_@+-]+\/)[^<>"'`]+)$/u)?.[1];
   if (!tail) return false;
   const local = localFilePath(tail);
   // External URLs have no reliable hard-line continuation marker (an extensionless URL may already

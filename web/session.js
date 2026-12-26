@@ -3640,7 +3640,7 @@ shell.addEventListener('click', (e) => {
     openFileViewer(path);
     return;
   }
-  const link = e.target.closest?.('.story-body a[href], .review-rendered a[href], .sup-md a[href], .md-view a[href]');
+  const link = e.target.closest?.('.story-body a[href], .story-file-view[href], .review-rendered a[href], .sup-md a[href], .md-view a[href]');
   if (!link) return;
   const href = link.getAttribute('href');
   // Story anchors have a real session-scoped destination for copy/open-in-tab,

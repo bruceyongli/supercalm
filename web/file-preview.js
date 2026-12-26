@@ -1,6 +1,35 @@
 import { glyph } from './workspace-ui.js';
 import { escapeHtml, renderMarkdown } from './common.js';
 
+// Read only a bounded tail of a ZIP. Never extract entries or navigate to
+// names supplied by the archive. Large directories and ZIP64 fall back to save.
+async function zipListing(meta, signal) {
+  const start = Math.max(0, meta.bytes - 512 * 1024);
+  const response = await fetch(meta.downloadUrl, { signal, headers: { Range: `bytes=${start}-${meta.bytes - 1}` } });
+  if (!response.ok || (start && response.status !== 206) || Number(response.headers.get('content-length')) !== meta.bytes - start) {
+    await response.body?.cancel();
+    return null;
+  }
+  const data = new DataView(await response.arrayBuffer());
+  const u16 = at => data.getUint16(at, true), u32 = at => data.getUint32(at, true);
+  let end = data.byteLength - 22;
+  while (end >= 0 && (u32(end) !== 0x06054b50 || end + 22 + u16(end + 20) !== data.byteLength)) end--;
+  if (end < 0 || u32(end + 4) !== 0) return null;
+  const count = u16(end + 10);
+  let pos = u32(end + 16) - start;
+  if (pos < 0 || pos + u32(end + 12) !== end || count === 65535) return null;
+  const names = [], decoder = new TextDecoder();
+  for (let i = 0; i < Math.min(count, 200); i++) {
+    if (pos + 46 > end || u32(pos) !== 0x02014b50) return null;
+    const length = u16(pos + 28), name = pos + 46;
+    pos = name + length + u16(pos + 30) + u16(pos + 32);
+    if (pos > end) return null;
+    names.push(decoder.decode(new Uint8Array(data.buffer, name, length)));
+  }
+  if (count > names.length) names.push(`… ${count - names.length} more`);
+  return [`ZIP · ${count} ${count === 1 ? 'entry' : 'entries'}`, '', ...names].join('\n');
+}
+
 // Shared by clicked report/terminal links and the Files/Preview workspaces.
 export function mountFilePreview(host, meta, { signal, isCurrent = () => true, actions } = {}) {
   const stopMedia = () => host.querySelectorAll('audio, video').forEach(media => media.pause());
@@ -58,6 +87,20 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, a
     if (meta.contentKind === 'image') { body.innerHTML = `<img class="asset-detail-image" src="${escapeHtml(meta.viewUrl)}" alt="${escapeHtml(meta.path)}">`; return; }
     if (meta.contentKind === 'video') { body.innerHTML = `<video class="asset-detail-video" controls playsinline preload="metadata" src="${escapeHtml(meta.viewUrl)}"></video>`; return; }
     if (meta.contentKind === 'audio') { body.innerHTML = `<audio class="asset-detail-audio" controls preload="metadata" aria-label="${escapeHtml(meta.name || meta.path)}" src="${escapeHtml(meta.viewUrl)}"></audio>`; return; }
+    if (meta.binary && /\.zip$/i.test(meta.path)) {
+      body.innerHTML = '<div class="workspace-empty">Reading ZIP contents…</div>';
+      const listing = await zipListing(meta, signal).catch(() => null);
+      if (!current() || rev !== revision) return;
+      if (listing) {
+        const pre = document.createElement('pre');
+        pre.className = 'asset-detail-text';
+        pre.textContent = listing;
+        body.replaceChildren(pre);
+        return;
+      }
+      body.innerHTML = `<div class="asset-detail-file">ZIP preview unavailable. <a href="${escapeHtml(meta.downloadUrl)}" download>Download ZIP</a></div>`;
+      return;
+    }
     if (!textFile) { body.innerHTML = `<div class="asset-detail-file"><a href="${escapeHtml(openUrl)}" target="_blank" rel="noopener noreferrer">${meta.contentKind === 'pdf' ? 'Open PDF ↗' : 'Download file'}</a></div>`; return; }
     body.innerHTML = '<div class="workspace-empty">Loading source…</div>';
     try {
