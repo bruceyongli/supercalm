@@ -289,6 +289,7 @@ function speakStream(text, h, extra = {}, onSlow, onSegment, onPartial, live = {
               if (context.state !== 'running') throw new Error('native playback unavailable');
               pcmQueue = createPcmQueue(context, { voice: live.voice || extra.voice, onSegment, isPaused: () => h.mediaPaused,
                 onStarted: () => { if (!played) live.onStarted?.(); played = 1; }, onEmpty: () => { if (readingDone) finish(); } });
+              h.audioStats = pcmQueue.stats;
               h.setRate = value => pcmQueue.setRate(value);
             }
             await pcmQueue.write(data);
@@ -500,11 +501,11 @@ export async function speakSmart(text, h, { ttsExtra = {}, onSlow, onFallback, o
 
 // The same PCM player for interactive answers. Text arrives alongside audio from Omni's
 // LLM->sentence->TTS pipeline; no script polling, sentence splitting or extra synthesis call.
-export async function speakConversation(h, { voiceId, userText = '', opening = false, draft = false, voice, onText, onSegment, onPartial, onSlow, onNative, onStarted, onReconnecting, onConnected, onProgress, onContext, onStage } = {}) {
+export async function speakConversation(h, { voiceId, userText = '', opening = false, draft = false, voice, onText, onSegment, onPartial, onSlow, onNative, onStarted, onReconnecting, onConnected, onProgress, onContext, onStage, onTransport } = {}) {
   let result = null;
   await speakStream('Live conversation', h, {}, onSlow, onSegment, onPartial, {
     path: 'api/voice/converse', body: { voiceId, userText, opening, ...(draft ? { draft } : {}) }, voice,
-    onText, onNative, onStarted, onReconnecting, onConnected, onProgress, onContext, onStage, onDone: data => { result = data; },
+    onText, onNative, onStarted, onReconnecting, onConnected, onProgress, onContext, onStage, onTransport, onDone: data => { result = data; },
   });
   return result;
 }

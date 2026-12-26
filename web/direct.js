@@ -43,7 +43,11 @@ function exchange(link, request, path) {
         if (!stream) {
           const options = JSON.parse(data);
           const body = new ReadableStream({ start(c) { stream = c; }, cancel: close });
-          resolve(new Response([204, 205, 304].includes(options.status) ? null : body, options));
+          const response = new Response([204, 205, 304].includes(options.status) ? null : body, options);
+          // Mark the actual response. A workspace can finish negotiating a
+          // different connection while this particular stream is still open.
+          response.headers.set('x-supercalm-transport', 'webrtc');
+          resolve(response);
         } else if (data === 'end') { stream.close(); close(); }
         else stream.enqueue(new Uint8Array(data));
       } catch (error) { fail(error); }
@@ -109,6 +113,16 @@ export function connectWorkspace() {
   const https = window.fetch.bind(window);
   const changes = new EventTarget();
   let link, current, retry, paused = false;
+  window.supercalmDirectRtt = async () => {
+    const active = link;
+    if (!active || active.signal.aborted) return null;
+    const stats = await active.pc.getStats();
+    if (active !== link || active.signal.aborted) return null;
+    const transport = [...stats.values()].find(row => row.type === 'transport' && row.selectedCandidatePairId);
+    const pair = stats.get(transport?.selectedCandidatePairId);
+    return pair?.state === 'succeeded' && Number.isFinite(pair.currentRoundTripTime)
+      ? pair.currentRoundTripTime * 1000 : null;
+  };
   const status = message => {
     window.supercalmTransport = message;
     window.dispatchEvent(new Event('supercalm-transport'));
@@ -180,8 +194,8 @@ export function connectWorkspace() {
         last = Date.now();
         if (link) return;
         clearTimeout(deadline);
-        status('WebRTC direct · UDP · ' + data);
         select({ pc, signal: ctrl.signal });
+        status('WebRTC direct · UDP · ' + data);
         heartbeat = setInterval(() => {
           if (Date.now() - last > 25000 || control.readyState !== 'open') close();
           else control.send('ping');

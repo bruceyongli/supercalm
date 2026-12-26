@@ -28,7 +28,10 @@ const layout = '<header><strong>' + wave + 'Voice Assistant</strong>'
   + '<div class="va-level"><i></i></div></section>'
   + '<form><textarea rows="1" aria-label="Message Omni" placeholder="Or type a question…" maxlength="1000"></textarea>'
   + '<button type="submit" aria-label="Send question" disabled>' + arrow + '</button></form>'
-  + '<details class="va-info"><summary>Voice details</summary><div class="va-metrics"><span>Context <b>—</b></span><span>First text <b>—</b></span><span>First audio <b>—</b></span></div>'
+  + '<details class="va-info"><summary title="Voice details"><span data-link></span><span data-delay></span><span data-buffer></span></summary>'
+  + '<div class="va-network"><span data-network></span><button data-reconnect hidden>Retry direct</button></div>'
+  + '<div class="va-network"><span>Reply via <b data-route>—</b></span><span>Reconnects <b data-retries>0</b></span><span>Gaps <b data-gaps>—</b></span></div>'
+  + '<div class="va-metrics"><span>Context <b>—</b></span><span>First text <b>—</b></span><span>First audio <b>—</b></span></div>'
   + '<footer><span>Local only</span><b data-hear>Nano</b><b data-think>Omni</b><b data-speak>Ming</b></footer></details>';
 
 async function api(path, body, signal) {
@@ -45,6 +48,86 @@ function node(parent, tag, text) {
   return child;
 }
 const formatTime = ms => ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(1) + ' s';
+
+// Workspace connectivity and the route of an in-flight reply can differ.
+// Sample only while this dialog is visible. No audio or transcript is logged.
+function voiceDetails(root, signal) {
+  const $ = name => root.querySelector('[data-' + name + ']');
+  const link = $('link'), delay = $('delay'), buffer = $('buffer'), gaps = $('gaps');
+  const route = $('route'), retries = $('retries'), reconnect = $('reconnect');
+  const http = location.protocol === 'https:' ? 'HTTPS' : 'HTTP';
+  let generation = 0, timer, playback, audioTimer, stats, path, retrying;
+  async function measure() {
+    const token = ++generation;
+    clearTimeout(timer);
+    if (signal.aborted || document.hidden) return;
+    const status = window.supercalmTransport || http;
+    const direct = status.startsWith('WebRTC direct');
+    const fallback = status.startsWith('HTTPS fallback');
+    link.textContent = direct ? 'WebRTC' : fallback ? 'HTTPS fallback' : http;
+    link.dataset.state = direct ? 'direct' : fallback ? 'fallback' : 'http';
+    reconnect.hidden = !fallback;
+    $('network').textContent = direct ? 'Direct UDP · round-trip time'
+      : status.startsWith('Connecting') ? 'Connecting WebRTC · HTTPS request time'
+      : fallback ? 'Direct unavailable · HTTPS request time' : http + ' request time';
+    let ms;
+    try {
+      if (direct) ms = await window.supercalmDirectRtt?.();
+      else {
+        const start = performance.now();
+        const response = await fetch('api/version', { cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]) });
+        if (response.ok && !response.headers.has('x-supercalm-transport')) {
+          await response.text();
+          ms = performance.now() - start;
+        }
+      }
+    } catch { /* Missing stats are not zero latency. */ }
+    if (token !== generation || signal.aborted || document.hidden) return;
+    delay.textContent = Number.isFinite(ms) ? (ms < 1 ? '<1 ms' : formatTime(ms)) : '—';
+    timer = setTimeout(measure, direct ? 2500 : 6000);
+  }
+  function refresh() { delay.textContent = '—'; void measure(); }
+  reconnect.onclick = () => window.dispatchEvent(new Event('supercalm-reconnect'));
+  window.addEventListener('supercalm-transport', refresh, { signal });
+  document.addEventListener('visibilitychange', refresh, { signal });
+  signal.addEventListener('abort', () => { clearTimeout(timer); clearInterval(audioTimer); }, { once: true });
+  refresh();
+
+  function draw() {
+    stats = playback?.audioStats?.() || stats;
+    const waiting = playback && stats?.waiting;
+    const issue = retrying || waiting || stats?.gaps;
+    buffer.classList.toggle('warn', !!issue);
+    const label = retrying ? 'Reconnecting…' : waiting ? 'Buffering…'
+      : playback && stats?.paused ? 'Audio paused'
+      : playback && stats ? 'Buffer ' + formatTime(stats.bufferedMs)
+      : playback ? 'Waiting for audio' : stats?.gaps ? stats.gaps + (stats.gaps === 1 ? ' gap' : ' gaps') : stats ? 'No gaps' : 'Buffer —';
+    const count = !stats ? '—' : stats.gaps ? stats.gaps + ' · max ' + formatTime(stats.longestMs) : '0';
+    if (buffer.textContent !== label) buffer.textContent = label;
+    if (gaps.textContent !== count) gaps.textContent = count;
+  }
+  function reset(next) {
+    clearInterval(audioTimer);
+    playback = next; stats = null; path = ''; retrying = false;
+    route.textContent = '—'; retries.textContent = '0';
+    draw();
+    if (next) audioTimer = setInterval(draw, 250);
+  }
+  reset();
+  return { reset,
+    connected(name) {
+      retrying = false;
+      if (name !== path) route.textContent = path ? path + ' → ' + name : name;
+      path = name; draw();
+    },
+    reconnecting() { retrying = true; retries.textContent = String(Number(retries.textContent) + 1); draw(); },
+    finish() {
+      clearInterval(audioTimer);
+      stats = playback?.audioStats?.() || stats;
+      playback = null; retrying = false; draw();
+    },
+  };
+}
 
 export function openAssistant({ focusSessionId, reportTs, controller }) {
   if (!document.getElementById('va-style')) {
@@ -64,6 +147,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
   const start = $('[data-start]'), stop = $('[data-stop]'), send = $('form button'), now = $('[data-now]');
   const metrics = root.querySelectorAll('.va-metrics b');
   const { signal } = controller;
+  const details = voiceDetails(root, signal);
   let session, revision = 0, step = 0, capture, handle, commit, handsFree = false, busy = false;
   let currentMessage, retry, media, pausedVoice, lastSpoken = '', selected = focusSessionId, historical = reportTs;
   const phase = (state, title, detail = '') => {
@@ -199,6 +283,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     step++; handsFree = false;
     media?.pause(); media = null;
     capture?.abort(); capture = null; commit = null;
+    details.finish();
     handle?.stop(); handle = null;
     pausedVoice?.resume().catch(() => {}); pausedVoice = null;
     if (currentMessage) {
@@ -226,6 +311,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
   async function reset(opening = false, resume = handsFree) {
     const token = ++revision;
     halt(); release(); lastSpoken = ''; acted = false;
+    details.reset();
     dismissCard();
     $('[data-priority]').textContent = selected ? 'Project' : 'General';
     nextTopic.hidden = !agenda.some(item => !visited.has(item.sessionId) && item.sessionId !== selected);
@@ -378,6 +464,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     for (const metric of metrics) metric.textContent = '—';
     phase('working', draft ? 'Drafting…' : opening ? 'Preparing briefing…' : 'Thinking…');
     const playback = handle = newPlayback();
+    details.reset(playback);
     controls();
     let partial, files;
     try {
@@ -408,7 +495,17 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
           // Start low-priority previews only after the first audio frame.
           showArtifacts(answer, files); files = null;
         },
-        onReconnecting: () => { if (valid()) phase('working', 'Reconnecting…', 'Keeping your place.'); },
+        onTransport: name => {
+          if (!valid()) return;
+          details.connected(name);
+          if (!media && root.dataset.phase === 'working' && metrics[2].textContent !== '—')
+            phase('speaking', 'Speaking', 'Microphone paused');
+        },
+        onReconnecting: () => {
+          if (!valid()) return;
+          details.reconnecting();
+          if (!media) phase('working', 'Reconnecting…', 'Keeping your place.');
+        },
         onPartial: error => { partial = error; },
       });
       if (!valid()) return;
@@ -445,7 +542,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       if (resume) { handsFree = true; retry.textContent = 'Retry briefing'; }
     } finally {
       playback.stop();
-      if (valid()) { handle = null; controls(); void resumeListening(); showArtifacts(answer, files); }
+      if (valid()) { details.finish(); handle = null; controls(); void resumeListening(); showArtifacts(answer, files); }
     }
   }
   async function listen() {

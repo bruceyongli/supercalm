@@ -47,6 +47,8 @@ export async function* voiceStreamEvents(live, signal) {
         }
         resumable = r.headers.get('x-aios-voice-resumable') === '1';
         if (!String(r.headers.get('content-type')).startsWith('text/event-stream')) throw Object.assign(new Error('Invalid voice stream'), { noResume: true });
+        live.onTransport?.(r.headers.get('x-supercalm-transport') === 'webrtc' ? 'WebRTC'
+          : location.protocol === 'https:' ? 'HTTPS' : 'HTTP');
         if (resumable && !pollTimer && !retries) pollTimer = setTimeout(poll, 800);
         const reader = r.body.getReader(), decoder = new TextDecoder(); let buffer = '';
         try {

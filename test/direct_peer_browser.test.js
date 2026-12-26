@@ -83,6 +83,7 @@ try {
   page.on('console', message => console.log(message.text().slice(0, 140)));
   await page.goto('http://127.0.0.1:' + app.address().port + '/aios/');
   await page.waitForFunction(() => window.supercalmTransport?.startsWith('WebRTC'), null, { timeout: 18000 });
+  await page.waitForFunction(async () => Number.isFinite(await window.supercalmDirectRtt()));
   let blocked = 0;
   await page.route('**/aios/api/**', route => { blocked++; return route.abort(); });
   const result = await page.evaluate(async () => {
@@ -93,17 +94,19 @@ try {
     const audio = new Uint8Array(700000).fill(71);
     const received = new Uint8Array(await (await fetch('api/transcribe', { method: 'POST', body: new Blob([audio], { type: 'audio/webm' }) })).arrayBuffer());
     const input = await (await fetch('api/session/s_fixture/input', { method: 'POST', body: '你好' })).text();
-    return { story, stream, input, resume: response.headers.get('x-aios-voice-resumable'),
+    return { story, stream, input, via: response.headers.get('x-supercalm-transport'), resume: response.headers.get('x-aios-voice-resumable'),
       bytes: received.length, valid: received.every(x => x === 71), events: !!window.update && window.update !== before };
   });
   assert.deepEqual(result, { story: 'story', stream: 'event: text\ndata: 中文\n\nevent: done\ndata: {}\n\n',
-    input: '你好', resume: '1', bytes: 700000, valid: true, events: true });
+    input: '你好', via: 'webrtc', resume: '1', bytes: 700000, valid: true, events: true });
   assert.equal(blocked, 0);
   await page.unroute('**/aios/api/**');
   assert.equal(await page.evaluate(() => fetch('api/session/s_fixture/input', { method: 'POST', body: 'lost' }).then(r => r.status === 409, () => true)), true);
   assert.equal(writes, 2);
   await page.evaluate(() => window.testPc.close());
   await page.waitForFunction(() => window.supercalmTransport.startsWith('HTTPS fallback'), null, { timeout: 10000 });
+  assert.equal(await page.evaluate(() => window.supercalmDirectRtt()), null);
+  assert.equal(await page.evaluate(async () => (await fetch('api/version')).headers.get('x-supercalm-transport')), null);
   assert.equal(await page.evaluate(async () => (await fetch('api/session/s_fixture/story')).text()), 'story');
   assert.equal(directOffers, 1);
   console.log('direct_peer_browser.test ok');

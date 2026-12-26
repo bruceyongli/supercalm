@@ -11,6 +11,7 @@ export function nativePcmSamples(encoded) {
 
 export function createPcmQueue(context, { voice, onSegment, onStarted, onEmpty, isPaused } = {}) {
   let player, base = 0, stopped = false, sealed = false;
+  let start = 0, gaps = 0, longestMs = 0;
   const seen = new Set(), markers = new Set();
   const announce = marker => {
     if (stopped || marker.announced) return;
@@ -23,6 +24,15 @@ export function createPcmQueue(context, { voice, onSegment, onStarted, onEmpty, 
       index: marker.data.segmentIndex ?? marker.data.phrase_index ?? marker.data.index });
   };
   const queue = {
+    // Read the SDK's audio clock without changing its scheduling policy.
+    // Neither initial lookahead nor time spent listening to a clip is audio.
+    stats() {
+      const now = context.currentTime, until = player?.until || 0;
+      const paused = !!isPaused?.() || context.state !== 'running';
+      return { gaps, longestMs, paused,
+        bufferedMs: stopped ? 0 : Math.round(Math.max(0, until - Math.max(start, now)) * 1000),
+        waiting: !stopped && !sealed && !paused && !!until && now - until >= .08 };
+    },
     async write(data) {
       if (seen.has(data.index)) return;
       if (data.pageStart && player) {
@@ -39,7 +49,15 @@ export function createPcmQueue(context, { voice, onSegment, onStarted, onEmpty, 
       if (stopped || sealed) throw new Error('Speech queue is closed');
       if (seen.has(data.index)) return; // a resumed journal must not replay heard audio
       player ||= new OmniAudioPlayer(context, data.streaming === 'ming-pcm16' ? {} : { voice: !voice || voice === 'auto' ? data.voice : voice });
+      const previous = player.until;
       const when = player.enqueue(base ? { ...data, index: data.index - base } : data);
+      if (!previous || when > previous) start = when;
+      // Count a gap only when another frame follows. The natural end of
+      // speech, page boundaries and duplicate replay packets do not count.
+      if (previous && when - previous >= .08) {
+        gaps++;
+        longestMs = Math.max(longestMs, Math.round((when - previous) * 1000));
+      }
       seen.add(data.index);
       const marker = { data, when, announced: false }; markers.add(marker);
       marker.timer = setTimeout(() => announce(marker), Math.max(0, (when - context.currentTime) * 1000));

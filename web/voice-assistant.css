@@ -83,9 +83,18 @@ dialog.va form textarea { background:transparent; box-shadow:none; border:none; 
 .va .va-decide [data-confirm],.va form button { background:var(--accent); color:#102424; font-weight:600 }
 .va .va-decide [data-confirm]:enabled:hover,.va form button:enabled:hover { background:#b9e7da; color:#102424 }
 .va form button { width:36px; height:36px; padding:0 }
-.va-info { flex:none; font-size:11px; color:var(--quiet); padding-top:7px }
-.va-info summary { text-align:center; cursor:pointer }
-.va .va-info :is(.va-metrics,footer) { justify-content:center; flex-wrap:wrap; margin-top:4px; gap:4px 14px }
+.va-info { flex:none; font-size:12px; color:var(--quiet); padding-top:6px; font-variant-numeric:tabular-nums }
+.va-info summary { display:grid; grid-template-columns:auto 7ch 15ch 8px; align-items:center; justify-content:center; gap:10px; min-height:26px; cursor:pointer; white-space:nowrap; list-style:none }
+.va-info summary::-webkit-details-marker { display:none }
+.va-info summary::after { content:''; width:6px; height:6px; border-right:1px solid; border-bottom:1px solid; transform:translateY(-2px) rotate(45deg) }
+.va-info[open] summary::after { transform:translateY(2px) rotate(225deg) }
+.va-info [data-link]::before { content:''; display:inline-block; width:6px; height:6px; margin:0 6px 2px 0; border-radius:50%; background:currentColor }
+.va-info [data-state=direct], .va-info button[data-reconnect] { color:var(--accent) }
+.va-info .warn,.va-info [data-state=fallback] { color:#ebbc91 }
+.va-info :is([data-delay],[data-buffer]) { text-align:center }
+.va-network { display:flex; align-items:center; text-align:center }
+.va .va-info :is(.va-network,.va-metrics,footer) { justify-content:center; flex-wrap:wrap; margin-top:4px; gap:4px 14px }
+.va .va-info button { min-height:26px; font-size:12px; padding:2px 5px }
 .va-info b { font-weight:500; color:#cfdbdf; font-variant-numeric:tabular-nums }
 @media(max-width:620px),(max-height:540px) {
   dialog.va { width:100vw; height:100dvh; padding:env(safe-area-inset-top) 15px max(7px,env(safe-area-inset-bottom)); border-radius:0 }
@@ -101,13 +110,16 @@ dialog.va form textarea { background:transparent; box-shadow:none; border:none; 
   .va-feed article>p { font-size:15px }
 }
 @media(max-height:540px) {
-  .va .va-info,.va .va-orbit,.va .va-state p { display:none }
+  .va .va-orbit,.va .va-state p { display:none }
+  .va .va-info { padding-top:0; max-height:28dvh; overflow-y:auto }
   .va .va-controls { padding:3px 0; min-height:40px }
   .va .va-tools { position:absolute; right:14px; top:45px; margin:0 }
   .va .va-scope { padding-right:182px }
   .va .va-scope span { display:none }
 }
 @media(max-width:350px) {
+  .va .va-info { font-size:11px }
+  .va .va-info summary { gap:5px }
   .va header strong svg { display:none }
   .va .va-scope select { max-width:63% }
 }
