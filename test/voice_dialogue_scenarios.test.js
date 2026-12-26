@@ -1,3 +1,4 @@
+import { assistantIntent } from '../web/assistant-intent.js';
 import assert from 'node:assert/strict';
 import {
   createVoiceDialogueState,
@@ -37,6 +38,7 @@ for (const utterance of [
   'Skip this one.',
   'Go to the next item.',
 ]) {
+  assert.equal(assistantIntent(utterance, 'send'), 'next', utterance);
   const result = await resolve(utterance, { dialogue: staged() });
   assert.equal(result.reply.action, 'next', `${utterance} advances the pass`);
   assert.equal(result.reply.message, '', `${utterance} never becomes agent feedback`);
@@ -123,6 +125,8 @@ for (const utterance of [
   "Great. I'll test the update myself later. Thanks!",
   'Okay, I will review this tomorrow.',
 ]) {
+  assert.equal(assistantIntent(utterance), 'next', utterance);
+  assert.equal(assistantIntent(utterance, 'send'), 'next', utterance);
   for (const dialogue of [createVoiceDialogueState(), staged()]) {
     const result = await resolve(utterance, { dialogue });
     assert.equal(result.reply.action, 'next', utterance);

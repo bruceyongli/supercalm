@@ -501,10 +501,10 @@ export async function speakSmart(text, h, { ttsExtra = {}, onSlow, onFallback, o
 
 // The same PCM player for interactive answers. Text arrives alongside audio from Omni's
 // LLM->sentence->TTS pipeline; no script polling, sentence splitting or extra synthesis call.
-export async function speakConversation(h, { voiceId, userText = '', opening = false, draft = false, voice, onText, onSegment, onPartial, onSlow, onNative, onStarted, onReconnecting, onConnected, onProgress, onContext, onStage, onTransport } = {}) {
+export async function speakConversation(h, { voiceId, userText = '', opening = false, draft = false, edit = '', voice, onText, onSegment, onPartial, onSlow, onNative, onStarted, onReconnecting, onConnected, onProgress, onContext, onStage, onTransport } = {}) {
   let result = null;
   await speakStream('Live conversation', h, {}, onSlow, onSegment, onPartial, {
-    path: 'api/voice/converse', body: { voiceId, userText, opening, ...(draft ? { draft } : {}) }, voice,
+    path: 'api/voice/converse', body: { voiceId, userText, opening, ...(draft ? { draft } : {}), ...(edit ? { edit } : {}) }, voice,
     onText, onNative, onStarted, onReconnecting, onConnected, onProgress, onContext, onStage, onTransport, onDone: data => { result = data; },
   });
   return result;

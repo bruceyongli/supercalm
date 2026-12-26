@@ -651,7 +651,15 @@ try {
   const files = dialog.locator('.va-files');
   assert.equal(await files.locator('a').count(), 3);
   assert.equal(await files.locator('audio,video').evaluateAll(list => list.every(p => p.paused && !p.autoplay && p.preload === 'none')), true);
+  assert.ok(await files.locator('audio').evaluate(el => el.offsetHeight <= 54));
   await shot('va-ready');
+  assert.equal(await files.locator('output').innerText(), '1 / 2');
+  await files.getByRole('button', { name: 'Next media' }).click();
+  assert.equal(await files.locator('output').innerText(), '2 / 2');
+  assert.equal(await files.locator('video').isVisible(), true);
+  await files.getByRole('button', { name: 'Previous media' }).click();
+  assert.equal(await files.locator('img').isVisible(), true);
+  assert.equal(await files.locator('video').isVisible(), false);
   await files.locator('audio').evaluate(player => player.play());
   await assistant.waitForFunction(() => document.querySelector('.va').dataset.phase === 'media');
   assert.equal(await assistant.evaluate(() => window.__assistantTracks[0].readyState), 'ended');
@@ -675,6 +683,11 @@ try {
   await dialog.locator('[data-prompt]').click();
   await dialog.locator('[data-confirm]').waitFor();
   await shot('va-draft');
+  await dialog.locator('.va-decide textarea').fill('Keep the launch screen unchanged.');
+  await dialog.locator('form textarea').fill('Why?');
+  await dialog.locator('form textarea').press('Enter');
+  await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Ready when you are');
+  assert.equal(await dialog.locator('.va-decide textarea').inputValue(), 'Keep the launch screen unchanged.');
   const message = 'Apply the Juniper palette to the dashboard only.';
   await dialog.locator('.va-decide textarea').fill(message);
   assert.equal(store.messagesFor(target).filter(row => row.direction === 'in').length, 0);

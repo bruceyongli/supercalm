@@ -1,7 +1,7 @@
 import { sessionFamilies } from './session-family.js';
 import { compareSessionResources } from './session-resources.js';
 import { glyph, installQuote, installTemplates, installPageDrop, installDivider } from './workspace-ui.js';
-import { $, api, createPreview, escapeHtml, wireMic, registerSW, isInteracting, setSessionBrowserIdentity, renderMarkdown, randomClientId } from './common.js';
+import { $, api, createPreview, mediaPager, escapeHtml, wireMic, registerSW, isInteracting, setSessionBrowserIdentity, renderMarkdown, randomClientId } from './common.js';
 import { initAgentPanel } from './agents/host.js';
 import { getHome, getLaunchOptions, mountShell, openLaunch, pinLabel, togglePin, subscribeSessionEvents, upsertSession } from './shell.js';
 import { bindPrompts } from './workspace-actions.js';
@@ -3601,7 +3601,7 @@ function openUrlInNewTab(raw) {
   if (tab) tab.opener = null;
 }
 let fileViewerBusy = false;
-async function openFileViewer(rawPath) {
+async function openFileViewer(rawPath, origin) {
   const rel = localFilePath(rawPath);
   if (!rel || fileViewerBusy) return;
   const requestToken = requestScope.capture();
@@ -3625,11 +3625,40 @@ async function openFileViewer(rawPath) {
     preview.content.innerHTML = `<pre class="asset-detail-text">${escapeHtml(errText)}</pre>`;
     return;
   }
-  preview.detail.textContent = [formatBytes(meta.bytes), meta.contentKind].filter(Boolean).join(' · ');
-  await mountFilePreview(preview.content, meta, {
-    signal: preview.signal, actions: preview.actions,
-    isCurrent: () => requestScope.isCurrent(requestToken),
-  });
+  const row = origin?.closest('.story-ev,.story-reader');
+  const paths = new Set();
+  if (row && ['image', 'video'].includes(meta.contentKind)) {
+    for (const el of row.querySelectorAll('a[href],[data-story-file]')) {
+      const url = el.href && new URL(el.href);
+      const path = el.dataset.storyFile || (url?.searchParams.get('open') === '1'
+        && url.origin === location.origin && url.pathname === new URL('api/session/' + requestToken.id + '/file', document.baseURI).pathname
+        && url.searchParams.get('path'));
+      if (path && /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg|mp4|m4v|mov|webm|ogv)$/i.test(path)) paths.add(path);
+    }
+  }
+  const slides = [...paths];
+  let turn;
+  async function display(path, initial) {
+    turn?.abort();
+    turn = new AbortController();
+    const signal = AbortSignal.any([turn.signal, preview.signal]);
+    preview.actions.replaceChildren();
+    preview.content.replaceChildren();
+    preview.label.textContent = path.split('/').pop();
+    preview.label.title = path;
+    preview.detail.textContent = 'Loading…';
+    try {
+      const file = initial || await api('api/session/' + requestToken.id + '/file?path=' + encodeURIComponent(path), { signal });
+      if (signal.aborted || !requestScope.isCurrent(requestToken)) return;
+      preview.detail.textContent = [formatBytes(file.bytes), file.contentKind].filter(Boolean).join(' · ');
+      await mountFilePreview(preview.content, file, { signal, actions: preview.actions,
+        isCurrent: () => requestScope.isCurrent(requestToken) });
+    } catch (error) {
+      if (!signal.aborted) preview.detail.textContent = preview.content.textContent = 'Preview unavailable';
+    }
+  }
+  if (paths.has(rel)) mediaPager(preview.surface, slides.length, slides.indexOf(rel), pathIndex => display(slides[pathIndex]));
+  await display(rel, meta);
 }
 // Let other panels (e.g. Knowledge "Files") open a file in this same viewer.
 window.addEventListener('aios:open-file', (e) => { if (e.detail?.path) openFileViewer(e.detail.path); }, { signal: _sig });
@@ -3643,7 +3672,7 @@ shell.addEventListener('click', (e) => {
     if (!path) return;
     e.preventDefault();
     e.stopPropagation();
-    openFileViewer(path);
+    openFileViewer(path, fileButton);
     return;
   }
   const link = e.target.closest?.('.story-body a[href], .story-file-view[href], .review-rendered a[href], .sup-md a[href], .md-view a[href]');
@@ -3657,7 +3686,7 @@ shell.addEventListener('click', (e) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     e.stopPropagation();
-    openFileViewer(url.searchParams.get('path'));
+    openFileViewer(url.searchParams.get('path'), link);
     return;
   }
   const path = localFilePath(href);

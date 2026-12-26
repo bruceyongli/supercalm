@@ -3406,3 +3406,17 @@ body.map-expanded-open { overflow: hidden; }
   .ev-diagnosis-row { grid-template-columns: 1fr; gap: 4px; }
   .ev-pane { padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
 }
+
+.preview-surface > .media-pager, .va-files > .media-pager {
+  display:flex; align-items:center; justify-content:center; gap:4px;
+  width:max-content; margin:0 auto; border-radius:22px; color:#d0e0df;
+  background:#172124ef; font:13px/1.4 system-ui; font-variant-numeric:tabular-nums;
+}
+.preview-surface > .media-pager { position:absolute; bottom:max(9px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); z-index:4; }
+.preview-surface:has(> .media-pager):has(video) > .media-pager { bottom:68px }
+.preview-surface > .media-pager button, .va-files > .media-pager button {
+  display:grid; place-items:center; cursor:pointer; font:20px/1 system-ui; border:none;
+  color:#a5d4cb; width:42px; height:40px; padding:0; border-radius:50%; background:none;
+}
+.media-pager button:hover { background:#ffffff12 }
+.media-pager output { min-width:5ch; text-align:center; color:inherit; }

@@ -180,11 +180,11 @@
   opacity: 0;
   transition: opacity .1s;
 }
-/* Start at the bubble's left edge. Short replies can borrow space on the left. */
+/* Anchor to the message itself, even for short right-aligned replies. */
 .story-panel [data-kind="you"] .story-tools {
   left: auto;
   right: 0;
-  min-width: 100%;
+  justify-content: flex-end;
 }
 .story-panel .story-ev:focus-within .story-tools { visibility: visible; opacity: 1; }
 @media (hover: hover) {
@@ -487,17 +487,6 @@
 .story-panel .story-file-view small { display: block; margin-top: 1px; color: var(--story-muted); }
 .story-panel .story-file .story-file-save { width: 44px; justify-content: center; color: #b4bfcc; }
 .story-panel .story-file a:is(:hover,:focus-visible) { background: #252b33; color: var(--story-sky); }
-.story-panel .story-document {
-  display: flex; align-items: center; gap: 11px; margin: 15px 0 0; padding: 10px 13px; max-width: 100%;
-  color: #fafbfc; background: #191c21; border: 1px solid #2c3036; border-radius: 11px;
-  font: 14px/1.4 var(--ui,system-ui); text-align: left; cursor: pointer;
-}
-.story-panel .story-document:hover { background: #21262e; }
-.story-panel .story-document span { min-width: 0; }
-.story-panel .story-document strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 42ch; }
-.story-panel .story-document small { display: block; margin-top: 1px; color: #a0a7b2; }
-.story-panel .story-document svg:first-child { background: #263140; color: #93baff; box-sizing: content-box; padding: 6px; border-radius: 6px; }
-.story-panel .story-document svg:last-child { color: #a0a7b2; margin-left: 16px; }
 .story-reader > .preview-surface:where(:not(.full)) { width: min(920px, var(--preview-width)); }
 .story-reader > .preview-surface > .preview-content { padding: clamp(16px, 3vw, 32px); }
 /* Keep the first paragraph and the document outline clear when expanding. */
@@ -557,6 +546,7 @@
   .story-panel .story-ev[data-kind="you"] .story-main { max-width: 94%; padding-left: 13px; }
   .story-panel .story-report-actions { gap: 3px 5px; font-size: 11.5px; }
   .story-panel .story-report-actions :is(button,a) { gap: 4px; padding: 0 2px; }
+  .story-panel [data-report-document] span { display:none; }
   .story-panel .story-report-actions .story-export a { font-size: 0; width: 30px; gap: 0; }
   .story-panel .story-table-head { padding: 12px 13px 5px; }
   .story-panel .story-chart { padding: 6px 13px 11px; }

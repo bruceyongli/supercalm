@@ -65,7 +65,7 @@ try {
     const main = rect('.story-main'), tools = rect('.story-tools');
     return { top: main.top, left: main.left, width: main.width, height: main.height,
       below: tools.top >= main.bottom && tools.bottom <= el.getBoundingClientRect().bottom,
-      aligned: tools.left <= main.left + 1 && tools.right <= el.getBoundingClientRect().right + 1,
+      aligned: el.dataset.kind === 'you' ? Math.abs(tools.right - main.right) <= 1 : Math.abs(tools.left - main.left) <= 1,
       shadow: getComputedStyle(el.querySelector('.story-tools')).boxShadow };
   });
   for (const row of [user, page.locator('[data-kind=note]'), answer]) {
@@ -106,6 +106,8 @@ try {
   assert.match(await page.locator('.story-steps').innerText(),/node --test/);
   await page.locator('.story-activity').click();
   assert.equal(await answer.locator('[data-report-action=checks]').textContent(),'Checks');
+  assert.equal(await answer.locator('.story-document').count(), 0);
+  assert.equal(await answer.locator('[data-report-document] + .story-export').count(), 1);
   await answer.locator('[data-report-document]').click();
   const codeStyle = el => {
     const style = getComputedStyle(el);

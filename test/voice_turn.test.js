@@ -463,7 +463,7 @@ assert.match(voiceSource, /requireVoiceConfirmation\(/,
   'a new instruction is confirmed before either Voice entry point can deliver it');
 assert.doesNotMatch(voiceSource, /vs\.pendingInstruction/,
   'unscoped pending text has been replaced by explicit per-session dialogue state');
-const voiceTurnSource = readFileSync(new URL('../src/voice_turn.js', import.meta.url), 'utf8');
+const voiceTurnSource = readFileSync(new URL('../web/voice-turn.js', import.meta.url), 'utf8');
 assert.match(voiceTurnSource, /voiceControlReply\(userText, \{ hasPending: !!pending \}\)[\s\S]*confirmedPendingReply/,
   'navigation and cancellation are resolved before confirmation');
 assert.doesNotMatch(voiceSource, /ON_THE_GO_SYS/,

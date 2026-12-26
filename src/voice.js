@@ -112,16 +112,25 @@ const microphoneInput = createOmniInput({
     gcVoiceSessions();
     const vs = voiceSessions.get(voiceId), item = vs?.items[vs.pointer];
     if (!vs || !item) throw Object.assign(new Error('No voice report is open'), { status: 404 });
-    if (vs.inflight) throw Object.assign(new Error('turn already in flight'), { status: 409 });
+    // Assistant transcription can overlap a read-only stream. Never release
+    // the lock belonging to a generation or a delivery when ASR finishes.
+    if (vs.capturing || (vs.inflight && !(vs.assistant && vs.streamAbort))) throw Object.assign(new Error('turn already in flight'), { status: 409 });
     if (!vs.sessionOnly && !stillNeedsAttention(item.sessionId)) throw Object.assign(new Error('This report was handled'), { status: 409 });
     const epoch = vs.actionEpoch || 0;
-    vs.inflight = true; touch(vs);
+    if (vs.assistant) vs.capturing = true;
+    else vs.inflight = true;
+    touch(vs);
     // Drafts only warm local search. Generation waits for the final question.
     return { voiceId, vs, item, epoch,
       preview: text => vs.lookup?.preview(text, lastQuestion(vs)),
       alive: () => voiceSessions.has(vs.id) && (vs.actionEpoch || 0) === epoch && vs.items[vs.pointer] === item };
   },
-  released(owner) { if (owner.alive()) { owner.vs.inflight = false; touch(owner.vs); } },
+  released(owner) {
+    if (!owner.alive()) return;
+    if (owner.vs.assistant) owner.vs.capturing = false;
+    else owner.vs.inflight = false;
+    touch(owner.vs);
+  },
 });
 
 route('POST', '/api/voice/input/sessions', async (req, res) => {
@@ -1094,7 +1103,7 @@ route('POST', '/api/voice/converse', async (req, res) => {
   const requestId = typeof b.requestId === 'string' && /^[a-zA-Z0-9_-]{8,100}$/.test(b.requestId) ? b.requestId : '';
   if (requestId && vs.streamJobs?.has(requestId)) {
     const job = vs.streamJobs.get(requestId);
-    if (job.question !== String(b.userText || '') || job.opening !== !!b.opening || job.draft !== !!b.draft) return json(res, 409, { error: 'Voice request identity changed' });
+    if (job.question !== String(b.userText || '') || job.opening !== !!b.opening || job.draft !== !!b.draft || job.edit !== (b.edit || '')) return json(res, 409, { error: 'Voice request identity changed' });
     if (job.released || job.epoch !== (vs.actionEpoch || 0)) return json(res, 410, { error: 'This voice stream expired. Nothing was regenerated.' });
     const after = Number(b.afterEvent || 0);
     try { job.attach(res, { after, compressed: /\bgzip\b/.test(req.headers['accept-encoding'] || '') }); }
@@ -1106,6 +1115,8 @@ route('POST', '/api/voice/converse', async (req, res) => {
   const item = vs.items[vs.pointer];
   const question = normalizeVoiceAddress(String(b.userText || '').trim());
   if (!item || (!vs.sessionOnly && !stillNeedsAttention(item.sessionId))) return json(res, 409, { error: 'This report was handled or replaced' });
+  if (b.edit && (!vs.assistant || !vs.draftReady || typeof b.edit !== 'string' || b.edit.length > 4000))
+    return json(res, 409, { error: 'Reopen the current draft before revising.' });
   if (vs.assistant && b.draft && (!item.sessionId || b.opening || vs.acted))
     return json(res, 409, { error: 'Select an agent session to draft a prompt.' });
   if (vs.assistant && (!requestId || (!b.opening && (!question || Buffer.byteLength(question) > 2300))))
@@ -1122,7 +1133,7 @@ route('POST', '/api/voice/converse', async (req, res) => {
     catch (error) { return json(res, error.status || 503, { error: error.message }); }
     job.epoch = epoch;
     job.question = String(b.userText || ''); job.opening = !!b.opening; job.draft = !!b.draft;
-    if (vs.assistant) vs.draftReady = false;
+    job.edit = b.edit || '';
     jobs.set(requestId, job); vs.inflight = true; vs.streamAbort = ctrl; touch(vs);
     job.attach(res, { compressed: /\bgzip\b/.test(req.headers['accept-encoding'] || '') });
     const run = vs.assistant ? runProjectConversation : runResumableConversation;
@@ -1196,7 +1207,8 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
     const artifacts = body.opening ? briefingArtifacts(report, item.sessionId) : [];
     job.append('context', { sources, artifacts, threads: result?.threads, limited: result?.limited, incomplete: evidence.incomplete,
       unavailable: !!search && !result });
-    const payload = projectConversation({ item, evidence, history: vs.history, question, opening: body.opening, draft: body.draft, sources, artifacts });
+    const canPropose = !!item.sessionId && !vs.acted && !body.opening && !body.draft && !body.edit && !isVoiceInformationQuestion(question);
+    const payload = projectConversation({ item, evidence, history: vs.history, canPropose, edit: body.edit, question, opening: body.opening, draft: body.draft, sources, artifacts });
     let audioStarted = false, out;
     const relay = { signal: ctrl.signal, emit(name, data) {
       if (name === 'audio') audioStarted = true;
@@ -1215,12 +1227,12 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
       if (body.draft) line = zh ? '暂时连不上本地模型。请手动编辑指令，确认后才会发送。'
         : 'The local model is unavailable. Edit your prompt before confirming.';
       else if (body.opening && !item.sessionId) line = 'No recent items need review. Which project should we discuss?';
-      else if (body.opening && artifacts.length) line = zh
-        ? (excerpt ? excerpt + ' ' : '') + '相关文件就在下方。你想先看哪一项？'
-        : (excerpt ? excerpt + ' ' : '') + 'The report files are below. Which part should we discuss?';
+      else if (body.opening && artifacts.some(a => a.kind !== 'document')) line = zh
+        ? (excerpt ? excerpt + ' ' : '') + '相关文件就在下方。'
+        : (excerpt ? excerpt + ' ' : '') + 'The report files are below.';
       else if (!excerpt) throw error;
-      else if (body.opening) line = zh ? '最新报告：' + excerpt + '。你想先讨论哪一点？'
-        : 'From the latest report. ' + excerpt + ' Which part should we discuss first?';
+      else if (body.opening) line = zh ? '最新报告：' + excerpt
+        : 'From the latest report. ' + excerpt;
       else line = zh ? '暂时连不上本地模型。找到的原文是：' + excerpt
         : 'The local model is unavailable. Here is a matching excerpt. ' + excerpt;
       job.append('stage', { stage: 'reading_source' });
@@ -1232,9 +1244,20 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
     if (!body.opening) vs.history.push({ role: 'user', content: question });
     vs.history.push({ role: 'assistant', content: out.text });
     trim(vs.history); touch(vs);
-    vs.draftReady = !!body.draft;
-    vs.actionKey = id('voice');
-    job.append('done', { text: out.text, model: out.actualModel, voice: out.speaker, frames: out.frames, actionKey: vs.actionKey });
+    // A conversational suggestion may only stage an editable card.
+    const candidate = canPropose && /^(?:draft for review|待确认草稿)\s*[:：]\s*([\s\S]+)/i.exec(out.text)?.[1]?.trim();
+    const proposal = candidate && candidate.length <= 4000 && voiceDraftGrounding(question, candidate).ok ? candidate : '';
+    if (body.draft || proposal) {
+      vs.draftReady = true;
+      vs.actionKey = id('voice');
+    }
+    if (item.sessionId) {
+      try { store.addEvent(item.sessionId, 'voice-assistant-turn', {
+        reportId: item.reportId, mode: body.opening ? 'briefing' : body.draft || proposal ? 'draft' : 'question',
+        model: out.actualModel, sources: sources.length, files: artifacts.length,
+      }); } catch {}
+    }
+    job.append('done', { text: out.text, model: out.actualModel, voice: out.speaker, frames: out.frames, proposal, actionKey: vs.actionKey });
   } catch (error) {
     job.append(error.retry ? 'retry' : 'error', { ...error.retry, detail: error.message, partial: !!job.text });
   } finally {
@@ -1292,7 +1315,12 @@ route('POST', '/api/voice/conversation/progress', async (req, res) => {
 });
 route('POST', '/api/voice/conversation/cancel', async (req, res) => {
   const b = await readJson(req).catch(() => ({}));
-  voiceSessions.get(b.voiceId)?.streamJobs?.get(b.requestId)?.cancel();
+  const vs = voiceSessions.get(b.voiceId), job = vs?.streamJobs?.get(b.requestId);
+  job?.cancel();
+  if (vs?.assistant && job && vs.streamAbort === job.controller) {
+    vs.streamAbort = null;
+    vs.inflight = false;
+  }
   json(res, 200, { ok: true });
 });
 
@@ -1352,6 +1380,19 @@ route('POST', '/api/voice/continue', async (req, res) => {
   }
   vs.lastSpoken = p.say;
   json(res, 200, { say: p.say, done: false, listen: true, current: cur(vs) });
+});
+
+// Keep the scoped discussion and confirmation key while navigating back
+// and forth. Free the large audio replay journal as soon as the UI leaves.
+route('POST', '/api/voice/park', async (req, res) => {
+  const b = await readJson(req).catch(() => ({}));
+  const vs = voiceSessions.get(b.voiceId);
+  if (vs?.assistant) {
+    microphoneInput.cancelOwner(vs.id);
+    for (const job of vs.streamJobs?.values() || []) job.dispose();
+    if (vs.streamAbort) { vs.streamAbort = null; vs.inflight = false; }
+  }
+  json(res, 200, { ok: true });
 });
 
 route('POST', '/api/voice/stop', async (req, res) => {

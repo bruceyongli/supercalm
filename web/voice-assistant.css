@@ -1,7 +1,7 @@
 dialog.va {
   --quiet:#9eabb2; --line:#293239; --accent:#9dd3c6;
   color-scheme:dark; box-sizing:border-box; margin:auto; padding:0 25px 12px;
-  width:min(690px,96vw); max-width:100vw; height:min(646px,92dvh); max-height:100dvh;
+  width:min(690px,96vw); max-width:100vw; height:min(760px,94dvh); max-height:100dvh;
   font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
   color:#eef3f5; background:#141a1f; border:0; border-radius:18px;
   box-shadow:0 20px 80px #0008; overflow:hidden;
@@ -35,26 +35,25 @@ dialog.va::backdrop { background:#04080bb8; backdrop-filter:blur(5px) }
 .va-feed summary { cursor:pointer; font-size:12px }
 .va-feed details a { color:#d7ece7; display:block; margin:10px 0 3px }
 .va-feed details p { margin-top:3px }
-.va-files {
-  display:flex; gap:10px; overflow-x:auto; scroll-snap-type:x proximity;
-  padding:3px 0 5px; margin-top:10px; scrollbar-width:thin; scrollbar-color:#425059 transparent;
-  --preview:clamp(98px,17dvh,148px);
-}
-.va-files>div { flex:1 0 min(198px,84%); min-width:0; scroll-snap-align:start }
+.va-files { display:flex; flex-direction:column; margin:10px 0 4px; --preview:clamp(104px,21dvh,194px) }
+.va-files>div { min-width:0; order:2 }
+.va-files>div[data-slide] { order:0 }
+.va-files>.media-pager { order:1; z-index:1; margin:-40px 0 4px auto }
+.va-files:has(.media-pager) [data-slide] a span:last-child { padding:10px 3px; width:calc(100% - 138px) }
+.va .va-files .media-pager { background:transparent }
 .va-files a { color:#c2d9d7; display:block; text-decoration:none; font-size:13px }
 .va-files a:hover { color:white }
 .va-files a span:last-child { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; padding:6px 3px }
 .va-files a span:last-child::before { content:'↗'; float:right; margin-left:6px; color:var(--accent) }
-.va-files :is(a span:not(:last-child),audio,video) {
+.va-files :is(a span:not(:last-child),video) {
   display:grid; place-items:center; width:100%; height:var(--preview); border-radius:10px;
   color:var(--quiet); background-color:#20292e; overflow:hidden;
 }
 .va-files :is(video,audio) { display:block }
-.va-files audio { padding:0 5px; background-repeat:no-repeat; background-size:100% 100% }
+.va .va-files audio { width:100%; height:44px; padding:0 }
 .va-feed article:has(.va-files)>p { white-space:normal }
 .va-files img { width:100%; height:var(--preview); object-fit:contain }
 @media(max-width:620px) {
-  .va-files>div { flex-basis:83% }
   .va-files { --preview:clamp(100px,21dvh,180px) }
 }
 .va-empty { text-align:center; margin:clamp(8px,10dvh,94px) auto 12px; max-width:365px }
@@ -123,3 +122,11 @@ dialog.va form textarea { background:transparent; box-shadow:none; border:none; 
   .va header strong svg { display:none }
   .va .va-scope select { max-width:63% }
 }
+.va [data-position] { font-size:12px; font-variant-numeric:tabular-nums; color:var(--quiet); white-space:nowrap }
+.va header :is([data-next],[data-back]) { font-size:20px; min-width:32px; padding:4px }
+.va .va-scope select { flex:1 }
+.va-history { width:min(540px,94vw); max-height:80dvh; border:0; border-radius:14px; padding:18px; background:#171f24; color:#e3eced }
+.va-history::backdrop { background:#090e11bb }
+.va-history b { display:block; font-size:12px; margin-top:18px; color:var(--accent); overflow-wrap:anywhere }
+.va-history p { margin-top:4px; white-space:pre-wrap }
+@media(max-width:420px) { .va header strong svg { display:none } .va header strong { font-size:14px } }

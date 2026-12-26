@@ -1,3 +1,5 @@
+import { createPreview, mediaPager } from './common.js';
+import { isPlaybackEcho, extractVoiceInterruption } from './voice-interruption.js';
 import { assistantIntent } from './assistant-intent.js';
 import { listenOmni } from './omni-input.js';
 import { unlockAudio, voiceAudioContext, newPlayback, speakConversation, speakSmart, stopAllPlayback } from './tts-player.js';
@@ -12,7 +14,7 @@ const placeholder = glyph => 'data:image/svg+xml,' + encodeURIComponent(glyph
   .replace('currentColor', '#9dd3c6').replace('0 0 24 24', '-34 -16 92 78'));
 const arrow = icon('<path d="M12 20V4m-7 7 7-7 7 7"/>');
 const layout = '<header><strong>' + wave + 'Voice Assistant</strong>'
-  + '<button data-next hidden>Next topic →</button><button data-clear title="Clear this conversation">Clear</button>'
+  + '<button data-back hidden aria-label="Previous topic" title="Previous topic">←</button><span data-position hidden></span><button data-next hidden aria-label="Next topic" title="Next topic">→</button><button data-clear title="Clear this conversation">Clear</button>'
   + '<button data-close aria-label="End conversation" title="End conversation">' + icon('<path d="m6 6 12 12M18 6 6 18"/>') + '</button></header>'
   + '<div class="va-scope"><select aria-label="Conversation and project" id="va-thread" disabled><option>Loading conversations…</option></select>'
   + '<span data-priority></span></div><small data-receipt hidden role="status"></small>'
@@ -21,7 +23,7 @@ const layout = '<header><strong>' + wave + 'Voice Assistant</strong>'
   + '<button data-sample>What did we decide last time? ↗</button></div></div>'
   + '<div class="va-decide" hidden><b></b><textarea aria-label="Agent prompt" maxlength="4000" rows="3"></textarea><small></small>'
   + '<div><button data-cancel>Cancel</button><button data-confirm></button></div></div>'
-  + '<div class="va-tools"><button data-prompt>Draft prompt</button><button data-dismiss>Dismiss</button></div>'
+  + '<div class="va-tools"><button data-prompt>Draft prompt</button><button data-dismiss>Dismiss</button><button data-visual>Preview</button></div>'
   + '<section class="va-controls"><div class="va-orbit">' + mic + '</div>'
   + '<div class="va-state"><h2 aria-live="polite">Connecting…</h2><p data-status role="status"></p></div>'
   + '<button data-start hidden></button><button data-now hidden>Finish</button><button data-stop hidden>Mute mic</button>'
@@ -32,7 +34,7 @@ const layout = '<header><strong>' + wave + 'Voice Assistant</strong>'
   + '<div class="va-network"><span data-network></span><button data-reconnect hidden>Retry direct</button></div>'
   + '<div class="va-network"><span>Reply via <b data-route>—</b></span><span>Reconnects <b data-retries>0</b></span><span>Gaps <b data-gaps>—</b></span></div>'
   + '<div class="va-metrics"><span>Context <b>—</b></span><span>First text <b>—</b></span><span>First audio <b>—</b></span></div>'
-  + '<footer><span>Local only</span><b data-hear>Nano</b><b data-think>Omni</b><b data-speak>Ming</b></footer></details>';
+  + '<footer><button data-history>History</button><span>Local only</span><b data-hear>Nano</b><b data-think>Omni</b><b data-speak>Ming</b></footer></details>';
 
 async function api(path, body, signal) {
   const response = await fetch('api/voice/' + path, { signal: AbortSignal.any([AbortSignal.timeout(15000), ...(signal ? [signal] : [])]),
@@ -143,7 +145,35 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
   const thread = $('#va-thread'), feed = $('.va-feed'), empty = $('.va-empty'), input = $('form textarea');
   const decision = $('.va-decide'), editor = $('.va-decide textarea'), nextTopic = $('[data-next]');
   let pending = '', agenda = [], acted = false, applying = false, draftLine;
-  const visited = new Set();
+  const visited = new Set(), parked = new Map(), route = [];
+  const position = $('[data-position]'), back = $('[data-back]');
+  let index = -1;
+  const topicKey = (id, ts) => JSON.stringify([id, ts || null]);
+  const historyKey = 'supercalm.voice.tab.v1';
+  let log = [];
+  try { log = JSON.parse(sessionStorage.getItem(historyKey) || '[]'); } catch {}
+  function record(author, text) {
+    if (!text) return;
+    log.push({ title: thread.selectedOptions[0]?.textContent, author, text: text.slice(0, 4000), time: Date.now() });
+    log = log.slice(-100);
+    try { sessionStorage.setItem(historyKey, JSON.stringify(log)); } catch {}
+  }
+  $('[data-history]').onclick = () => {
+    if (capture || handle || media) stopTurn();
+    const sheet = node(root, 'dialog', '');
+    sheet.className = 'va-history';
+    const close = node(sheet, 'button', 'Close');
+    close.onclick = () => sheet.close();
+    const clear = node(sheet, 'button', 'Clear history');
+    clear.onclick = () => { log = []; try { sessionStorage.removeItem(historyKey); } catch {} sheet.close(); };
+    node(sheet, 'small', 'Last 100 messages in this tab · no audio saved');
+    for (const entry of [...log].reverse()) {
+      node(sheet, 'b', entry.author + ' · ' + entry.title);
+      node(sheet, 'p', entry.text);
+    }
+    sheet.onclose = () => sheet.remove();
+    sheet.showModal();
+  };
   const start = $('[data-start]'), stop = $('[data-stop]'), send = $('form button'), now = $('[data-now]');
   const metrics = root.querySelectorAll('.va-metrics b');
   const { signal } = controller;
@@ -167,19 +197,19 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
   const controls = () => {
     const listening = !!capture, working = !!handle;
     thread.disabled = applying || busy || !thread.options.length;
-    nextTopic.disabled = busy;
+    nextTopic.disabled = back.disabled = busy;
     $('[data-prompt]').hidden = !selected || acted || !!pending;
     $('[data-dismiss]').hidden = !session?.current?.reportId || acted || !!pending;
     $('.va-tools').hidden = !selected || acted || !!pending;
     $('[data-prompt]').disabled = $('[data-dismiss]').disabled = busy || !session || working;
     $('[data-confirm]').disabled = busy || working || (pending === 'send' && !editor.value.trim());
     $('[data-cancel]').disabled = applying;
-    editor.readOnly = applying;
+    editor.readOnly = applying || working;
     input.placeholder = pending ? 'Confirm, cancel or keep discussing…' : 'Or type a question…';
-    start.hidden = busy || listening || (session && !session.streamInput);
+    start.hidden = busy || (listening && !working) || (session && !session.streamInput);
     start.textContent = working ? 'Interrupt' : session ? 'Unmute mic' : 'Reconnect';
     stop.hidden = !listening && !working && !media;
-    stop.textContent = listening ? 'Mute mic' : 'Stop';
+    stop.textContent = listening && !working ? 'Mute mic' : 'Stop';
     now.hidden = !commit || !currentMessage?.textContent;
     send.disabled = busy || !session || listening || working || !input.value.trim();
     $('[data-sample]').disabled = busy || !session || working;
@@ -190,6 +220,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
   function message(author, text) {
     empty.hidden = true;
     if (feed.children.length > 80) feed.children[1].remove();
+    record(author, text);
     const article = node(feed, 'article', '');
     article.dataset.author = author;
     node(article, 'b', author);
@@ -220,8 +251,14 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     strip.className = 'va-files';
     strip.setAttribute('role', 'group');
     strip.setAttribute('aria-label', 'Report files');
+    const slides = [];
     for (const { kind, path } of files) {
       const card = node(strip, 'div', '');
+      if (kind === 'image' || kind === 'video') {
+        card.hidden = slides.length > 0;
+        card.dataset.slide = kind;
+        slides.push(card);
+      }
       const base = 'api/session/' + encodeURIComponent(selected) + '/file?path=' + encodeURIComponent(path) + '&';
       const name = path.split('/').pop();
       const link = node(card, 'a', '');
@@ -239,7 +276,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
         card.prepend(player);
         player.controls = true; player.playsInline = true; player.preload = 'none';
         if (kind === 'video') player.poster = placeholder(film);
-        else player.style.backgroundImage = 'url("' + placeholder(wave) + '")';
+
         player.setAttribute('aria-label', name);
         player.onplay = () => {
           if (signal.aborted || busy || document.hidden || !card.isConnected) { player.pause(); return; }
@@ -247,6 +284,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
           if (media) media.pause();
           // Keep the stream and its queued speech intact while a clip plays.
           if (handle && root.dataset.phase === 'speaking') {
+            endCapture();
             handle.mediaPaused = true;
             pausedVoice = voiceAudioContext();
             pausedVoice.suspend().catch(() => { if (media === player) player.pause(); });
@@ -266,7 +304,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
               if (active && !pausedVoice) active.mediaPaused = false;
             }).catch(() => { if (active && handle === active) stopTurn(); });
             pausedVoice = null;
-            if (handle) { phase('speaking', 'Speaking', 'Microphone paused'); controls(); return; }
+            if (handle) { speaking(); return; }
           }
           ready(); controls();
           if (handsFree) void listen();
@@ -275,14 +313,26 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
           player.pause(); player.replaceWith(preview); preview.textContent = 'Preview unavailable';
         };
         player.src = base + 'raw=1';
-      } else preview.textContent = name.split('.').pop().toUpperCase();
+      } else preview.remove();
       node(link, 'span', name);
     }
+    mediaPager(strip, slides.length, 0, index => slides.forEach((slide, i) => {
+      if (i !== index) slide.querySelector('video')?.pause();
+      slide.hidden = i !== index;
+    }));
+  }
+  function endCapture() {
+    capture?.abort(); capture = null; commit = null;
+  }
+  function speaking() {
+    phase('speaking', 'Speaking', handsFree ? 'Speak to interrupt' : 'Microphone paused');
+    if (handsFree) void listen();
+    controls();
   }
   function halt() {
     step++; handsFree = false;
     media?.pause(); media = null;
-    capture?.abort(); capture = null; commit = null;
+    endCapture();
     details.finish();
     handle?.stop(); handle = null;
     pausedVoice?.resume().catch(() => {}); pausedVoice = null;
@@ -298,6 +348,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     session = null;
   }
   function failure(error, action) {
+    endCapture();
     handsFree = false;
     phase('error', 'Paused', error?.name === 'NotAllowedError' ? 'Microphone access is off. You can type instead.' : String(error.message || error).slice(0, 170));
     if (action) {
@@ -308,13 +359,60 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     }
     controls();
   }
+  function progress() {
+    back.hidden = index < 1;
+    const more = agenda.filter(item => !visited.has(item.sessionId) && item.sessionId !== selected).length;
+    const total = route.length + more;
+    position.hidden = total < 2;
+    position.textContent = (index + 1) + ' / ' + total;
+    nextTopic.hidden = index + 1 >= total;
+  }
+  async function switchTopic(id, ts, resume, at = -1) {
+    const previous = topicKey(selected, historical);
+    halt();
+    if (session) {
+      const parkedCall = api('park', { voiceId: session.voiceId }).catch(() => {});
+      parked.set(previous, { session, acted, pending, draftLine, edit: editor.value, input: input.value,
+        lines: [...feed.children].filter(el => el !== empty && el !== retry), parkedCall });
+      session = null; pending = ''; draftLine = null;
+    }
+    selected = id; historical = ts;
+    if (![...thread.options].some(o => o.value === id)) thread.append(new Option(id, id));
+    thread.value = id;
+    if (at < 0) {
+      route.splice(index + 1);
+      index = route.push({ id, ts }) - 1;
+    } else index = at;
+    const key = topicKey(id, ts), saved = parked.get(key);
+    if (!saved) return reset(!!selected, resume);
+    parked.delete(key);
+    revision++; details.reset();
+    busy = true; controls();
+    await saved.parkedCall;
+    if (signal.aborted) { api('stop', { voiceId: saved.session.voiceId }).catch(() => {}); return; }
+    session = saved.session; acted = saved.acted;
+    retry = null; lastSpoken = '';
+    dismissCard();
+    feed.replaceChildren(empty, ...saved.lines); empty.hidden = !!saved.lines.length;
+    input.value = saved.input;
+    draftLine = saved.draftLine;
+    if (saved.pending) showCard(saved.pending, saved.edit);
+    $('[data-priority]').textContent = historical ? 'Story report' : session.priority || (selected ? 'Project' : 'General');
+    for (const metric of metrics) metric.textContent = '—';
+    busy = false; progress(); ready(); controls(); follow();
+    handsFree = resume && session.streamInput && !document.hidden && !input.value;
+    if (handsFree) {
+      const title = thread.selectedOptions[0].textContent;
+      if (await speakCue(title)) void resumeListening();
+    }
+  }
   async function reset(opening = false, resume = handsFree) {
     const token = ++revision;
     halt(); release(); lastSpoken = ''; acted = false;
     details.reset();
     dismissCard();
     $('[data-priority]').textContent = selected ? 'Project' : 'General';
-    nextTopic.hidden = !agenda.some(item => !visited.has(item.sessionId) && item.sessionId !== selected);
+    progress();
     feed.replaceChildren(empty); empty.hidden = false; retry = null;
     input.value = ''; input.style.height = '';
     for (const metric of metrics) metric.textContent = '—';
@@ -374,6 +472,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       dismissCard();
       const title = { sent: 'Sent to agent', queued: 'Queued for agent', dismissed: 'Report dismissed' }[result.status];
       message('SuperCalm', title);
+      if (action === 'send') record(title, body.text);
       phase('idle', title, nextTopic.hidden ? 'You can keep discussing this topic.' : 'Ready for the next topic.');
       if (action === 'dismiss') session.current.reportId = null;
     } catch (error) {
@@ -394,6 +493,10 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
   async function advance() {
     if (busy) return;
     const resume = handsFree;
+    if (index + 1 < route.length) {
+      const next = route[index + 1];
+      return switchTopic(next.id, next.ts, resume, index + 1);
+    }
     halt();
     busy = true; controls();
     try {
@@ -402,20 +505,20 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       agenda = data.agenda || [];
       const item = agenda.find(item => !visited.has(item.sessionId));
       if (!item) {
-        nextTopic.hidden = true;
+        progress();
+        handsFree = resume;
         phase('idle', 'Caught up', 'No more recent topics. Skipped reports stay in Needs You.');
+        if (handsFree && await speakCue('Caught up. Skipped reports are still available.')) void listen();
         return;
       }
-      selected = item.sessionId; historical = null;
-      if (![...thread.options].some(o => o.value === selected)) thread.append(new Option(selected, selected));
-      thread.value = selected;
-      await reset(true, resume);
+      await switchTopic(item.sessionId, null, resume);
     } catch (error) { if (!signal.aborted) failure(error); }
     finally { busy = false; controls(); }
   }
   async function speakCue(cue) {
     const token = ++step, playback = handle = newPlayback();
-    lastSpoken = cue; controls();
+    if (capture) capture.previous = lastSpoken;
+    lastSpoken = cue; speaking();
     try { await speakSmart(cue, playback, { ttsExtra: { backend: 'spark' } }); }
     catch { /* The action and its receipt remain visible. */ }
     finally { playback.stop(); }
@@ -429,7 +532,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       // A fixed cue never reads a confirmation command back into the microphone.
       const zh = /[\p{Script=Han}]/u.test(feed.querySelector('article[data-author=You]:last-of-type p')?.textContent || lastSpoken);
       const cue = pending === 'send'
-        ? (zh ? '这是草稿，还没发。要发给当前会话，还是继续修改？' : 'This is a draft. Send it to this agent, or revise it?')
+        ? (zh ? '这是草稿，还没发。现在提交还是继续修改？' : 'Draft ready. Should I submit or revise?')
         : (zh ? '只从待办移除这条报告，不会停止任务。确定吗？' : 'Remove only this report from Needs You and keep the agent running?');
       if (!await speakCue(cue)) return;
     }
@@ -437,19 +540,25 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
   }
   function respond(text, existing) {
     const intent = assistantIntent(text, pending);
-    if (!intent) { dismissCard(); return ask(text, false, existing); }
+    if (!intent) return ask(text, false, existing);
     if (!existing) message('You', text);
     if (intent === 'confirm') return confirm();
     if (intent === 'end') return controller.abort();
+    if (intent === 'wait') { ready(); if (handsFree) void listen(); return; }
     if (intent === 'pause') return stopTurn();
+    if (intent === 'back') {
+      if (index > 0) return back.onclick();
+      if (handsFree) void listen();
+      return;
+    }
     if (intent === 'next') return advance();
     if (intent === 'cancel') {
       dismissCard(); phase('idle', 'Cancelled', 'Nothing was sent or dismissed.');
     } else if (intent === 'dismiss') {
-      if (session.current.reportId && !acted) { showCard('dismiss'); phase('idle', 'Confirm dismissal'); }
+      if (session.current?.reportId && !acted) { showCard('dismiss'); phase('idle', 'Confirm dismissal'); }
       else phase('idle', 'No pending report', 'Nothing was dismissed.');
     } else if (intent === 'draft') {
-      if (selected && !acted) { dismissCard(); return ask(text, false, true, true); }
+      if (selected && !acted) return ask(text, false, true, true);
       phase('idle', 'Choose an agent session', 'Nothing was sent.');
     }
     void resumeListening();
@@ -460,6 +569,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     const valid = () => !signal.aborted && step === token;
     retry?.remove(); retry = null;
     if (!opening && !existing) message('You', text);
+    const edit = pending === 'send' ? editor.value.trim() : '';
     const answer = currentMessage = message('Omni', '');
     for (const metric of metrics) metric.textContent = '—';
     phase('working', draft ? 'Drafting…' : opening ? 'Preparing briefing…' : 'Thinking…');
@@ -468,7 +578,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     controls();
     let partial, files;
     try {
-      const result = await speakConversation(playback, { voiceId: session.voiceId, userText: text, opening, draft,
+      const result = await speakConversation(playback, { voiceId: session.voiceId, userText: text, opening, draft, edit,
         onStage: data => {
           if (!valid()) return;
           if (data.stage === 'searching') phase('working', 'Searching history…');
@@ -491,7 +601,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
         onStarted: () => {
           if (!valid()) return;
           metrics[2].textContent = formatTime(performance.now() - began);
-          phase('speaking', 'Speaking', 'Microphone paused');
+          speaking();
           // Start low-priority previews only after the first audio frame.
           showArtifacts(answer, files); files = null;
         },
@@ -499,7 +609,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
           if (!valid()) return;
           details.connected(name);
           if (!media && root.dataset.phase === 'working' && metrics[2].textContent !== '—')
-            phase('speaking', 'Speaking', 'Microphone paused');
+            speaking();
         },
         onReconnecting: () => {
           if (!valid()) return;
@@ -511,11 +621,14 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       if (!valid()) return;
       if (!result) throw partial || Error('Reply interrupted. Your words are preserved.');
       answer.textContent = result.text;
+      draft ||= !!result.proposal;
+      record(draft ? 'Draft' : 'Omni', result.proposal || result.text);
       lastSpoken = result.text;
       session.actionKey = result.actionKey;
       if (draft) {
         const manual = result.model === 'Manual draft';
-        showCard('send', manual ? (text.startsWith('Draft a prompt for the agent from our discussion.') ? '' : text) : result.text);
+        dismissCard();
+        showCard('send', manual ? edit || (text.startsWith('Draft a prompt for the agent from our discussion.') ? '' : text) : result.proposal || result.text);
         if (!manual) { draftLine = answer.parentNode; draftLine.hidden = true; }
         if (manual) { handsFree = false; editor.placeholder = 'Write the instruction to send…'; }
         follow();
@@ -524,6 +637,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       $('[data-think]').textContent = result.model || 'Omni';
       $('[data-think]').title = result.model || '';
       currentMessage = null;
+      if (!handsFree) endCapture();
       if (result.model === 'Manual draft') phase('idle', 'Manual draft', 'Local reasoning is unavailable. Nothing sent yet.');
       else if (result.model === 'Source only') phase('idle', 'Source only', 'Local reasoning is unavailable. You can still review this report.');
       else if (draft) phase('idle', 'Review prompt', 'Nothing sent yet.');
@@ -546,40 +660,83 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     }
   }
   async function listen() {
-    if (!session || !session.streamInput || capture || handle || media || signal.aborted || document.hidden) return;
-    const token = ++step, ctrl = capture = new AbortController();
-    const valid = () => step === token && !signal.aborted;
-    let draft;
-    phase('listening', 'Listening…', pending ? 'Confirm, revise or cancel.' : 'Pause to finish your thought.'); controls();
+    if (!session?.streamInput || media || signal.aborted || document.hidden || !handsFree) return;
+    if (!handle) phase('listening', 'Listening…', pending ? 'Confirm, revise or cancel.' : 'Pause to finish your thought.');
+    // One capture stays open through the end of narration and any confirmation
+    // cue. Its lifetime is independent of the generation it may interrupt.
+    if (capture) return;
+    const ctrl = capture = new AbortController();
+    const valid = () => capture === ctrl && !ctrl.signal.aborted && !signal.aborted;
+    let draft, interrupted = false, echo = '', heardDuringSpeech = false;
+    const filter = (text, final) => {
+      const spoken = handle ? currentMessage?.textContent || lastSpoken : lastSpoken;
+      if (handle) {
+        echo = spoken;
+        heardDuringSpeech = true;
+      }
+      const reference = echo || spoken;
+      if (isPlaybackEcho(text, reference)) return '';
+      const direct = extractVoiceInterruption(text, reference);
+      const words = direct || text;
+      const intent = assistantIntent(words, pending);
+      // Neither a quoted command nor the tail of the preceding narration
+      // may confirm a card, including across the switch to a fixed cue.
+      if (intent === 'confirm' && (heardDuringSpeech || isPlaybackEcho(text, ctrl.previous))) return '';
+      if (handle && !direct && !intent && !final) return '';
+      if (!voiceTranscriptDisposition(words, { spoken: reference }).accepted) return '';
+      if (handle) {
+        interrupted = true;
+        step++;
+        const playback = handle; handle = null;
+        playback.stop(); details.finish();
+        if (currentMessage) {
+          record('Omni (interrupted)', currentMessage.textContent);
+          node(currentMessage.parentNode, 'small', 'Interrupted');
+          currentMessage = null;
+        }
+        phase('listening', 'Listening…', 'Go ahead.');
+        controls();
+      }
+      return words;
+    };
+    controls();
     try {
       const result = await listenOmni({ voiceId: session.voiceId, context: voiceAudioContext(), signal: ctrl.signal,
         idleMs: 60000,
         onPartial: text => {
           if (!valid() || !text) return;
+          text = filter(text, false);
+          if (!text) return;
           draft ||= currentMessage = message('You', '');
           draft.textContent = text; now.hidden = !commit; follow();
           if (text && selected) $('[data-status]').textContent = 'Checking project history…';
         },
         onLevel: rms => { if (valid()) $('.va-level i').style.transform = 'scaleX(' + Math.min(1, rms * 7) + ')'; },
         installCommit: fn => { if (valid()) { commit = fn; controls(); } },
-        onConnection: data => { if (valid()) $('[data-status]').textContent = data.state === 'reconnecting' ? 'Reconnecting…' : 'Listening'; },
+        onConnection: data => { if (valid() && !handle) $('[data-status]').textContent = data.state === 'reconnecting' ? 'Reconnecting…' : 'Listening'; },
       });
       if (!valid()) return;
-      const words = voiceTranscriptDisposition(result.text, { spoken: lastSpoken });
-      currentMessage = null;
-      if (!words.accepted) {
+      const words = result.text && filter(result.text, true);
+      if (draft) currentMessage = null;
+      capture = null; commit = null;
+      if (!words) {
         draft?.parentNode.remove(); empty.hidden = feed.children.length > 1;
-        if (result.text && handsFree && !document.hidden) {
-          capture = null; commit = null; void listen(); return;
+        if ((result.text || handle || interrupted) && handsFree && !document.hidden) {
+          void listen(); return;
         }
-        handsFree = false; phase('idle', 'Mic paused', 'No speech detected for a minute.'); return;
+        handsFree = false; phase('idle', 'Mic paused', 'No speech detected for a minute.'); controls(); return;
       }
       draft ||= message('You', '');
-      draft.textContent = words.text;
-      capture = null; commit = null;
-      controls(); void respond(words.text, draft);
+      draft.textContent = words;
+      record('You', words);
+      controls(); void respond(words, draft);
     } catch (error) {
       if (!valid()) return;
+      if (handle) {
+        handsFree = false;
+        phase('speaking', 'Speaking', 'Microphone unavailable. Tap Interrupt to retry.');
+        return;
+      }
       currentMessage = null;
       if (error.finalText) { draft ||= message('You', ''); draft.textContent = error.finalText; }
       if (draft?.textContent) node(draft.parentNode, 'small', 'Not sent');
@@ -605,12 +762,45 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     halt(); lastSpoken = ''; handsFree = true; void listen();
   };
   stop.onclick = stopTurn;
+  back.onclick = () => {
+    if (busy || index <= 0) return;
+    const prior = route[index - 1];
+    return switchTopic(prior.id, prior.ts, handsFree, index - 1);
+  };
   nextTopic.onclick = () => { unlockAudio(); void advance(); };
   $('[data-confirm]').onclick = confirm;
   $('[data-cancel]').onclick = () => {
     const resume = handsFree;
     halt(); dismissCard(); ready();
     if (resume) { handsFree = true; void listen(); }
+  };
+  $('[data-visual]').onclick = async () => {
+    const id = selected;
+    const preview = createPreview('Visual check', { parent: root, signal });
+    preview.content.textContent = 'Looking for screenshots…';
+    for (let attempt = 0; attempt < 10 && !preview.signal.aborted; attempt++) {
+      try {
+        const result = await fetch('api/session/' + encodeURIComponent(id) + '/voice-preview' + (attempt ? '' : '?prepare=1'), { signal: preview.signal });
+        if (!result.ok) throw Error();
+        const manifest = await result.json();
+        if (preview.signal.aborted || id !== selected) return preview.close();
+        const shots = [...manifest.viewports.map(v => ({ label: v.key, url: v.url + '?t=' + v.ts })), ...manifest.logImages];
+        if (shots.length) {
+          const img = new Image();
+          img.className = 'asset-detail-image';
+          preview.content.replaceChildren(img);
+          const display = i => {
+            img.alt = preview.label.textContent = shots[i].label;
+            img.src = shots[i].url;
+          };
+          display(0);
+          mediaPager(preview.surface, shots.length, 0, display);
+          return;
+        }
+        if (!manifest.preparing || attempt === 9) { preview.content.textContent = 'No session screenshots available yet.'; return; }
+        await new Promise(resolve => setTimeout(resolve, 1800));
+      } catch { preview.content.textContent = 'Could not load session screenshots.'; return; }
+    }
   };
   $('[data-dismiss]').onclick = () => {
     const resume = handsFree;
@@ -645,9 +835,8 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     if (e.key === 'Enter' && !e.isComposing && !e.shiftKey) { e.preventDefault(); $('form').requestSubmit(); }
   };
   thread.onchange = () => {
-    selected = thread.value; historical = null;
     $('[data-receipt]').hidden = true;
-    void reset(!!selected);
+    void switchTopic(thread.value, null, handsFree);
   };
   root.oncancel = event => { event.preventDefault(); controller.abort(); };
   root.onclick = event => {
@@ -658,7 +847,9 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
   root.addEventListener('keydown', e => e.stopPropagation());
   document.addEventListener('visibilitychange', () => { if (document.hidden && (capture || handle || media)) stopTurn(); }, { signal });
   window.addEventListener('pagehide', () => controller.abort(), { signal });
-  signal.addEventListener('abort', () => { revision++; halt(); release(); root.close(); root.remove(); }, { once: true });
+  signal.addEventListener('abort', () => { revision++; halt(); release();
+    for (const entry of parked.values()) api('stop', { voiceId: entry.session.voiceId }).catch(() => {});
+    parked.clear(); root.close(); root.remove(); }, { once: true });
   root.showModal();
   stopAllPlayback();
   api('profile', null, signal).then(profile => {
@@ -681,6 +872,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     }
     if (selected && !threads.some(item => item.id === selected)) thread.append(new Option(selected, selected));
     thread.value = selected; thread.disabled = false;
+    index = route.push({ id: selected, ts: historical }) - 1;
     void reset(true, true);
   }).catch(error => {
     if (signal.aborted) return;

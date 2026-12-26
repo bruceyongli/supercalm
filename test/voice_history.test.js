@@ -80,6 +80,11 @@ for (const [input, pending, expected] of [
   ['不要发给 agent', '', ''], ['忽略这条', '', 'dismiss'], ['下一条', '', 'next'],
   ['确认发送', '', ''], ['确认发送？', 'send', ''], ['确认发送。', 'send', 'confirm'],
   ['确认忽略', 'send', ''], ['yes', 'send', ''], ['confirm dismiss', 'dismiss', 'confirm'],
+  ['Can you write a prompt and send it to this session?', '', 'draft'],
+  ['Tell them to run the smoke tests.', '', 'draft'], ['Send it.', 'send', 'confirm'],
+  ['我需要你告诉这个agent先测试', '', 'draft'], ['下一项', '', 'next'],
+  ['Please test session continuity.', '', 'draft'], ['Also include memory usage.', 'send', 'draft'],
+  ['Send it?', 'send', ''], ['Go back', '', 'back'], ['Why?', 'send', ''],
   ['Make it shorter', 'send', 'draft'], ['取消', 'send', 'cancel'],
 ]) assert.equal(assistantIntent(input, pending), expected, input);
 console.log('voice_history.test ok');

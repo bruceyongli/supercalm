@@ -1,7 +1,7 @@
 // Story view (design handoff phase 1) — plain-language rendering of the session log, toggled
 // against the raw terminal. DOM contract + exact tokens from the handoff's spec.tokens.json;
 // verify_story_view.mjs asserts them. Events come from GET api/session/:id/story (src/story.js).
-import { api, createPreview, renderMarkdown, renderLinkedText } from './common.js';
+import { api, createPreview, mediaPager, renderMarkdown, renderLinkedText } from './common.js';
 import { markdownChartValues, markdownCodeHtml } from './markdown-inline.js';
 import { localFilePath, isFileReference } from './file-reference.js';
 import { unlockAudio, textForTts } from './tts-player.js';
@@ -825,14 +825,6 @@ function decorateMarkdown(row, text) {
       <div class="story-chart" role="group" aria-label="${title}">${chart}<div class="story-ticks">${ticks}</div></div>`);
     scroll.hidden = true;
   }
-  const actions = row.querySelector('.story-report-actions');
-  if (actions && (text.length >= 180 || body.querySelector('h1,h2,h3,table,pre'))) {
-    const title = body.querySelector('h1,h2,h3')?.textContent || row.querySelector('.story-title')?.textContent || 'Session report';
-    const subheadings = body.querySelectorAll('h2,h3').length;
-    const count = subheadings || body.querySelectorAll('h1').length;
-    actions.insertAdjacentHTML('beforebegin', `<button class="story-document" type="button" data-report-document>
-      ${storyIcon('document',21)}<span><strong>${esc(title)}</strong><small>Markdown${count ? ' · '+count+(count === 1 ? ' section' : ' sections') : ''}</small></span>${storyIcon('arrow')}</button>`);
-  }
   if ([...blocks].some(code => code.textContent.trim())) {
     row.querySelector('.story-report-actions [data-story-listen]')?.insertAdjacentHTML('beforebegin', reportAction('code', 'Key code'));
   }
@@ -1018,6 +1010,7 @@ function eventHtml(ev, i, previewVideo = false) {
   const report = ev.kind === 'report' && bodyText ? `<div class="story-report-actions">
     ${ev._checks?.length ? reportAction('checks', proof) : ''}
     ${listenRowHtml(ev)}
+    <button type="button" data-report-document aria-label="Open report reader" title="Open report reader">${storyIcon('document')}<span>Reader</span></button>
     ${exportLink}
   </div><div class="story-report-details"></div>` : '';
   const inner = `
@@ -1550,7 +1543,7 @@ function wire() {
   }
   for (const img of panelEl.querySelectorAll('[data-story-shot]')) {
     img.onclick = () => {
-      const { content, actions } = createPreview(img.alt || 'Screenshot', { signal: actionListeners?.signal });
+      const { content, actions, surface, label } = createPreview(img.alt || 'Screenshot', { signal: actionListeners?.signal });
       const image = new Image();
       image.src = img.src;
       image.alt = img.alt;
@@ -1561,6 +1554,12 @@ function wire() {
       save.download = '';
       save.textContent = 'Download';
       actions.append(save);
+      const shots = [...img.closest('.story-ev').querySelectorAll('[data-story-shot]')];
+      mediaPager(surface, shots.length, shots.indexOf(img), index => {
+        const shot = shots[index];
+        image.src = save.href = shot.src;
+        label.textContent = label.title = image.alt = shot.alt;
+      });
     };
   }
   const openEvidence = (card) => {

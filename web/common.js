@@ -760,3 +760,30 @@ export function createPreview(title, { parent = document.body, inline = false, c
   }
   return { dialog, surface, content, actions, label, detail, close, signal: lifetime.signal };
 }
+
+// Keep the controls mounted across slides so touch and keyboard focus stay put.
+export function mediaPager(host, total, initial, select) {
+  if (total < 2) return;
+  let index = initial;
+  const nav = document.createElement('nav');
+  nav.className = 'media-pager';
+  nav.setAttribute('aria-label', 'Images and videos');
+  nav.innerHTML = '<button type="button" aria-label="Previous media">←</button><output aria-live="polite"></output><button type="button" aria-label="Next media">→</button>';
+  const [prev, next] = nav.querySelectorAll('button');
+  const update = () => { nav.querySelector('output').textContent = (index + 1) + ' / ' + total; };
+  function move(delta) {
+    index = (index + delta + total) % total;
+    update();
+    select(index);
+  }
+  prev.onclick = () => move(-1);
+  next.onclick = () => move(1);
+  host.addEventListener('keydown', e => {
+    if (e.target.closest('video,audio,input,textarea,select,[contenteditable=true]') || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault(); e.stopPropagation();
+    move(e.key === 'ArrowLeft' ? -1 : 1);
+  });
+  update();
+  host.append(nav);
+}

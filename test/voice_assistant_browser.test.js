@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { chromium } from 'playwright';
+
+// Exercise the default button. Only the ASR transcript, voice service, and
+// receipt speech are simulated. Real client routing, playback and DOM.
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.setDefaultTimeout(9000);
+  await page.route('**/*', route => {
+    const file = new URL(route.request().url()).pathname.slice(1);
+    if (!file) return route.fulfill({ contentType:'text/html', body:'<link rel="stylesheet" href="styles.css"><button id="run">Voice</button>' });
+    if (!/^[\w./-]+\.(?:m?js|css)$/.test(file) || file.includes('..')) return route.abort();
+    let body = readFileSync('web/' + file, 'utf8');
+    if (file === 'omni-input.js') body = 'export async function listenOmni(opts) { window.mics++; return new Promise(resolve=>{window.say=text=>{opts.onPartial(text); resolve({text})}}) }';
+    if (file === 'tts-player.js') body = body.replace('export async function speakSmart(', 'export async function speakSmart(cue) { window.cues.push(cue); } async function unusedSmart(');
+    return route.fulfill({ body, contentType:file.endsWith('css') ? 'text/css' : 'text/javascript' });
+  });
+  await page.goto('https://voice.test/');
+  await page.evaluate(async () => {
+    window.mics = 0; window.calls = []; window.cues = [];
+    window.fetch = async (path, init) => {
+      const data = JSON.parse(init?.body || '{}');
+      const method = path.split('/').pop();
+      calls.push({ method, ...data });
+      const threads = ['first', 'second', 'third'].map(id => ({ id, project:'Example', title:id }));
+      if (method === 'threads') return Response.json({ threads, agenda:threads.map(t => ({ sessionId:t.id })) });
+      if (method === 'start') return Response.json({ voiceId:data.focusSessionId, current:{ reportId:45 }, confirmationRequired:true, streamInput:true });
+      if (method === 'action') return Response.json({ status:data.action === 'send' ? 'queued' : 'dismissed' });
+      if (method !== 'converse') return Response.json({});
+      const text = data.draft ? (data.edit ? 'Test continuity and memory.' : 'Test continuity.') : 'Documentation is ready for review.';
+      const packet = { index:0, streaming:'ming-pcm16', engine:'ming', backend:'gb10-cuda', precision:'BF16',
+        sample_rate:44100, model:'inclusionAI/Ming-3.0-tts-0.5B', voice:'灵小柔', audio:btoa('\0'.repeat(44100)) };
+      const frames = [['context',{ artifacts:data.opening ? [{kind:'document',path:'findings.md'}] : [] }], ['text',{delta:text}], ['audio',packet]];
+      if (data.opening && data.voiceId === 'first') {
+        for (let index = 1; index < 8; index++) frames.push(['audio',{ ...packet, index }]);
+      }
+      frames.push(['done',{ text, actionKey:'key-' + data.voiceId }]);
+      return new Response(frames.map(([evt, body],i) => 'id: '+(i+1)+'\nevent: '+evt+'\ndata: '+JSON.stringify(body)+'\n\n').join(''),
+        { headers:{'content-type':'text/event-stream'} });
+    };
+    const { startVoiceMode } = await import('./voicemode.js');
+    document.querySelector('#run').onclick = () => startVoiceMode();
+  });
+  await page.click('#run');
+  const topic = page.locator('#va-thread'), editor = page.locator('.va-decide textarea');
+  const listening = () => page.waitForSelector('.va[data-phase=listening]');
+  const say = async text => {
+    const count = await page.evaluate(text => { const n = mics; say(text); return n; }, text);
+    await page.waitForFunction(n => mics > n, count);
+    await listening();
+  };
+  const actions = () => page.evaluate(() => calls.filter(c => c.method === 'action'));
+  await page.waitForFunction(() => window.mics === 1 && document.querySelector('.va[data-phase=speaking]'));
+  assert.equal(await page.locator('.va-files a span').count(), 1);
+  assert.equal(await page.locator('.va-files').innerText(), 'findings.md');
+  await page.evaluate(() => say('Documentation is ready for review.'));
+  await page.waitForFunction(() => mics === 2);
+  assert.equal(await page.locator('.va').getAttribute('data-phase'), 'speaking', 'echo ignored');
+  await say('Can you write a prompt and send it to this session?');
+  assert.equal(await page.locator('article small').first().innerText(), 'Interrupted');
+  assert.equal(await editor.inputValue(), 'Test continuity.');
+  await say('Why?');
+  assert.equal(await editor.inputValue(), 'Test continuity.');
+  await say('Also include memory usage.');
+  assert.equal(await page.evaluate(() => calls.filter(c => c.method === 'converse').at(-1).edit), 'Test continuity.');
+  assert.equal(await editor.inputValue(), 'Test continuity and memory.');
+  await say('Go to the next item.');
+  assert.equal(await topic.inputValue(), 'second');
+  assert.equal(await editor.isVisible(), false);
+  await say('上一项');
+  assert.equal(await topic.inputValue(), 'first');
+  assert.equal(await editor.inputValue(), 'Test continuity and memory.');
+  assert.deepEqual(await actions(), []);
+  await say('Send it.');
+  await page.waitForFunction(() => document.querySelector('#va-thread').value === 'second');
+  await listening();
+  const sent = await actions();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].sessionId, 'first');
+  assert.equal(sent[0].text, 'Test continuity and memory.');
+  assert.equal(await page.locator('[data-position]').innerText(), '2 / 3');
+  await say('好的，我自己晚点再验证。');
+  assert.equal(await topic.inputValue(), 'third');
+  await say('Dismiss this report.');
+  assert.equal((await actions()).length, 1);
+  await say('Confirm dismiss.');
+  const result = await actions();
+  assert.equal(result.length, 2);
+  assert.equal(result[1].sessionId, 'third');
+  assert.equal(result[1].action, 'dismiss');
+  await page.click('.va-info summary');
+  await page.click('[data-history]');
+  assert.match(await page.locator('.va-history').innerText(), /Queued for agent/);
+  assert.deepEqual(errors, []);
+  console.log('Default hands-free interruption, revisions, defer, back, send and dismiss passed.');
+} finally { await browser.close(); }
