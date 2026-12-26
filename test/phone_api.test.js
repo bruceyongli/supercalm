@@ -305,8 +305,8 @@ await featureReady;
   assert.doesNotMatch(ph, /Session is still resuming/,
     'phone never invents a resuming lifecycle state for a blocked input');
   const sharedVoice = readFileSync(new URL('../web/voicemode.js', import.meta.url), 'utf8');
-  assert.match(sharedVoice, /api\/transcribe\?language=auto&polish=true/,
-    'the shared Voice client keeps conversational transcript cleanup before reasoning');
+  assert.match(sharedVoice, /api\/transcribe\?language=auto&polish=false/,
+    'the shared Voice client keeps raw wording without invoking an extra polishing model');
   assert.match(sharedVoice, /continuous: true/);
   assert.match(sharedVoice, /speakConversation\(handle/,
     'Voice Assistant questions use the same continuous native stream');

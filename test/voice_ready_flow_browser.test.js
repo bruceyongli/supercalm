@@ -95,6 +95,8 @@ const spark = httpServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks);
     const field = name => body.toString('utf8').match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)`))?.[1];
+    assert.equal(field('model'), 'openai/whisper-large-v3-turbo', 'retain the proxy compatibility alias');
+    assert.equal(field('polish'), 'false', 'recognition alone must not start a language model');
     const take = sttTakes.shift();
     trace.push({ event: 'stt', language: field('language'), prompt: field('prompt'),
       wavUploaded: body.includes(Buffer.from('RIFF')), text: take.text, detected: take.language });
