@@ -319,6 +319,7 @@ function speakStream(text, h, extra = {}, onSlow, onSegment, onPartial, live = {
             });
             pump();
           } else if (event === 'done') {
+            h.generationDone = true;
             nativeDone = true;
             if (live.path) clearTimeout(cap); // completed transfer; allow queued audio to drain
             live.onDone?.(data);
@@ -504,6 +505,7 @@ export async function speakSmart(text, h, { ttsExtra = {}, onSlow, onFallback, o
 export async function speakConversation(h, { voiceId, userText = '', opening = false, draft = false, edit = '', voice, onText, onSegment, onPartial, onSlow, onNative, onStarted, onReconnecting, onConnected, onProgress, onContext, onStage, onTransport } = {}) {
   let result = null;
   await speakStream('Live conversation', h, {}, onSlow, onSegment, onPartial, {
+    onCancel: task => { h.cancellation = task; },
     path: 'api/voice/converse', body: { voiceId, userText, opening, ...(draft ? { draft } : {}), ...(edit ? { edit } : {}) }, voice,
     onText, onNative, onStarted, onReconnecting, onConnected, onProgress, onContext, onStage, onTransport, onDone: data => { result = data; },
   });

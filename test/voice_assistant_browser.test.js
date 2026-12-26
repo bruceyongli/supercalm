@@ -15,7 +15,7 @@ try {
     if (!file) return route.fulfill({ contentType:'text/html', body:'<link rel="stylesheet" href="styles.css"><button id="run">Voice</button>' });
     if (!/^[\w./-]+\.(?:m?js|css)$/.test(file) || file.includes('..')) return route.abort();
     let body = readFileSync('web/' + file, 'utf8');
-    if (file === 'omni-input.js') body = 'export async function listenOmni(opts) { window.mics++; return new Promise(resolve=>{window.say=text=>{opts.onPartial(text); resolve({text})}}) }';
+    if (file === 'omni-input.js') body = 'export async function listenOmni(opts) { window.mics++; return new Promise(resolve=>{window.say=async text=>{await opts.beforeRecognition(); if(window.occupied) throw Error("voice slot is occupied"); opts.onPartial(text); resolve({text})}}) }';
     if (file === 'tts-player.js') body = body.replace('export async function speakSmart(', 'export async function speakSmart(cue) { window.cues.push(cue); } async function unusedSmart(');
     return route.fulfill({ body, contentType:file.endsWith('css') ? 'text/css' : 'text/javascript' });
   });
@@ -30,6 +30,11 @@ try {
       if (method === 'threads') return Response.json({ threads, agenda:threads.map(t => ({ sessionId:t.id })) });
       if (method === 'start') return Response.json({ voiceId:data.focusSessionId, current:{ reportId:45 }, confirmationRequired:true, streamInput:true });
       if (method === 'action') return Response.json({ status:data.action === 'send' ? 'queued' : 'dismissed' });
+      if (method === 'cancel') {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        window.occupied = false;
+        return Response.json({});
+      }
       if (method !== 'converse') return Response.json({});
       const text = data.draft ? (data.edit ? 'Test continuity and memory.' : 'Test continuity.') : 'Documentation is ready for review.';
       const packet = { index:0, streaming:'ming-pcm16', engine:'ming', backend:'gb10-cuda', precision:'BF16',
@@ -37,6 +42,15 @@ try {
       const frames = [['context',{ artifacts:data.opening ? [{kind:'document',path:'findings.md'}] : [] }], ['text',{delta:text}], ['audio',packet]];
       if (data.opening && data.voiceId === 'first') {
         for (let index = 1; index < 8; index++) frames.push(['audio',{ ...packet, index }]);
+      }
+      if (window.hold) {
+        window.occupied = true;
+        window.hold = false;
+        return new Response(new ReadableStream({ start(controller) {
+          const events = frames.map(([evt, body]) => 'event: '+evt+'\ndata: '+JSON.stringify(body)+'\n\n').join('');
+          controller.enqueue(new TextEncoder().encode(events));
+          init.signal.addEventListener('abort', () => controller.close());
+        }}), { headers:{'content-type':'text/event-stream'} });
       }
       frames.push(['done',{ text, actionKey:'key-' + data.voiceId }]);
       return new Response(frames.map(([evt, body],i) => 'id: '+(i+1)+'\nevent: '+evt+'\ndata: '+JSON.stringify(body)+'\n\n').join(''),
@@ -49,7 +63,7 @@ try {
   const topic = page.locator('#va-thread'), editor = page.locator('.va-decide textarea');
   const listening = () => page.waitForSelector('.va[data-phase=listening]');
   const say = async text => {
-    const count = await page.evaluate(text => { const n = mics; say(text); return n; }, text);
+    const count = await page.evaluate(async text => { const n = mics; await say(text); return n; }, text);
     await page.waitForFunction(n => mics > n, count);
     await listening();
   };
@@ -95,6 +109,14 @@ try {
   await page.click('.va-info summary');
   await page.click('[data-history]');
   assert.match(await page.locator('.va-history').innerText(), /Queued for agent/);
+  await page.locator('.va-history button').first().click();
+  await page.click('[data-close]');
+  await page.evaluate(() => { window.hold = true; });
+  await page.click('#run');
+  await page.waitForFunction(() => window.occupied && document.querySelector('.va[data-phase=speaking]'));
+  await say('Wait, how many documents were translated into English?');
+  assert.equal(await page.evaluate(() => calls.filter(c => c.method === 'cancel').length), 1);
+  assert.equal((await actions()).length, 2);
   assert.deepEqual(errors, []);
   console.log('Default hands-free interruption, revisions, defer, back, send and dismiss passed.');
 } finally { await browser.close(); }

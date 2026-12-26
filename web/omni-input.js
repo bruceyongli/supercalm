@@ -6,7 +6,7 @@ import { OmniASR } from './vendor/omni/omni-asr.mjs';
 
 const loaded = new WeakSet();
 export async function listenOmni({ context, voiceId, signal, onPartial, onFinal,
-  onConnection, onLevel, installCommit, recording, idleMs = 8000 } = {}) {
+  onConnection, onLevel, beforeRecognition, installCommit, recording, idleMs = 8000 } = {}) {
   let stream, source, captureNode, gain, asr, ready, final = '', finalDelivered = false,
     recordingTimer, idleTimer, committing = false, queuedSamples = 0;
   let pushes = Promise.resolve();
@@ -99,9 +99,17 @@ export async function listenOmni({ context, voiceId, signal, onPartial, onFinal,
         try {
           const result = vad.push(event.data);
           onLevel?.(result.rms);
-          if (!asr && (vad.started || result.samples)) {
+          // During duplex playback require sustained speech before borrowing
+          // Omni's single slot. VAD keeps the prefix while admission is pending.
+          if (!asr && ((vad.started && (!beforeRecognition || vad.voiced >= .2)) || result.samples)) {
             clearTimeout(idleTimer);
-            asr = recognition(); ready = asr.start(); ready.catch(failCapture);
+            asr = recognition();
+            ready = (async () => {
+              await beforeRecognition?.();
+              if (abort.signal.aborted) throw new DOMException('Stopped', 'AbortError');
+              return asr.start();
+            })();
+            ready.catch(failCapture);
             for (const frame of result.samples ? [result.samples] : vad.parts) push(frame);
             recordingTimer = setTimeout(commit, 26000);
           } else if (asr) push(event.data);

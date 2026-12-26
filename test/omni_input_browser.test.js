@@ -100,6 +100,7 @@ const server = createServer(async (req, res) => {
       window.__partials=[];window.__finals=[];window.__text='';window.__connections=[];
       window.__controller=new AbortController();window.__result=null;window.__error=null;window.__failure=null;
       window.__run=listenOmni({context,voiceId:'v_fixture',voice:'Serena',signal:window.__controller.signal,
+      beforeRecognition: async () => { await new Promise(resolve => setTimeout(resolve, 450)); },
       onPartial:t=>{window.__partials.push(t);document.querySelector('#heard').textContent=t;},
       onFinal:t=>window.__finals.push(t),onText:t=>{window.__text+=t;document.querySelector('#answer').textContent=window.__text;},
       onConnection:s=>window.__connections.push(s.state)}).then(r=>window.__result=r,e=>{

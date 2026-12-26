@@ -668,6 +668,33 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     const ctrl = capture = new AbortController();
     const valid = () => capture === ctrl && !ctrl.signal.aborted && !signal.aborted;
     let draft, interrupted = false, echo = '', heardDuringSpeech = false;
+    function interruptPlayback() {
+      interrupted = true;
+      step++;
+      const playback = handle; handle = null;
+      playback.stop(); details.finish();
+      if (currentMessage) {
+        record('Omni (interrupted)', currentMessage.textContent);
+        node(currentMessage.parentNode, 'small', 'Interrupted');
+        currentMessage = null;
+      }
+      phase('listening', 'Listening…', 'Go ahead.');
+      controls();
+    }
+    async function beforeRecognition() {
+      if (!handle || !valid()) return;
+      const playback = handle;
+      echo = currentMessage?.textContent || lastSpoken;
+      heardDuringSpeech = true;
+      // Once generation has finished, playback is entirely local. We can
+      // inspect actual transcripts for echo before cutting off buffered audio.
+      if (playback.generationDone) return;
+      // During generation the gateway admits only ONE turn. Cancel precisely
+      // this reply and buffer the microphone through cancellation + release.
+      interruptPlayback();
+      if (playback.cancellation) await Promise.race([playback.cancellation, new Promise(resolve => setTimeout(resolve, 1200))]);
+      await new Promise(resolve => setTimeout(resolve, 420));
+    }
     const filter = (text, final) => {
       const spoken = handle ? currentMessage?.textContent || lastSpoken : lastSpoken;
       if (handle) {
@@ -684,25 +711,13 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       if (intent === 'confirm' && (heardDuringSpeech || isPlaybackEcho(text, ctrl.previous))) return '';
       if (handle && !direct && !intent && !final) return '';
       if (!voiceTranscriptDisposition(words, { spoken: reference }).accepted) return '';
-      if (handle) {
-        interrupted = true;
-        step++;
-        const playback = handle; handle = null;
-        playback.stop(); details.finish();
-        if (currentMessage) {
-          record('Omni (interrupted)', currentMessage.textContent);
-          node(currentMessage.parentNode, 'small', 'Interrupted');
-          currentMessage = null;
-        }
-        phase('listening', 'Listening…', 'Go ahead.');
-        controls();
-      }
+      if (handle) interruptPlayback();
       return words;
     };
     controls();
     try {
       const result = await listenOmni({ voiceId: session.voiceId, context: voiceAudioContext(), signal: ctrl.signal,
-        idleMs: 60000,
+        idleMs: 60000, beforeRecognition,
         onPartial: text => {
           if (!valid() || !text) return;
           text = filter(text, false);
