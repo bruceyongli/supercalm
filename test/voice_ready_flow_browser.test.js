@@ -829,6 +829,17 @@ try {
     assert.equal(pages.join(''), expected);
     assert.equal(await assistant.evaluate(() => JSON.parse(sessionStorage['supercalm.voice.tab.v1']).at(-1).text), expected);
     await shot(['va-source-complete', 'va-source-interrupted', 'va-source-pages'][i]);
+    if (interrupted) {
+      streamBehavior = { gate: new Promise(resolve => { release = resolve; }), release: () => release() };
+      await dialog.getByRole('button', { name: 'Retry briefing' }).click();
+      await assistant.waitForSelector('.va[data-phase=speaking]');
+      await dialog.locator('[data-stop]').click();
+      assert.equal(await line.last().textContent(), expected);
+      const stopped = await assistant.evaluate(() => JSON.parse(sessionStorage['supercalm.voice.tab.v1']).at(-1));
+      assert.equal(stopped.author, 'Omni (stopped)');
+      assert.equal(stopped.text, expected);
+      release();
+    }
     await dialog.locator('[data-close]').click();
     streamBehavior = null;
   }

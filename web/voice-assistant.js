@@ -333,6 +333,10 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
     media?.pause(); media = null;
     endCapture();
     details.finish();
+    // Opening History, switching topics and tapping Stop all halt playback.
+    // Prepared recordings already saved their text when the card appeared.
+    if (handle && !handle.preparedPlayer && currentMessage?.parentNode.dataset.author === 'Omni')
+      record('Omni (stopped)', currentMessage.textContent);
     handle?.stop(); handle = null;
     pausedVoice?.resume().catch(() => {}); pausedVoice = null;
     if (currentMessage) {
@@ -747,7 +751,8 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
       else if (!answer.textContent) node(answer.parentNode, 'small', 'No reply · sources preserved');
       else node(answer.parentNode, 'small', 'Speech interrupted · text preserved');
       failure(error, opening || !answer.textContent ? () => ask(text, opening, true, draft) : null);
-      if (resume) { handsFree = true; retry.textContent = 'Retry briefing'; }
+      if (opening) retry.textContent = 'Retry briefing';
+      if (resume) handsFree = true;
     } finally {
       playback.stop();
       if (valid()) { details.finish(); handle = null; controls(); void resumeListening(); showArtifacts(answer, files); }
