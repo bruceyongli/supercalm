@@ -47,9 +47,9 @@ const spine = spineFromMessages([
 ]);
 assert.deepEqual(spine.map((e) => e.text), ['start', 'next']);
 
-// ---- trailing agent reply → promoted to 'report' (mirrors buildStory), re-clipped at 4000 ----
+// ---- trailing agent reply → promoted to 'report' (mirrors buildStory) ----
 {
-  const long = 'All done. ' + 'x'.repeat(1200);
+  const long = 'All done. ' + 'x'.repeat(4100) + ' Last sentence.';
   const s = spineFromMessages([
     { ts: 1, direction: 'in', source: 'task', text: 'start' },
     { ts: 2, direction: 'out', source: 'reply', text: 'working on it' },
@@ -57,7 +57,7 @@ assert.deepEqual(spine.map((e) => e.text), ['start', 'next']);
     { ts: 4, direction: 'out', source: 'reply', text: long },
   ]);
   assert.equal(s[s.length - 1].kind, 'report', 'last agent reply becomes the report');
-  assert.ok(s[s.length - 1].text.length > 700, 'report re-clipped at 4000, not the 600-char note stub');
+  assert.equal(s.at(-1).text, long, 'the fallback report retains the last sentence past 4000 characters');
   assert.equal(s[1].kind, 'note', 'earlier replies stay notes');
   // A completed agent reply BEFORE an operator message is still a historical report (operator: the voice
   // report must appear on ALL history reports, not only the latest — this reply used to stay a note).

@@ -192,33 +192,42 @@ route('POST', '/api/tts/stream', async (req, res) => {
   return streamNativeSpeech(textForPreparedSpeech(text), res);
 });
 
+// Known text is published once by the caller. Only validated audio crosses
+// this boundary, even if Omni echoes the input or needs several requests.
+export async function relayNativeSpeech(text, { signal, emit, onDrain }) {
+  let frames = 0, bytes = 0, segmentBase = 0, speaker;
+  for (const part of nativeTextParts(text)) {
+    const offset = bytes / PCM_BYTES_PER_SECOND;
+    const result = await readSpeech(part, signal, event => {
+      bytes += event.pcm.length;
+      if (bytes > 32000000 || frames >= 10000) throw new Error('Native audio exceeds limit');
+      if (!frames) emit('metadata', { transport: SPEECH_TRANSPORT, sampleRate: SAMPLE_RATE, engine: 'ming', voice: 'auto' });
+      return emit('audio', { ...event.data, index: frames++, start: offset + event.data.start,
+        segmentIndex: segmentBase + event.data.segmentIndex, pageStart: event.data.index === 0 });
+    }, onDrain);
+    speaker ??= result.speaker;
+    segmentBase += result.segments.length;
+  }
+  return { text, frames, speaker };
+}
+
 async function streamNativeSpeech(text, res) {
   const ctrl = new AbortController();
   const timeout = setTimeout(() => ctrl.abort(), 240000);
   const disconnect = () => { if (!res.writableEnded) ctrl.abort(); };
   res.on('close', disconnect); res.on('error', disconnect);
-  let frames = 0, bytes = 0, segmentBase = 0;
   const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   try {
-    for (const part of nativeTextParts(text)) {
-      const offset = bytes / PCM_BYTES_PER_SECOND;
-      const result = await readSpeech(part, ctrl.signal, event => {
-        bytes += event.pcm.length;
-        if (bytes > 32000000 || frames >= 10000) throw new Error('Native audio exceeds limit');
-        if (!res.headersSent) {
-          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-aios-tts-source': 'spark' });
-          send('metadata', { transport: SPEECH_TRANSPORT, sampleRate: SAMPLE_RATE, engine: 'ming', voice: 'auto' });
-        }
-        return send('audio', { ...event.data, index: frames++, start: offset + event.data.start,
-          segmentIndex: segmentBase + event.data.segmentIndex, pageStart: event.data.index === 0 });
-      }, resume => res.once('drain', resume));
-      segmentBase += result.segments.length;
-    }
+    const { frames } = await relayNativeSpeech(text, { signal: ctrl.signal, onDrain: resume => res.once('drain', resume),
+      emit(event, data) {
+        if (!res.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-aios-tts-source': 'spark' });
+        return send(event, data);
+      } });
     send('done', { text, frames }); res.end();
   } catch (error) {
     if (!res.destroyed) {
       if (!res.headersSent) json(res, error.status || 503, { error: error.message, noFallback: true, retryAfterMs: error.retryAfterMs });
-      else { send(error.retry ? 'retry' : 'error', { ...error.retry, detail: error.message, partial: frames > 0 }); res.end(); }
+      else { send(error.retry ? 'retry' : 'error', { ...error.retry, detail: error.message, partial: true }); res.end(); }
     }
   } finally {
     clearTimeout(timeout); res.off('close', disconnect); res.off('error', disconnect);

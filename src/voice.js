@@ -11,7 +11,7 @@ import * as store from './store.js';
 import { questionProjection } from './codex_question.js';
 import * as sessions from './sessions.js';
 import { chat, SPARK_VOICE_ENTRY, voiceChain } from './llm.js';
-import { synthesizeSpeech, voiceConfig } from './tts.js';
+import { relayNativeSpeech, synthesizeSpeech, voiceConfig } from './tts.js';
 import { createVoicePreparationCache } from './voice_preparation.js';
 import { registerVoiceUpdatePreparer } from './voice_update_hook.js';
 import { getVoiceConfig, getSpeech } from './model_providers.js';
@@ -23,6 +23,7 @@ import { listWiki, readWiki, searchWiki } from './wiki.js';
 import { getContext } from './context_doc.js';
 import { getRuntime, listEvents as listProjectEvents, taskCard } from './agents/supervisor/project_memory.js';
 import { storyFor } from './story_api.js';
+import { REPORT_CONTEXT_LIMIT } from './story_spine.js';
 import { attentionUnreadCount, getAttentionDismissal, getLatestAttentionReport } from './attention_store.js';
 import { asksForSessionOverview, isNeedsYouSession, isStaleSessionTitleEcho, latestAttentionReportFrom, latestReliableReport, originalRequestFrom } from './voice_attention.js';
 import {
@@ -46,7 +47,6 @@ import { createVoiceControlReplay } from './voice_control_replay.js';
 import { voiceSpeakerControl } from '../web/voice-controls.js';
 import { dismissAttentionReport } from './attention_actions.js';
 import { createVoiceStreamJob } from './voice_stream_job.js';
-import { speechRequest } from './tts_native.js';
 import { createOmniInput } from './omni_input.js';
 import { omniProfile } from './omni_client.js';
 import { guardTranscript } from './stt_guard.js';
@@ -350,7 +350,7 @@ function latestStoryEvidence(events) {
     request = String(list[index]?.body || list[index]?.text || '').trim();
     if (request) break;
   }
-  return { requestContext: request.slice(0, 7000), reportContext: report.slice(0, 14000) };
+  return { requestContext: request.slice(0, 7000), reportContext: report.slice(0, REPORT_CONTEXT_LIMIT) };
 }
 
 export async function voiceEvidenceFor(it, { refresh = false, timeout = 30000 } = {}) {
@@ -862,7 +862,7 @@ route('POST', '/api/voice/start', async (req, res) => {
       ...(prepared ? { preparationId: prepared.id, say: prepared.say,
         artifacts: briefingArtifacts(prepared.item._evidence?.reportContext || item.latestReport, item.sessionId) } : {}),
       actionKey: vs.actionKey, priority: item.priority,
-      reportPreview: item.reportTs ? '' : sanitizeForSpeech(item.latestReport).slice(0, 480) });
+      reportPreview: item.reportTs ? '' : sanitizeForSpeech(spokenReport(item.latestReport?.slice(0, REPORT_CONTEXT_LIMIT))) });
   }
   if (vs.realtime) {
     items[0].presentedAt = now();
@@ -1207,9 +1207,10 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
     if (!alive()) return;
     if (item.sessionId && !inScope(item.sessionId)) throw Error('The selected session moved. Please select it again.');
     const sources = (result?.sources || []).filter(s => inScope(s.sessionId));
-    const report = evidence.reportContext || (!item.reportTs && item.latestReport) || '';
+    const report = evidence.reportContext || (!item.reportTs && item.latestReport?.slice(0, REPORT_CONTEXT_LIMIT)) || '';
     const artifacts = body.opening ? briefingArtifacts(report, item.sessionId) : [];
-    job.append('context', { sources, artifacts, threads: result?.threads, limited: result?.limited, incomplete: evidence.incomplete,
+    const reportPreview = body.opening ? sanitizeForSpeech(spokenReport(report)) : undefined;
+    job.append('context', { sources, artifacts, reportPreview, threads: result?.threads, limited: result?.limited, incomplete: evidence.incomplete,
       unavailable: !!search && !result });
     const canPropose = !!item.sessionId && !vs.acted && !body.opening && !body.draft && !body.edit && !isVoiceInformationQuestion(question);
     const payload = projectConversation({ item, evidence, history: vs.history, canPropose, edit: body.edit, question, opening: body.opening, draft: body.draft, sources, artifacts });
@@ -1244,12 +1245,14 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
         const line = /\p{Script=Han}/u.test(question) ? '没有执行操作。请说明要交给代理的任务。'
           : 'No action was taken. What would you like the agent to work on?';
         job.append('text', { delta: line });
-        out = await relayOmniConversation(speechRequest(line), relay);
+        out = await relayNativeSpeech(line, relay);
         out.actualModel = 'Review guidance';
       }
     } catch (error) {
       if (!alive() || audioStarted || job.text || error.retry?.code !== 'llm_unavailable') throw error;
-      const excerpt = sanitizeForSpeech(body.opening ? spokenReport(report) : sources[0]?.excerpt).slice(0, 245).trim();
+      // A history match is a short quote. An opening reads the selected
+      // report through its last sentence, with the text available before PCM.
+      const excerpt = body.opening ? reportPreview : sanitizeForSpeech(sources[0]?.excerpt).slice(0, 245).trim();
       const zh = /[\p{Script=Han}]/u.test(question || excerpt || report);
       let line;
       if (body.draft) line = zh ? '暂时连不上本地模型。请手动编辑指令，确认后才会发送。'
@@ -1265,7 +1268,7 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
         : 'The local model is unavailable. Here is a matching excerpt. ' + excerpt;
       job.append('stage', { stage: 'reading_source' });
       job.append('text', { delta: line });
-      out = await relayOmniConversation(speechRequest(line), relay);
+      out = await relayNativeSpeech(line, relay);
       out.actualModel = body.draft ? 'Manual draft' : 'Source only';
     }
     if (!alive()) return;

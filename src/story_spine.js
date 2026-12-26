@@ -18,6 +18,8 @@
 
 import { extractAttachmentImages, extractAttachments } from './story.js';
 
+export const REPORT_CONTEXT_LIMIT = 14000;
+
 const OPERATOR_SOURCES = new Set([
   'text', 'text+attachments', 'task', 'voice', 'operator', 'operator-correction', 'phone', 'phone+attachments',
 ]);
@@ -74,20 +76,18 @@ export function messageToEvent(m) {
 // Build the attributed spine from message rows (already in ascending ts order).
 // The LAST agent reply is promoted to kind:'report' (mirrors buildStory's trailing note→report,
 // src/story.js) so fallback stories get the report treatment too — incl. the listen button. It is
-// re-derived from the ROW with a 4000-char clip: the 600-char note clip is a stub, not a listenable
-// report source.
+// re-derived from the row with the same text budget as Voice Assistant.
 export function spineFromMessages(rows) {
   const list = rows || [];
   const out = list.map(messageToEvent);
-  // Promote each agent turn's FINAL reply to 'report' (re-clipped to a full 4000 chars — the 600-char
-  // note is a stub, not a listenable source) so EVERY historical report gets the listen button, not just
-  // the newest (operator: "voice report should appear in all history reports"). A reply ends a turn when
+  // Promote each agent turn's final reply so historical reports also get the listen button.
+  // A reply ends a turn when
   // the next surviving event hands back to the operator ('you') or the story ends. Mirrors buildStory.
   for (let i = 0; i < out.length; i++) {
     if (!out[i] || out[i].kind !== 'note') continue;
     let j = i + 1;
     while (j < out.length && !out[j]) j++; // skip dropped rows (detect noise)
-    if (j >= out.length || out[j].kind === 'you') out[i] = { ts: list[i].ts, kind: 'report', text: clipML(list[i].text, 4000) };
+    if (j >= out.length || out[j].kind === 'you') out[i] = { ts: list[i].ts, kind: 'report', text: clipML(list[i].text, REPORT_CONTEXT_LIMIT) };
   }
   return out.filter(Boolean);
 }

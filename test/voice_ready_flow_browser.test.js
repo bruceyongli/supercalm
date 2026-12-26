@@ -152,6 +152,7 @@ const spark = httpServer(async (req, res) => {
   }
   await audioGate;
   res.writeHead(200, { 'content-type': 'text/event-stream' });
+  if (conversationBehavior?.unavailable) res.write(`event: text\ndata: ${JSON.stringify({ delta: body.text })}\n\n`);
   const pcm = Buffer.alloc(24000 * 2);
   const frame = { index: 0, audio: pcm.toString('base64'), model: NATIVE_TTS_MODEL, precision: 'BF16',
     engine: 'ming', backend: 'gb10-cuda', streaming: 'ming-pcm16', sample_rate: 44100, voice: 'US_Emma' };
@@ -791,8 +792,47 @@ try {
   assert.equal(events.length, 1);
   assert.match(events[0], /Source only/);
   assert.match(events[0], /Juniper/);
-  conversationBehavior = null;
   await postVoice('stop', { voiceId: stale.voiceId });
+  // Both reported cutoffs were mid-sentence at character 245. Exercise
+  // the same boundary on successful playback and after a real stream error.
+  const intro = '这次更新完成了预览、下载和移动端检查。'.repeat(13);
+  for (const [i, body] of [
+    intro.slice(0, 244) + '315 组测试全部通过，已完成视觉及交互验收。',
+    intro.slice(0, 240) + '6 项文档服务测试全部通过，原文已备份。',
+    '报告'.repeat(997) + '🌏' + '下一页。'.repeat(515) + '最后一句。',
+  ].entries()) {
+    const interrupted = i === 1;
+    const expected = '最新报告：' + body;
+    const id = 's_briefing_source_' + i;
+    store.createSession({ id, project_id: 'p_voice_fixture', tool: 'codex', tmux: id, status: 'waiting' });
+    store.addMessage(id, 'in', 'task', '检查更新');
+    const selected = store.addMessage(id, 'out', 'agent', body + ' [Notes](/private/notes.md)');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    store.addMessage(id, 'in', 'task', '再检查一次');
+    store.addMessage(id, 'out', 'agent', 'A newer update must not replace this report.');
+    const before = trace.length;
+    let release;
+    if (interrupted) streamBehavior = { gate: new Promise(resolve => { release = resolve; }), release: () => release(), fail: true };
+    await assistant.setViewportSize(i ? { width: 390, height: 844 } : { width: 1280, height: 820 });
+    await assistant.evaluate(async options => (await import('./voicemode.js')).startVoiceMode(options),
+      { focusSessionId: id, reportTs: selected.ts });
+    const line = dialog.locator('article[data-author=Omni] > p');
+    if (interrupted) {
+      await assistant.waitForSelector('.va[data-phase=speaking]');
+      assert.equal(await line.textContent(), expected);
+      release();
+    }
+    await dialog.getByText(interrupted ? 'Speech interrupted · text preserved' : 'Source only · local reasoning unavailable', { exact: true }).waitFor();
+    assert.equal(await line.textContent(), expected);
+    const pages = trace.slice(before).filter(row => row.event === 'tts').map(row => row.text);
+    assert.equal(pages.length, i === 2 ? 3 : 1);
+    assert.equal(pages.join(''), expected);
+    assert.equal(await assistant.evaluate(() => JSON.parse(sessionStorage['supercalm.voice.tab.v1']).at(-1).text), expected);
+    await shot(['va-source-complete', 'va-source-interrupted', 'va-source-pages'][i]);
+    await dialog.locator('[data-close]').click();
+    streamBehavior = null;
+  }
+  conversationBehavior = null;
   await assistant.close();
   await browser.close(); browser = null;
   console.log('voice_ready_flow_browser.test ok');

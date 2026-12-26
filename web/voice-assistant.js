@@ -150,7 +150,8 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
   try { log = JSON.parse(sessionStorage.getItem(historyKey) || '[]'); } catch {}
   function record(author, text) {
     if (!text) return;
-    log.push({ title: thread.selectedOptions[0]?.textContent, author, text: text.slice(0, 4000), time: Date.now() });
+    // Allow a full 14k Story report plus its spoken introduction.
+    log.push({ title: thread.selectedOptions[0]?.textContent, author, text: text.slice(0, 14500), time: Date.now() });
     log = log.slice(-100);
     try { sessionStorage.setItem(historyKey, JSON.stringify(log)); } catch {}
   }
@@ -661,7 +662,7 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
     const playback = handle = newPlayback();
     details.reset(playback);
     controls();
-    let partial, files;
+    let partial, files, reportPreview = session.reportPreview;
     try {
       const result = await speakConversation(playback, { voiceId: session.voiceId, userText: text, opening, draft, edit,
         onStage: data => {
@@ -673,6 +674,7 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
         onContext: data => {
           if (!valid()) return;
           files = data.artifacts;
+          reportPreview = data.reportPreview ?? reportPreview;
           if (data.threads) metrics[0].textContent = formatTime(performance.now() - began);
           context(answer, data); phase('working', 'Thinking…');
         },
@@ -705,7 +707,9 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
       });
       if (!valid()) return;
       if (!result) throw partial || Error('Reply interrupted. Your words are preserved.');
-      answer.textContent = result.text;
+      if (opening && answer.textContent.length > result.text.length && answer.textContent.startsWith(result.text))
+        throw Error('Incomplete briefing. The text was kept.');
+      if (answer.textContent !== result.text) answer.textContent = result.text;
       draft = !result.blocked && (draft || !!result.proposal);
       if (draft && result.model !== 'Manual draft' && invalidAgentPrompt(result.proposal || result.text)) {
         answer.textContent = '';
@@ -735,9 +739,10 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
       if (!valid()) return;
       currentMessage = null;
       const resume = handsFree && opening && session.streamInput;
+      if (opening) record('Briefing (interrupted)', answer.textContent || reportPreview);
       if (opening && !answer.textContent) {
         answer.parentNode.querySelector('b').textContent = 'SuperCalm';
-        answer.textContent = session.reportPreview || 'The spoken briefing was interrupted. You can still ask a question or choose another topic.';
+        answer.textContent = reportPreview || 'The spoken briefing was interrupted. You can still ask a question or choose another topic.';
       } else if (!answer.textContent && !answer.parentNode.querySelector('details')) answer.parentNode.remove();
       else if (!answer.textContent) node(answer.parentNode, 'small', 'No reply · sources preserved');
       else node(answer.parentNode, 'small', 'Speech interrupted · text preserved');
