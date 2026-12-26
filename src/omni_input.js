@@ -162,6 +162,9 @@ export function createOmniInput({ prepare, released, request = omniRequest }) {
               stop(session).catch(() => {});
               name = 'error'; data = { message: error.message, code: 'asr_protocol', noFallback: true };
             }
+            if (!session.failed && (name === 'transcript_partial' || name === 'transcript_final')) {
+              session.owner.preview?.(session.validator.text);
+            }
             if (name === 'transcript_final' && !session.failed) session.final = session.validator.confirmedText;
             // A successful ASR done is authoritative even if commit's HTTP ACK
             // was lost. Release before /turn, not behind a slow DELETE response.

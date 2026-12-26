@@ -275,7 +275,9 @@ function speakStream(text, h, extra = {}, onSlow, onSegment, onPartial, live = {
           if (live.path && ['metadata', 'text', 'audio', 'stage', 'generation_done', 'done'].includes(event)) {
             clearTimeout(cap); cap = setTimeout(expire, capMs);
           }
-          if (event === 'metadata' && ['ming-pcm16', 'native-pcm-frames'].includes(data.transport)) { native = true; live.onNative?.(); }
+          if (event === 'context') live.onContext?.(data);
+          else if (event === 'stage') live.onStage?.(data);
+          else if (event === 'metadata' && ['ming-pcm16', 'native-pcm-frames'].includes(data.transport)) { native = true; live.onNative?.(); }
           else if (event === 'audio') {
             native = true;
             if (!pcmQueue) {
@@ -497,11 +499,11 @@ export async function speakSmart(text, h, { ttsExtra = {}, onSlow, onFallback, o
 
 // The same PCM player for interactive answers. Text arrives alongside audio from Omni's
 // LLM->sentence->TTS pipeline; no script polling, sentence splitting or extra synthesis call.
-export async function speakConversation(h, { voiceId, userText = '', opening = false, voice, onText, onSegment, onPartial, onSlow, onNative, onStarted, onReconnecting, onConnected, onProgress } = {}) {
+export async function speakConversation(h, { voiceId, userText = '', opening = false, voice, onText, onSegment, onPartial, onSlow, onNative, onStarted, onReconnecting, onConnected, onProgress, onContext, onStage } = {}) {
   let result = null;
   await speakStream('Live conversation', h, {}, onSlow, onSegment, onPartial, {
     path: 'api/voice/converse', body: { voiceId, userText, opening }, voice,
-    onText, onNative, onStarted, onReconnecting, onConnected, onProgress, onDone: data => { result = data; },
+    onText, onNative, onStarted, onReconnecting, onConnected, onProgress, onContext, onStage, onDone: data => { result = data; },
   });
   return result;
 }

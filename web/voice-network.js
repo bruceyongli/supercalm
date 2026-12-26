@@ -11,7 +11,7 @@ export async function* voiceStreamEvents(live, signal) {
   const cancel = () => {
     clearTimeout(pollTimer);
     // Explicit interruption/end cancels generation promptly. A broken download alone is resumable.
-    if (!terminal && resumable && !cancelled) {
+    if (!terminal && (resumable || signal.aborted) && !cancelled) {
       cancelled = true;
       fetch('api/voice/conversation/cancel', { method: 'POST', keepalive: true,
         headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});

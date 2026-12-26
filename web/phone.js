@@ -514,7 +514,6 @@ function renderHome() {
   const stale = sessions.filter((s) => !s.dismissed && (s.parked || (s.status === 'waiting' && Date.now() - s.last_activity > 48 * 3600e3)) && !needs.includes(s));
   const totalUnread = needs.length; // one KEY message per session (the curated latest ask) — raw out-message counts are noisy
   const voiceActive = isVoiceModeActive();
-  const playing = S.playScope === 'home' || voiceActive;
   const playLabel = voiceActive ? '■ End Voice Assistant' : totalUnread ? '▶ Start Voice Assistant' : 'Voice Assistant';
 
   const optionList = (s, questions) => {
@@ -617,7 +616,7 @@ function renderHome() {
         <span class="pill">${counts.live} live</span>
       </div>
       <div class="ph-voicebar">
-        <button class="playbig ${totalUnread || playing ? '' : 'inert'}" id="play-home">${playLabel}</button>
+        <button class="playbig" id="play-home">${playLabel}</button>
         <button class="ongobig ${onTheGoUi.enabled ? 'on' : ''}" id="on-the-go-mode" type="button" aria-pressed="${onTheGoUi.enabled ? 'true' : 'false'}" title="${esc(onTheGoUi.detail || '')}">
           <span></span>${onTheGoUi.talking ? 'Talking…' : onTheGoUi.incoming ? 'Incoming…' : onTheGoUi.enabled ? `Voice updates · ${onTheGoUi.style === 'call' ? 'Call' : 'Walkie'}` : 'Voice updates'}
         </button>

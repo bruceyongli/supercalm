@@ -1,3 +1,6 @@
+import { DB_PATH } from './config.js';
+import { createHistorySearch, projectLookup } from './voice_history.js';
+import { projectConversation } from './voice_gateway_context.js';
 import { route, json, readJson, readBody } from './server.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -75,6 +78,8 @@ Do not mention other sessions, stopped work, or general system status unless the
 Reply with STRICT minified JSON ONLY, no fences: {"say":"...","action":"await|send|next|stop|cancel|ignore","message":"...draft only when awaiting explicit confirmation; final instruction when sending..."}`;
 
 const voiceSessions = new Map();
+const projectHistory = createHistorySearch(DB_PATH);
+const lastQuestion = vs => vs.history.findLast(row => row.role === 'user')?.content || '';
 const controlReplay = createVoiceControlReplay();
 function replayControl(path, body, res) {
   const cached = controlReplay.get(path, body);
@@ -94,6 +99,7 @@ const CONVERSATION_CHAIN = voiceChain(process.env.AIOS_VOICE_CONVERSATION_CHAIN
 const trim = (h) => { while (h.length > 16) h.shift(); };
 const touch = (vs) => { vs.lastTouch = now(); };
 function removeVoiceSession(id) {
+  voiceSessions.get(id)?.lookup?.dispose();
   microphoneInput.cancelOwner(id);
   for (const job of voiceSessions.get(id)?.streamJobs?.values() || []) job.dispose();
   voiceSessions.delete(id);
@@ -108,9 +114,9 @@ const microphoneInput = createOmniInput({
     if (!vs.sessionOnly && !stillNeedsAttention(item.sessionId)) throw Object.assign(new Error('This report was handled'), { status: 409 });
     const epoch = vs.actionEpoch || 0;
     vs.inflight = true; touch(vs);
-    // ASR has no conversational context or LLM. Retrieve fresh evidence after
-    // the FINAL question, in the same /turn → /converse flow as typed replies.
+    // Drafts only warm local search. Generation waits for the final question.
     return { voiceId, vs, item, epoch,
+      preview: text => vs.lookup?.preview(text, lastQuestion(vs)),
       alive: () => voiceSessions.has(vs.id) && (vs.actionEpoch || 0) === epoch && vs.items[vs.pointer] === item };
   },
   released(owner) { if (owner.alive()) { owner.vs.inflight = false; touch(owner.vs); } },
@@ -336,10 +342,10 @@ function latestStoryEvidence(events) {
   return { requestContext: request.slice(0, 7000), reportContext: report.slice(0, 14000) };
 }
 
-export async function voiceEvidenceFor(it, { refresh = false } = {}) {
+export async function voiceEvidenceFor(it, { refresh = false, timeout = 30000 } = {}) {
   if (!it) return { projectContext: '', taskContext: '', recentConversation: '', requestContext: '', reportContext: '', sourceContext: '', sourcePack: { sources: [], totalChars: 0 } };
   if (nodeForSession(it.sessionId)) return executionRequest(it.sessionId, '/execution/evidence', { method: 'POST',
-    body: { reportTs: it.reportTs, latestReport: it.latestReport, originalRequest: it.originalRequest }, timeout: 30000 });
+    body: { reportTs: it.reportTs, latestReport: it.latestReport, originalRequest: it.originalRequest }, timeout });
   if (refresh) it._evidence = null;
   if (it._evidence) return it._evidence;
   if (it._evidencePromise) return it._evidencePromise;
@@ -707,6 +713,15 @@ async function brainReply(vs, userText) {
   }
 }
 
+// Session IDs are resolved again when the conversation starts. The browser
+// cannot supply a project scope, history excerpts, model, or system prompt.
+route('GET', '/api/voice/threads', (_req, res) => {
+  const threads = store.db.prepare(`SELECT s.id, substr(s.title,1,100) title, p.name project, s.project_id projectId
+    FROM sessions s LEFT JOIN projects p ON s.project_id=p.id
+    WHERE s.execution_dormant=0 ORDER BY s.last_activity DESC LIMIT 1000`).all();
+  json(res, 200, { threads });
+});
+
 route('POST', '/api/voice/start', async (req, res) => {
   gcVoiceSessions();
   const b = await readJson(req).catch(() => ({}));
@@ -717,30 +732,42 @@ route('POST', '/api/voice/start', async (req, res) => {
   if (b.preparationId && (!prepared || prepared.item.sessionId !== focusSessionId)) {
     return json(res, 409, { error: 'The prepared report was handled or replaced. No stale update was started.' });
   }
-  const sessionOnly = source === 'session-explain';
-  let items = buildVoiceItems(focusSessionId, { onTheGo });
-  if (sessionOnly) {
+  const assistant = source === 'project-assistant';
+  const sessionOnly = assistant || source === 'session-explain';
+  let items = sessionOnly ? [] : buildVoiceItems(focusSessionId, { onTheGo });
+  if (assistant && !focusSessionId) {
+    items = [{ project: 'General', sessionId: null, projectId: null, presentedAt: now() }];
+  } else if (sessionOnly) {
     const session = store.getSession(focusSessionId);
-    if (!session) return json(res, 404, { error: 'no such session' });
+    if (!session || session.execution_dormant) return json(res, 404, { error: 'no such session' });
     const messages = recentVoiceMessages(session.id);
     const project = session.project_id ? store.getProject(session.project_id) : null;
-    items = [{ sessionId: session.id, projectId: session.project_id, project: project?.name || 'adhoc',
+    items = [{ sessionId: session.id, thread: session.title, projectId: session.project_id, project: project?.name || 'adhoc',
       projectIdentity: projectIdentityFor(project), tool: session.tool, category: session.category || 'discussion',
       originalRequest: originalRequestFrom(messages, session.title || ''), latestReport: latestReportFor(session, messages),
       reportTs: Number(b.reportTs) || null, presentedAt: now() }];
   }
   if (!items.length) return json(res, 200, { voiceId: null, say: 'You have nothing waiting right now. All caught up.', done: true, listen: false });
   const config = voiceConfig();
-  const vs = { id: id('v'), items, pointer: 0, history: [], dialogue: createVoiceDialogueState(), onTheGo, sessionOnly,
+  const vs = { id: id('v'), items, pointer: 0, history: [], dialogue: createVoiceDialogueState(), onTheGo, sessionOnly, assistant,
     realtime: b.realtime === true && config.backend === 'spark' && !config.sparkDisabled
       && getVoiceConfig().tts.primary === 'spark',
     voice: 'auto', createdAt: now(), lastTouch: now() };
+  if (assistant) vs.realtime = true;
   const profile = vs.realtime ? await omniProfile() : null;
   const streamInput = !!(profile?.extensions?.streaming_input?.protocol === 'omni-voice-stream-v1'
     && profile.extensions.streaming_input.modes?.asr_only?.asr_only === true
     && profile.extensions.streaming_input.modes.asr_only.llm_tts === false && profile.asr?.ready);
   vs.streamInput = streamInput;
   voiceSessions.set(vs.id, vs);
+  if (assistant) {
+    const item = items[0];
+    if (item.projectId) {
+      vs.lookup = projectLookup(projectHistory, item);
+      void vs.lookup.warm();
+    }
+    return json(res, 200, { voiceId: vs.id, current: cur(vs), streamInput, readOnly: true });
+  }
   if (prepared && onTheGo) {
     items[0] = prepared.item;
     items[0].presentedAt = now();
@@ -771,6 +798,7 @@ route('POST', '/api/voice/turn', async (req, res) => {
   if (replayControl('turn', b, res)) return;
   const json = controlResponder('turn', b);
   const vs = voiceSessions.get(b.voiceId);
+  if (vs?.assistant) return json(res, 409, { error: 'Project conversations are read-only. Use Review for feedback.' });
   if (!vs) return json(res, 404, { error: 'no voice session' });
   // One turn at a time per voice session: the client never legitimately overlaps, so a second /turn
   // is a retry/duplicate — processing it would double-advance the pointer or double-send.
@@ -1013,7 +1041,9 @@ route('POST', '/api/voice/converse', async (req, res) => {
   const item = vs.items[vs.pointer];
   const question = normalizeVoiceAddress(String(b.userText || '').trim());
   if (!item || (!vs.sessionOnly && !stillNeedsAttention(item.sessionId))) return json(res, 409, { error: 'This report was handled or replaced' });
-  if (!b.opening && !isVoiceInformationQuestion(question)) return json(res, 400, { error: 'Instructions must use the confirmation flow' });
+  if (vs.assistant && (!requestId || (!b.opening && (!question || Buffer.byteLength(question) > 2300))))
+    return json(res, 400, { error: 'A request ID and a short question are required.' });
+  if (!vs.assistant && !b.opening && !isVoiceInformationQuestion(question)) return json(res, 400, { error: 'Instructions must use the confirmation flow' });
   if (requestId) {
     const jobs = vs.streamJobs ||= new Map();
     // Retain only the latest audio journal; tombstones prevent an old request from regenerating.
@@ -1027,7 +1057,8 @@ route('POST', '/api/voice/converse', async (req, res) => {
     job.question = String(b.userText || ''); job.opening = !!b.opening;
     jobs.set(requestId, job); vs.inflight = true; vs.streamAbort = ctrl; touch(vs);
     job.attach(res, { compressed: /\bgzip\b/.test(req.headers['accept-encoding'] || '') });
-    runResumableConversation(vs, item, question, b, job, epoch).catch(() => {});
+    const run = vs.assistant ? runProjectConversation : runResumableConversation;
+    run(vs, item, question, b, job, epoch).catch(() => {});
     return;
   }
   const ctrl = new AbortController(), deadline = setTimeout(() => ctrl.abort(), 120000);
@@ -1071,6 +1102,45 @@ route('POST', '/api/voice/converse', async (req, res) => {
     if (vs.streamAbort === ctrl) vs.streamAbort = null;
   }
 });
+
+async function runProjectConversation(vs, item, question, body, job, epoch) {
+  const ctrl = job.controller;
+  const timer = setTimeout(() => ctrl.abort(), 120000);
+  const alive = () => !ctrl.signal.aborted && (vs.actionEpoch || 0) === epoch && voiceSessions.has(vs.id);
+  const inScope = sid => {
+    const row = store.getSession(sid);
+    return row && !row.execution_dormant && row.project_id === item.projectId;
+  };
+  try {
+    if (vs.lookup && !body.opening) job.append('stage', { stage: 'searching' });
+    const [result, evidence] = await Promise.all([
+      vs.lookup && !body.opening ? vs.lookup.final(question, lastQuestion(vs)) : null,
+      !item.sessionId ? { sourcePack: { sources: [] } }
+        : item.reportTs ? voiceEvidenceFor(item, { refresh: true })
+        : voiceEvidenceFor(item, { refresh: true, timeout: 1500 })
+          .catch(() => ({ incomplete: true, sourcePack: { sources: [] } })),
+    ]);
+    if (!alive()) return;
+    if (item.sessionId && !inScope(item.sessionId)) throw Error('The selected session moved. Please select it again.');
+    const sources = (result?.sources || []).filter(s => inScope(s.sessionId));
+    job.append('context', { sources, threads: result?.threads, limited: result?.limited, incomplete: evidence.incomplete,
+      unavailable: !!vs.lookup && !body.opening && !result });
+    const payload = projectConversation({ item, evidence, history: vs.history, question, opening: body.opening, sources });
+    const out = await relayOmniConversation(payload, { signal: ctrl.signal,
+      emit: (name, data) => { job.append(name, data); return true; } });
+    if (!alive()) return;
+    if (!body.opening) vs.history.push({ role: 'user', content: question });
+    vs.history.push({ role: 'assistant', content: out.text });
+    trim(vs.history); touch(vs);
+    job.append('done', { text: out.text, model: out.actualModel, voice: out.speaker, frames: out.frames });
+  } catch (error) {
+    job.append(error.retry ? 'retry' : 'error', { ...error.retry, detail: error.message, partial: !!job.text });
+  } finally {
+    clearTimeout(timer);
+    if (ctrl.signal.aborted && !job.closed) job.cancel();
+    if (vs.streamAbort === ctrl) { vs.streamAbort = null; vs.inflight = false; }
+  }
+}
 
 async function runResumableConversation(vs, item, question, body, job, epoch) {
   const started = now(), ctrl = job.controller;
@@ -1129,6 +1199,7 @@ route('POST', '/api/voice/dismiss', async (req, res) => {
   const b = await readJson(req).catch(() => ({}));
   if (replayControl('dismiss', b, res)) return;
   const vs = voiceSessions.get(b.voiceId), item = vs?.items[vs.pointer];
+  if (vs?.assistant) return json(res, 409, { error: 'Project conversations are read-only. Use Review for feedback.' });
   if (!vs) return json(res, 404, { error: 'no voice session' });
   if (!item?.reportId || item.sessionId !== b.sessionId || item.reportId !== Number(b.reportId)) {
     return json(res, 409, { code: 'voice_report_changed', error: 'The displayed report changed. Nothing else was dismissed.' });
@@ -1151,6 +1222,7 @@ route('POST', '/api/voice/continue', async (req, res) => {
   if (replayControl('continue', b, res)) return;
   const json = controlResponder('continue', b);
   const vs = voiceSessions.get(b.voiceId);
+  if (vs?.assistant) return json(res, 409, { error: 'Project conversations are read-only. Use Review for feedback.' });
   if (!vs) return json(res, 404, { error: 'no voice session' });
   if (vs.inflight) return json(res, 409, { error: 'turn already in flight' }); // a /continue racing a live /turn would double-advance
   touch(vs);

@@ -525,7 +525,7 @@ notifyBtn.onclick = async () => {
 };
 refreshNotifyBtn();
 
-$('#btn-voice').onclick = () => startVoiceMode();
+$('#btn-voice').onclick = () => startVoiceMode({ source: 'manual' });
 
 const reauthBtn = $('#btn-reauth');
 if (reauthBtn)

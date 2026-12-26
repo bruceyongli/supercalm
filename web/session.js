@@ -91,6 +91,7 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
             <span class="session-actions-menu" id="session-actions-menu" role="menu" hidden>
               <span class="workspace-label" id="session-rollup" hidden></span>
               <span class="status-txt" id="s-status"></span>
+              <button type="button" id="session-voice" role="menuitem"><b>Voice Assistant</b><span>Ask Omni about this project</span></button>
               <button type="button" id="session-pin" role="menuitem"><b>Pin session</b></button>
               <button type="button" data-copy-session="link" role="menuitem"><b>Copy session link</b></button>
               <button type="button" data-copy-session="id" role="menuitem"><b>Copy session ID</b><code></code></button>
@@ -344,6 +345,10 @@ if ('ResizeObserver' in window) {
 }
 
 const openHandoff = installSessionHandoff($('#session-actions-menu'), id, _sig);
+$('#session-voice').onclick = async () => {
+  const { startVoiceMode } = await import('./voicemode.js');
+  if (!_sig.aborted) startVoiceMode({ source: 'project', focusSessionId: id, signal: _sig });
+};
 $('#session-pin').onclick = () => { togglePin(id); $('#session-more').focus(); };
 function setSessionActionsOpen(open) {
   const trigger = $('#session-more');

@@ -64,7 +64,7 @@ const spark = httpServer(async (req, res) => {
   assert.equal(req.headers.authorization, 'Bearer private-fixture', 'voice transport retains server-side proxy authentication');
   if (req.url === '/v1/voice/profile') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ asr: { ready: true }, llm: { ready: true }, tts: { ready: true, supported_voices: ['auto'], streaming: 'ming-pcm16' }, extensions: {} })); return;
+    res.end(JSON.stringify({ asr: { ready: true }, llm: { ready: true }, tts: { ready: true, supported_voices: ['auto'], streaming: 'ming-pcm16' }, extensions: { streaming_input: { protocol: 'omni-voice-stream-v1', modes: { asr_only: { asr_only: true, llm_tts: false } } } } })); return;
   }
   if (req.url.startsWith('/v1/voice/sessions')) {
     if (req.method === 'GET') {
@@ -109,9 +109,10 @@ const spark = httpServer(async (req, res) => {
   if (!body.tts_only) {
     const context = body.history?.map(row => row.content).join('\n') || '';
     const zh = body.text.startsWith('为什么');
-    const first = zh ? '现在中英文都允许自动识别。' : 'Chinese and English are now both allowed.';
-    const second = zh ? '报告已经提前准备好，你也可以继续问计划里的细节。' : 'The briefing is prepared before Accept, and you can ask about its plan.';
-    trace.push({ event: 'live-conversation', sourceResolved: context.includes('The delay came from generating the briefing after Accept.'),
+    const first = context.includes('graphite with a mint') ? 'We chose graphite for the Juniper panel.' : zh ? '现在中英文都允许自动识别。' : 'Chinese and English are now both allowed.';
+    const second = context.includes('graphite with a mint') ? ' Mint is the accent color.' : zh ? '报告已经提前准备好，你也可以继续问计划里的细节。' : 'The briefing is prepared before Accept, and you can ask about its plan.';
+    trace.push({ event: 'live-conversation', projectHistory: context.includes('graphite with a mint'), route: body.llm_route,
+      sourceResolved: context.includes('The delay came from generating the briefing after Accept.'),
       text: body.text, voice: body.voice, ttsOnly: body.tts_only });
     const behavior = conversationBehavior;
     if (behavior?.busy) { res.writeHead(429); res.end('{}'); return; }
@@ -594,6 +595,58 @@ try {
     speechHandlers: trace.filter(item => ['stt', 'conversation', 'live-conversation'].includes(item.event)),
     staleStart: staleStart.status, staleAudio: staleAudio.status }));
   await page.evaluate(async () => { (await import('./voicemode.js')).stopVoiceMode(); });
+  // A manual conversation also works with no outstanding review in the selected project.
+  store.createSession({ id: 's_related', project_id: 'p_voice_fixture', tool: 'codex', tmux: 'fixture-related', status: 'exited' });
+  store.updateSession('s_related', { title: 'Design decisions' });
+  store.addMessage('s_related', 'out', 'agent', 'The Juniper panel uses graphite with a mint accent.');
+  const project = (await postVoice('start', { source: 'project-assistant', focusSessionId: 's_voice_fixture' })).body;
+  assert.equal(project.readOnly, true);
+  for (const path of ['turn', 'continue', 'dismiss']) {
+    assert.equal((await postVoice(path, { voiceId: project.voiceId, userText: 'Send it now' })).status, 409);
+  }
+  await postVoice('stop', { voiceId: project.voiceId });
+  const assistant = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+  assistant.setDefaultTimeout(8500);
+  assistant.on('pageerror', error => console.log('assistant browser error', error.message));
+  await assistant.goto(base + '?desktop=1', { waitUntil: 'domcontentloaded' });
+  await assistant.locator('#dk-voice').click();
+  const dialog = assistant.locator('dialog.va');
+  await dialog.locator('#va-thread').selectOption('s_voice_fixture');
+  await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Ready when you are');
+  assert.equal(await dialog.locator('article').count(), 0, 'no microphone or generation on manual open');
+  const shot = async name => {
+    if (process.env.AIOS_VOICE_VISUAL_DIR) await dialog.screenshot({ path: join(process.env.AIOS_VOICE_VISUAL_DIR, name + '.png') });
+  };
+  await shot('va-ready');
+  await dialog.locator('textarea').fill('What was the Juniper decision?');
+  await dialog.locator('textarea').press('Enter');
+  await dialog.locator('article details summary').first().click();
+  assert.match(await dialog.locator('details').first().innerText(), /graphite with a mint/);
+  assert.ok(trace.some(row => row.projectHistory && row.route === 'local-only'));
+  await dialog.locator('article[data-author=Omni] > small').waitFor();
+  assert.match(await dialog.locator('article[data-author=Omni]').innerText(), /graphite for the Juniper panel/);
+  assert.equal(await dialog.locator('article[data-author=You]').count(), 1);
+  await shot('va-answer');
+  await assistant.setViewportSize({ width: 390, height: 844 });
+  await assistant.waitForTimeout(350);
+  await shot('va-narrow');
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await dialog.locator('[data-clear]').click();
+  await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Ready when you are');
+  assert.equal(await dialog.locator('article').count(), 0);
+  await shot('va-narrow-ready');
+  await dialog.locator('#va-thread').selectOption('');
+  await assistant.waitForFunction(() => document.querySelector('.va [data-status]')?.textContent.includes('without project history'));
+  await dialog.locator('textarea').fill('What was the Juniper decision?');
+  await dialog.locator('textarea').press('Enter');
+  await dialog.locator('article[data-author=Omni] > small').waitFor();
+  assert.equal(await dialog.locator('details').count(), 0);
+  assert.equal(trace.findLast(row => row.event === 'live-conversation').projectHistory, false);
+  assert.equal(trace.findLast(row => row.event === 'live-conversation').route, 'local-only');
+  await dialog.locator('[data-close]').click();
+  assert.equal(await dialog.count(), 0);
+  assert.equal(store.messagesFor('s_voice_fixture').filter(row => row.direction === 'in').length, inboundBefore);
+  await assistant.close();
   await browser.close(); browser = null;
   console.log('voice_ready_flow_browser.test ok');
 } finally {

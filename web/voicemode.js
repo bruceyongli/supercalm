@@ -57,11 +57,13 @@ export async function prepareVoiceMode({ requestMic = true } = {}) {
   }
 }
 
+let assistant = null;
 export function isVoiceModeActive() {
-  return active;
+  return active || !!assistant;
 }
 
 export function stopVoiceMode() {
+  if (assistant) { assistant.abort(); return; }
   if (!active) return;
   end('external');
 }
@@ -75,8 +77,30 @@ export async function prepareVoiceUpdate({ focusSessionId, reportId } = {}) {
   return { ...prepared, audioBlob };
 }
 
-export async function startVoiceMode({ focusSessionId = null, source = 'manual', preparedUpdate = null, reportTs = null } = {}) {
-  if (active) return;
+export async function startVoiceMode({ focusSessionId = null, source = 'review', preparedUpdate = null, reportTs = null, signal, reviewOnly = false } = {}) {
+  if (isVoiceModeActive() || signal?.aborted) return;
+  if (!reviewOnly && ['manual', 'project', 'session-explain'].includes(source)) {
+    unlockAudio();
+    const controller = assistant = new AbortController();
+    const leave = () => controller.abort();
+    signal?.addEventListener('abort', leave, { once: true });
+    controller.signal.addEventListener('abort', () => {
+      signal?.removeEventListener('abort', leave);
+      if (assistant === controller) assistant = null;
+      window.dispatchEvent(new CustomEvent('aios:voice-mode-end', { detail: { reason: 'closed' } }));
+    }, { once: true });
+    try {
+      const { openAssistant } = await import('./voice-assistant.js');
+      if (!controller.signal.aborted) openAssistant({ focusSessionId, reportTs, controller,
+        explain: source === 'session-explain',
+        review: (selected, timestamp) => {
+          leave();
+          const target = focusSessionId && selected;
+          startVoiceMode({ source: target ? 'session-explain' : 'review', focusSessionId: target, reportTs: timestamp, reviewOnly: true });
+        } });
+    } catch (error) { leave(); console.error('Voice assistant unavailable', error); }
+    return;
+  }
   active = true;
   stopFlag = false;
   pendingDismiss = null;

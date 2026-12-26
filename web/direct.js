@@ -141,7 +141,8 @@ export function connectWorkspace() {
   // This neither requests microphone permission nor creates an AudioContext.
   if (location.protocol === 'https:') {
     Promise.allSettled([import('./voicemode.js'), import('./voice-network.js'), import('./voice-stream.js'),
-      import('./omni-input.js'), https(new URL('./vendor/omni/capture-worklet.js', import.meta.url))]);
+      import('./omni-input.js'), import('./voice-assistant.js'), https(new URL('./voice-assistant.css', import.meta.url)),
+      https(new URL('./vendor/omni/capture-worklet.js', import.meta.url))]);
   }
   async function start() {
     if (paused || current) return;

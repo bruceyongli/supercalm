@@ -498,7 +498,7 @@ export function init(el, params = {}) {
           <h1>Needs you <span class="dk-badge warn" id="dk-needs-count" hidden></span></h1>
           <div class="dk-page-actions">
             <button class="dk-refresh" id="dk-needs-refresh" title="Refresh Needs you from the server">↻ Refresh</button>
-            <button class="dk-voice" id="dk-voice" title="Start a hands-free conversation about Needs You">● Voice Assistant</button>
+            <button class="dk-voice" id="dk-voice" title="Talk to Omni about your project or review waiting updates">● Voice Assistant</button>
             <button class="dk-ongo" id="dk-on-the-go" type="button" aria-pressed="false" title="Automatically announce new Needs You updates"><span></span> Voice updates</button>
             <div class="dk-voice-style" id="dk-voice-style" role="group" aria-label="Voice update style" hidden>
               <button type="button" data-voice-update-style="call" aria-pressed="false">Call</button>
@@ -552,7 +552,7 @@ export function init(el, params = {}) {
     olderNeedsExpanded = olderNeeds.open;
     renderInbox(getHome());
   };
-  if (voice) voice.onclick = () => startVoiceMode();
+  if (voice) voice.onclick = () => startVoiceMode({ source: 'manual' });
   const onTheGo = $('#dk-on-the-go');
   if (onTheGo) onTheGo.onclick = async () => {
     onTheGo.disabled = true;

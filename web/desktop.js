@@ -261,7 +261,7 @@ mountShell({ onData: renderInbox, activeNav: 'inbox' });
 // Voice button on the Inbox header (design parity — the prototype's hands-free triage entry point;
 // dropped in the home-flip to this shell). Reuses the existing voice concierge.
 const voiceBtn = document.getElementById('dk-voice');
-if (voiceBtn) voiceBtn.onclick = () => startVoiceMode();
+if (voiceBtn) voiceBtn.onclick = () => startVoiceMode({ source: 'manual' });
 const onTheGoBtn = document.getElementById('dk-on-the-go');
 if (onTheGoBtn) {
   onTheGoBtn.onclick = async () => {

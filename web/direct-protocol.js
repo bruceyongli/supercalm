@@ -2,7 +2,7 @@
 // can use the connection. Never accept caller-supplied origins or arbitrary headers.
 const sessionRead = /^session\/s_[\w-]+(?:\/(?:story(?:\/updates)?|stream|log|timeline|usage|files|input-receipt\/[\w-]+))?$/;
 const sessionWrite = /^session\/s_[\w-]+\/(?:input|type|typing|key|answers|resize|voice-report|brief|upload)$/;
-const voiceRead = /^voice\/(?:state|profile|prepared\/[\w-]+\/audio|input\/sessions\/[\w-]+\/events)$/;
+const voiceRead = /^voice\/(?:state|profile|threads|prepared\/[\w-]+\/audio|input\/sessions\/[\w-]+\/events)$/;
 const voiceWrite = /^voice\/(?:prepare|start|turn|converse|conversation\/(?:progress|cancel)|dismiss|continue|stop|keepalive|input\/sessions(?:\/[\w-]+\/(?:audio|commit))?)$/;
 export const uploadLimit = 16 * 1024 * 1024;
 export function allowed(method, path) {
