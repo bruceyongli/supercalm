@@ -271,6 +271,43 @@ dialog.asset-detail-backdrop::backdrop { background: #050609da; backdrop-filter:
 .asset-detail-meta span { display: block; color: #adb5c1; font-size: 12px; }
 .asset-detail-meta code { color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }
 
+/* Workbook tabs stay reachable while the grid scrolls on either axis. */
+.workbook-page { height: 100dvh; padding: 0; max-width: none; }
+.workbook {
+  display: flex; flex-direction: column; height: var(--preview-height, 80dvh);
+  background: #171a1f; color: #e0e5eb; font: 13px/1.5 system-ui, sans-serif;
+}
+.sheet-grid { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.sheet-grid:not(:has(table)) { display: grid; place-items: center; padding: 20px; color: #aebac6; }
+.sheet-grid table { border-spacing: 0; min-width: 100%; font: inherit; }
+.sheet-grid :is(th,td) {
+  padding: 7px 12px; border: solid #2a3037; border-width: 0 1px 1px 0;
+  min-width: 108px; max-width: 360px; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left;
+}
+.sheet-grid th {
+  position: sticky; z-index: 1; background: #21272d; color: #a6b8c0;
+  font-size: 12px; text-align: center; font-weight: 500; font-variant-numeric: tabular-nums;
+}
+.sheet-grid thead th { top: 0; }
+.sheet-grid th:first-child { left: 0; width: 48px; min-width: 44px; }
+.sheet-grid thead th:first-child { z-index: 2; }
+.sheet-grid td { font-family: inherit; }
+.sheet-grid td.numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.sheet-grid tbody tr:hover { background: #202d30; }
+.sheet-grid tbody tr:hover th { background: #2c4143; color: #b6e5db; }
+.sheet-list {
+  display: flex; flex: none; gap: 4px; padding: 5px 8px; overflow-x: auto;
+  background: #1c2127; border-top: 1px solid #30383e;
+}
+.sheet-list button {
+  flex: none; border: 0; border-radius: 6px; padding: 8px 14px; background: none;
+  color: #b1bdc8; font: inherit; white-space: nowrap; cursor: pointer;
+}
+.sheet-list button:hover { background: #2b323a; }
+.sheet-list button[aria-pressed=true] { background: #294440; color: #b0ecdf; }
+.sheet-note { background: #222a30; color: #c1cdd4; padding: 6px 12px; font-size: 12px; }
+.sheet-note:empty { display: none; }
+
 /* Floating controls live in the regular viewer's top margin. In fullscreen
    they overlay the file and fade when idle, without moving any pixels of it. */
 .preview-bar,.preview-reveal,.preview-surface > [role=status] {

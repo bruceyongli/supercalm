@@ -473,6 +473,56 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   };
   // Run the same controls through the direct URL and the real sandboxed preview
   // in both engines, including WebKit's initial two-byte media probe.
+  // A real ZIP32 workbook larger than the source-view limit. Mix compressed
+  // and stored parts, inline and shared strings, sparse rows and formulas.
+  const workbookName = '预算 2026.XLSX';
+  await git('python3', ['-c', `
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
+ z.writestr('xl/workbook.xml', '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="预算" r:id="b"/><sheet name="Notes" r:id="a"/><sheet name="Hidden" state="hidden" r:id="a"/></sheets></workbook>')
+ z.writestr('xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="a" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/xl/worksheets/a.xml"/><Relationship Id="b" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/b.xml"/></Relationships>')
+ z.writestr('xl/styles.xml', '<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="10"/></cellXfs></styleSheet>')
+ z.writestr('xl/sharedStrings.xml', '<sst><si><r><t>预算</t></r><r><t>总额</t></r></si></sst>', zipfile.ZIP_STORED)
+ z.writestr('xl/worksheets/b.xml', '<worksheet><sheetData><row r="2"><c r="A2" t="s"><v>0</v></c><c r="C2" s="1"><v>45292</v></c><c r="D2" s="2"><f>1/4</f><v>0.25</v></c><c r="E2" t="b"><v>1</v></c><c r="F2"><f>2+3</f></c></row></sheetData></worksheet>')
+ z.writestr('xl/worksheets/a.xml', '<worksheet><sheetData><row r="4"><c r="AA4" t="inlineStr"><is><t>&lt;img src=x onerror=alert(1)&gt;</t></is></c><c r="XFD4"><v>99</v></c></row></sheetData></worksheet>')
+ z.writestr('xl/media/padding.bin', bytes(2*1024*1024), zipfile.ZIP_STORED)
+`, join(projectRoot, workbookName)]);
+  const book = await (await fileRequest(workbookName)).json();
+  assert.equal(book.contentKind, 'spreadsheet');
+  const rawBook = await fileRequest(workbookName, '&raw=1');
+  assert.match(rawBook.headers.get('content-type'), /spreadsheetml/);
+  assert.equal((await rawBook.arrayBuffer()).byteLength, book.bytes);
+  assert.ok(book.bytes > 2 * 1024 * 1024);
+  const checkWorkbook = async page => {
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.evaluate(meta => window.openPreview(meta), book);
+    const dialog = page.locator('dialog[open]');
+    assert.deepEqual(await dialog.locator('.sheet-list button').allTextContents(), ['预算', 'Notes']);
+    assert.deepEqual(await dialog.locator('tbody td').allTextContents(), ['预算总额', '', '2024-01-01', '25.00%', 'TRUE', '=2+3']);
+    assert.equal(await dialog.locator('[data-file-open]').getAttribute('href'), book.previewUrl);
+    assert.equal(await dialog.locator('a[download]').getAttribute('href'), book.downloadUrl);
+    await dialog.getByRole('button', { name: 'Notes' }).click();
+    await dialog.locator('table[aria-label=Notes]').waitFor();
+    assert.equal(await dialog.locator('thead th').last().textContent(), 'AA');
+    assert.equal(await dialog.locator('tbody td').last().textContent(), '<img src=x onerror=alert(1)>');
+    assert.equal(await dialog.locator('img').count(), 0);
+    assert.match(await dialog.locator('.sheet-note').textContent(), /Partial preview/);
+    assert.ok(await dialog.locator('.sheet-grid').evaluate(el => el.scrollWidth > el.clientWidth && el.getBoundingClientRect().right <= 390));
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    const tab = await page.context().browser().newPage();
+    await tab.goto(base + '/aios/api/session/s_files/file?path=' + encodeURIComponent(workbookName) + '&open=1');
+    await tab.locator('table[aria-label="预算"]').waitFor({ timeout: 6000 });
+    assert.equal(await tab.locator('.workbook').evaluate(el => el.clientHeight === innerHeight), true);
+    await tab.close();
+    for (const bad of [{ bytes: 17 * 1024 ** 2 }, { downloadUrl: 'data:application/octet-stream,broken' }]) {
+      await page.evaluate(meta => window.openPreview(meta), { ...book, ...bad });
+      assert.match(await dialog.locator('[data-file-body]').textContent(), /Download the original/);
+      assert.equal(await dialog.locator('a[download]').count(), 1);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+    }
+  };
   const checkAudioViews = async page => {
     page.setDefaultTimeout(15000);
     await page.goto(`${base}/aios/${listeningRoom.renderUrl}`);
@@ -493,6 +543,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     await page.waitForFunction(() => window.mountPreview);
     await page.evaluate(meta => window.mountPreview(meta), listeningRoom);
     await checkPlayers(page.frameLocator('.file-render-frame'));
+    await checkWorkbook(page);
   };
   const webkitBrowser = await webkit.launch({ headless: true });
   try { await checkAudioViews(await webkitBrowser.newPage()); }

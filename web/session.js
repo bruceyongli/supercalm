@@ -14,7 +14,7 @@ import { cleanFileReference, localFilePath, isFileReference } from './file-refer
 import { terminalFileReferences, installTerminalLinkTaps } from './terminal-file-links.js';
 import { fitTerminalGrid } from './terminal-layout.js';
 import { installTerminalScrolling, terminalScrollMode, terminalHasNativeLatest, terminalLatestVisible } from './terminal-scroll.js';
-import { mountFilePreview } from './file-preview.js';
+import { mountFilePreview, previewWorkbook } from './file-preview.js';
 import { attachmentDraft, captureTransferredFiles, COMPOSER_FILE_LIMIT, missingMediaBytes, previewDescriptor } from './composer-files.js';
 import { installSessionHandoff } from './session-handoff.js';
 import { groupedModelOptions, modelOptionLabel } from './model-select.js';
@@ -785,7 +785,7 @@ $('#scrollback-latest')?.addEventListener('click', () => {
 });
 
 function workspacePreviewable(path) {
-  return /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|md|markdown|html?|svg|pdf|csv|tsv|txt|json|mp4|m4v|mov|webm|ogv|wav|wave|mp3|m4a|aac|ogg|oga|opus|flac|aif|aiff)$/i.test(String(path || ''));
+  return /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|md|markdown|html?|svg|pdf|xlsx|csv|tsv|txt|json|mp4|m4v|mov|webm|ogv|wav|wave|mp3|m4a|aac|ogg|oga|opus|flac|aif|aiff)$/i.test(String(path || ''));
 }
 
 function workspaceStatusLabel(status) {
@@ -3563,6 +3563,11 @@ function openComposerAttachmentDetail(a) {
     if (a.errorCode === 'source-unreadable') return note('Not attached. Copy the image in the source app and paste it into this dialog, or save it to Finder / Files and choose the original.');
     if (!src) return note(a.error || 'Reading file…');
     if (a.previewFailed) return note(a.status === 'ready' ? 'The original is attached, but this browser cannot show a preview.' : 'This browser cannot show a preview.');
+    if (/\.xlsx$/i.test(a.name)) {
+      void previewWorkbook(body, a.previewUrl, a.size, preview.signal,
+        () => !preview.signal.aborted && shown === state && body.isConnected);
+      return;
+    }
     if (a.kind === 'text') {
       const pre = document.createElement('pre'); pre.className = 'asset-detail-text';
       pre.textContent = a.detailText ?? 'Reading text…'; if (pre.textContent === '') pre.textContent = 'Empty file';

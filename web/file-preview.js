@@ -1,3 +1,4 @@
+import { zipDirectory } from './zip-directory.js';
 import { glyph } from './workspace-ui.js';
 import { escapeHtml, renderMarkdown } from './common.js';
 
@@ -11,23 +12,22 @@ async function zipListing(meta, signal) {
     return null;
   }
   const data = new DataView(await response.arrayBuffer());
-  const u16 = at => data.getUint16(at, true), u32 = at => data.getUint32(at, true);
-  let end = data.byteLength - 22;
-  while (end >= 0 && (u32(end) !== 0x06054b50 || end + 22 + u16(end + 20) !== data.byteLength)) end--;
-  if (end < 0 || u32(end + 4) !== 0) return null;
-  const count = u16(end + 10);
-  let pos = u32(end + 16) - start;
-  if (pos < 0 || pos + u32(end + 12) !== end || count === 65535) return null;
-  const names = [], decoder = new TextDecoder();
-  for (let i = 0; i < Math.min(count, 200); i++) {
-    if (pos + 46 > end || u32(pos) !== 0x02014b50) return null;
-    const length = u16(pos + 28), name = pos + 46;
-    pos = name + length + u16(pos + 30) + u16(pos + 32);
-    if (pos > end) return null;
-    names.push(decoder.decode(new Uint8Array(data.buffer, name, length)));
-  }
+  const directory = zipDirectory(data, start, 200);
+  if (!directory) return null;
+  const { count, entries } = directory;
+  const names = entries.map(entry => entry.name);
   if (count > names.length) names.push(`… ${count - names.length} more`);
   return [`ZIP · ${count} ${count === 1 ? 'entry' : 'entries'}`, '', ...names].join('\n');
+}
+
+export async function previewWorkbook(body, url, bytes, signal, current) {
+  body.innerHTML = '<div class="asset-detail-file" role="status">Reading workbook…</div>';
+  try {
+    const { showWorkbook } = await import('./workbook-preview.js');
+    if (current()) await showWorkbook(body, url, bytes, signal, current);
+  } catch {
+    if (current()) body.firstChild.textContent = 'Workbook preview unavailable. Download the original to open it in Excel.';
+  }
 }
 
 // Shared by clicked report/terminal links and the Files/Preview workspaces.
@@ -41,7 +41,8 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, a
     ).join('') || 'No shared files in this folder.') + '</div>';
     return;
   }
-  const textFile = !meta.binary && (Boolean(meta.renderUrl) || !['image', 'video', 'audio', 'pdf'].includes(meta.contentKind));
+  const workbook = /\.xlsx$/i.test(meta.name || meta.path);
+  const textFile = !workbook && !meta.binary && (Boolean(meta.renderUrl) || !['image', 'video', 'audio', 'pdf'].includes(meta.contentKind));
   const markdown = textFile && /\.(md|markdown)$/i.test(meta.path);
   const rendered = textFile && (meta.renderUrl ? meta.renderInline !== false : markdown);
   let mode = rendered ? 'rendered' : 'source', revision = 0, textPromise;
@@ -50,7 +51,7 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, a
     if (!r.ok) throw new Error(`Could not load source (HTTP ${r.status})`);
     return r.text();
   }).catch(error => { textPromise = null; throw error; });
-  const openUrl = meta.renderUrl || meta.viewUrl;
+  const openUrl = meta.previewUrl || meta.renderUrl || meta.viewUrl;
   const control = (name, icon, attributes, link = false) => {
     const tag = link ? 'a' : 'button';
     const style = actions ? '' : ' class="btn ghost sm"';
@@ -63,7 +64,7 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, a
     rendered && control('Rendered', 'eye', 'type="button" data-file-mode="rendered"'),
     rendered && control('Source', 'code', 'type="button" data-file-mode="source"'),
     textFile && control('Copy source', 'copy', 'type="button" data-file-copy'),
-    control(meta.renderUrl ? 'Open rendered' : 'Open tab', 'external',
+    (!workbook || meta.previewUrl) && control(meta.renderUrl ? 'Open rendered' : 'Open tab', 'external',
       `data-file-open href="${escapeHtml(openUrl)}" target="_blank" rel="noopener noreferrer"`, true),
     control('Download', 'download', `href="${escapeHtml(meta.downloadUrl)}" download`, true),
     meta.renderUrl && /\.html?$/i.test(meta.path) && control('Download ZIP', null, `href="${escapeHtml(meta.renderUrl)}?zip=1" download`, true),
@@ -87,6 +88,7 @@ export function mountFilePreview(host, meta, { signal, isCurrent = () => true, a
     if (meta.contentKind === 'image') { body.innerHTML = `<img class="asset-detail-image" src="${escapeHtml(meta.viewUrl)}" alt="${escapeHtml(meta.path)}">`; return; }
     if (meta.contentKind === 'video') { body.innerHTML = `<video class="asset-detail-video" controls playsinline preload="metadata" src="${escapeHtml(meta.viewUrl)}"></video>`; return; }
     if (meta.contentKind === 'audio') { body.innerHTML = `<audio class="asset-detail-audio" controls preload="metadata" aria-label="${escapeHtml(meta.name || meta.path)}" src="${escapeHtml(meta.viewUrl)}"></audio>`; return; }
+    if (workbook) return previewWorkbook(body, meta.downloadUrl, meta.bytes, signal, current);
     if (meta.binary && /\.zip$/i.test(meta.path)) {
       body.innerHTML = '<div class="workspace-empty">Reading ZIP contents…</div>';
       const listing = await zipListing(meta, signal).catch(() => null);

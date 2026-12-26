@@ -296,6 +296,7 @@ const ATTACHMENT_CONTENT_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
   '.csv': 'text/csv; charset=utf-8',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.md': 'text/markdown; charset=utf-8',
   '.mp4': 'video/mp4',
   '.m4v': 'video/mp4',
@@ -4168,9 +4169,11 @@ route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
   const isPdf = ext === '.pdf';
   const viewBase = `api/session/${encodeURIComponent(sid)}/file?path=${encodeURIComponent(rel)}`;
 
+  const workbook = ext === '.xlsx';
+  const previewUrl = workbook && 'workbook.html?session=' + encodeURIComponent(sid) + '&path=' + encodeURIComponent(rel);
   if (u.searchParams.get('open') === '1' && !raw) {
     const rendered = renderedFileMeta(sid, file.canonicalTarget || target, st.size);
-    const destination = rendered.renderInline !== false && rendered.renderUrl || `${viewBase}&raw=1`;
+    const destination = previewUrl || rendered.renderInline !== false && rendered.renderUrl || `${viewBase}&raw=1`;
     res.writeHead(303, { location: `/aios/${destination}`, 'cache-control': 'no-store' });
     return res.end();
   }
@@ -4181,6 +4184,7 @@ route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
     else if (isVideo) kind = 'video';
     else if (isAudio) kind = 'audio';
     else if (isPdf) kind = 'pdf';
+    else if (workbook) kind = 'spreadsheet';
     else {
       let head;
       try { head = (await storedFileRead(target, file, 8192)).toString('utf8'); }
@@ -4189,7 +4193,8 @@ route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
     }
     return json(res, 200, {
       path: displayPath, rel, name: basename(target),
-      bytes: st.size, mtime: st.mtimeMs, contentKind: kind, binary: kind === 'binary',
+      bytes: st.size, mtime: st.mtimeMs, contentKind: kind, binary: kind === 'binary' || workbook,
+      ...(workbook && { previewUrl }),
       storage: file.archive ? 'archive' : 'local',
       truncated: kind === 'text' && st.size > FILE_VIEW_MAX_BYTES,
       viewUrl: `${viewBase}&raw=1`, downloadUrl: `${viewBase}&raw=1&download=1`,
@@ -4199,11 +4204,11 @@ route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
 
   try {
     const type = FILE_VIEW_CONTENT_TYPES[ext] || (isImg || isVideo || isAudio || isPdf ? 'application/octet-stream' : 'text/plain; charset=utf-8');
-    if (isVideo || isAudio || download) {
+    if (isVideo || isAudio || workbook || download) {
       streamMediaFile(req, res, target, file, {
         'content-type': type,
         'cache-control': 'private, max-age=15',
-        'content-disposition': fileDisposition(basename(target), { download }),
+        'content-disposition': fileDisposition(basename(target), { download: download || workbook }),
       });
       return;
     }
