@@ -15,7 +15,7 @@ import { terminalFileReferences, installTerminalLinkTaps } from './terminal-file
 import { fitTerminalGrid } from './terminal-layout.js';
 import { installTerminalScrolling, terminalScrollMode, terminalHasNativeLatest, terminalLatestVisible } from './terminal-scroll.js';
 import { mountFilePreview } from './file-preview.js';
-import { captureTransferredFiles, COMPOSER_FILE_LIMIT, missingMediaBytes, previewDescriptor } from './composer-files.js';
+import { attachmentDraft, captureTransferredFiles, COMPOSER_FILE_LIMIT, missingMediaBytes, previewDescriptor } from './composer-files.js';
 import { installSessionHandoff } from './session-handoff.js';
 import { groupedModelOptions, modelOptionLabel } from './model-select.js';
 import { installSessionViewportSync } from './session-viewport.js';
@@ -3252,7 +3252,8 @@ const messageBox = $('#message-box');
 const quote = installQuote($('#composer-quote'), id, reply);
 const attachmentBox = $('#attachments');
 const MAX_ATTACHMENTS = 20;
-let attachments = [];
+const fileDraft = attachmentDraft(id, MAX_ATTACHMENTS);
+const attachments = fileDraft.items;
 let sendingAttachments = null;
 let explicitlySkippedFiles = null;
 let attachmentSeq = 0;
@@ -3329,9 +3330,8 @@ function consumeComposerSend(clientMessageId, text, paths, clearText) {
   const skipped = explicitlySkippedFiles?.id === clientMessageId ? explicitlySkippedFiles.ids : null;
   if (skipped) explicitlySkippedFiles = null;
   const consumed = asset => sentPaths.has(asset.path) || skipped?.has(asset.localId);
-  attachments.filter(consumed).forEach(cleanupAttachment);
-  attachments = attachments.filter(asset => !consumed(asset));
-  renderAttachments();
+  for (const asset of attachments.filter(consumed)) removeAttachment(asset);
+  fileDraft.changed();
   persistDraft();
   showComposerNotice('');
   updateSendState();
@@ -3454,12 +3454,15 @@ function syncReplyPlaceholder() {
   autoExpandReply();
 }
 
-function cleanupAttachment(a) {
-  a?.reader?.abort();
-  a?.closeDetail?.();
-  if (a?.previewUrl) URL.revokeObjectURL(a.previewUrl);
+function removeAttachment(a) {
+  const index = attachments.indexOf(a);
+  if (index < 0) return;
+  attachments.splice(index, 1);
+  a.reader.abort();
+  a.closeDetail?.();
+  if (a.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(a.previewUrl);
 }
-_sig.addEventListener('abort', () => attachments.forEach(cleanupAttachment), { once: true });
+_sig.addEventListener('abort', fileDraft.park, { once: true });
 
 function renderAttachments() {
   const visible = attachments.filter(a => !sendingAttachments?.has(a));
@@ -3507,9 +3510,8 @@ function renderAttachments() {
       const chip = btn.closest('[data-attachment-id]');
       const localId = chip?.dataset.attachmentId;
       const a = attachments.find((x) => x.localId === localId);
-      cleanupAttachment(a);
-      attachments = attachments.filter((x) => x.localId !== localId);
-      renderAttachments();
+      removeAttachment(a);
+      fileDraft.changed();
     };
   });
   autoExpandReply();
@@ -3530,8 +3532,7 @@ function openComposerAttachmentDetail(a) {
   choose.onclick = () => picker.click();
   const replaceWith = selected => {
     if (!selected || !attachments.includes(a)) return;
-    cleanupAttachment(a);
-    attachments = attachments.filter(item => item !== a);
+    removeAttachment(a);
     addFiles([selected]);
   };
   picker.onchange = () => replaceWith(picker.files?.[0]);
@@ -3702,24 +3703,22 @@ function fileToDataBase64(file) {
 }
 
 async function uploadAttachment(item, source) {
-  const requestToken = requestScope.capture();
+  const { signal } = item.reader;
   try {
-    const file = source.read ? await source.read({signal:item.reader.signal}) : source;
+    const file = source.read ? await source.read({signal}) : source;
     if (missingMediaBytes(file)) throw Object.assign(new Error('The original file contains no media bytes.'), {code:'source-unreadable'});
     const {name, type, kind, blob} = await previewDescriptor(file);
-    requestScope.guard(requestToken);
-    if (!attachments.includes(item)) return;
+    if (signal.aborted) return;
     Object.assign(item, { name, type, kind, format:fileFormat(name, type), previewUrl:URL.createObjectURL(blob) });
     if (kind === 'text') void fillTextPreview(item, file);
-    renderAttachments(); // local bytes are previewable even while the network is slow or offline
+    fileDraft.paint?.(); // local bytes are previewable even while the network is slow or offline
     item.size = file.size;
     if (file.size > COMPOSER_FILE_LIMIT) {
       throw new Error(`max ${Math.round(COMPOSER_FILE_LIMIT / 1024 / 1024)}MB`);
     }
     const dataBase64 = await fileToDataBase64(file);
-    requestScope.guard(requestToken);
-    if (!attachments.includes(item)) return;
-    const r = await api(`api/session/${requestToken.id}/upload`, {
+    if (signal.aborted) return;
+    const r = await api(`api/session/${encodeURIComponent(id)}/upload`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -3728,33 +3727,32 @@ async function uploadAttachment(item, source) {
         size: file.size,
         data_base64: dataBase64,
       }),
-      signal: requestToken.signal,
+      signal,
     });
-    requestScope.guard(requestToken);
+    if (signal.aborted) return;
     if (!r.attachment?.path) throw new Error('Upload returned no file path');
     Object.assign(item, { path:r.attachment.path, id:r.attachment.id, isImage:r.attachment.isImage ?? kind === 'image', status:'ready', error:'' });
   } catch (e) {
-    if (isSessionAbort(e)) return;
+    if (signal.aborted) return;
     item.status = 'error';
     item.errorCode = typeof e.code === 'string' ? e.code : (['NotFoundError','NotReadableError','NotAllowedError','SecurityError'].includes(e.name) ? 'source-unreadable' : '');
     item.error = e.message || 'upload failed';
   } finally {
-    if (requestScope.isCurrent(requestToken)) renderAttachments();
+    if (!signal.aborted) fileDraft.changed();
   }
 }
 
 async function fillTextPreview(item, file) {
-  const requestToken = requestScope.capture();
+  const { signal } = item.reader;
   try {
     const limit = 600000;
     const text = await file.slice(0, limit).text();
-    requestScope.guard(requestToken);
-    if (!attachments.includes(item)) return;
+    if (signal.aborted) return;
     item.previewText = compactPreviewText(text);
     item.detailText = file.size > limit ? text + '\n\n[truncated for preview]' : text;
-    renderAttachments();
+    fileDraft.paint?.();
   } catch (error) {
-    if (requestScope.isCurrent(requestToken) && attachments.includes(item)) { item.previewFailed = true; renderAttachments(); }
+    if (!signal.aborted) { item.previewFailed = true; fileDraft.paint?.(); }
   }
 }
 
@@ -3785,13 +3783,7 @@ function addFiles(fileList, opts = {}) {
     attachments.push(item);
     uploadAttachment(item, file);
   }
-  renderAttachments();
-}
-
-function clearAttachments() {
-  attachments.forEach(cleanupAttachment);
-  attachments = [];
-  renderAttachments();
+  fileDraft.changed();
 }
 
 function hasFilePayload(e) {
@@ -4193,6 +4185,24 @@ try {
   if (saved && !reply.value) { reply.value = saved; autoExpandReply(); }
 } catch {}
 addEventListener('pagehide', persistDraft, { signal: _sig });
+
+// Rebind only this session's draft. Reuse the original upload receipt, never
+// re-upload a file or trust a persisted preview URL.
+fileDraft.paint = renderAttachments;
+for (const item of attachments) {
+  item.localId = `local-${++attachmentSeq}`;
+  if (item.status !== 'ready' || item.previewUrl) continue;
+  item.previewUrl = `api/session/${encodeURIComponent(id)}/attachment/${encodeURIComponent(item.path.split('/').at(-1))}`;
+  if (item.kind === 'text' && item.detailText == null) {
+    fetch(item.previewUrl, { signal: item.reader.signal }).then(response => {
+      if (!response.ok) throw Error('Preview unavailable');
+      return response.blob();
+    }).then(blob => fillTextPreview(item, blob)).catch(() => {
+      if (!item.reader.signal.aborted) { item.previewFailed = true; fileDraft.paint?.(); }
+    });
+  }
+}
+if (attachments.length) renderAttachments();
 
 // ---- composer parity: Enter-to-send, send-key hint, paste-to-file, saved snippets ----------------
 // Match the muscle memory of the Claude / ChatGPT composers so switching to Supercalm feels seamless.

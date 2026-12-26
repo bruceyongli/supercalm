@@ -34,6 +34,8 @@ try {
   for (const [engine, mobile] of [[chromium,false],[webkit,true]]) {
     const sid = 's_drop_' + engine.name();
     store.createSession({id:sid, project_id:'p_drop', tool:'codex', tmux:'drop_fixture_' + engine.name(), status:'exited', title:'Composer fixture'});
+    const otherSid = sid + '_other';
+    store.createSession({id:otherSid, project_id:'p_drop', tool:'codex', tmux:'other_' + engine.name(), status:'exited', title:'Other draft'});
     browser = await engine.launch({headless:true});
     const page = await browser.newPage({viewport:{width:mobile ? 390 : 1280,height:820}, isMobile:mobile, hasTouch:mobile, serviceWorkers:'block'});
     page.setDefaultTimeout(12000);
@@ -73,7 +75,8 @@ try {
     assert.equal(await page.locator('#send').isDisabled(), true, 'preview before upload acknowledgement');
     if (mobile) await page.locator('.preview-reveal').tap();
     else await page.locator('.preview-content').hover();
-    await page.locator('.asset-detail-close').click(); release();
+    await page.locator('.asset-detail-close').click();
+    release();
     await page.waitForFunction(() => document.querySelectorAll('#attachments .ready').length === 2);
     await reply.fill('Review the attached files.\nKeep the originals.');
     const visibleName = await cards.first().locator('.asset-card-name').evaluate(el => {
@@ -127,7 +130,64 @@ try {
     await page.waitForFunction(name => Array.from(document.querySelectorAll('.story-imgs img')).some(i => i.alt === name && i.naturalWidth === 1),pngName);
     const links = await page.locator('.story-chips a').evaluateAll(els => els.map(a => [a.textContent, new URL(a.href).searchParams.get('path')]));
     for (const a of [first,second]) assert.ok(links.some(([name,path]) => name === a.name && path === a.path));
+    assert.equal(await cards.count(), 0, 'an accepted send clears the persisted files');
     await nativeDrop({page,root,sid,base,uploads:() => uploads});
+    // Keep the slow Story image test above independent of the restored thumbnail cache.
+    const previousUploads = uploads, gate = Promise.withResolvers();
+    await page.route('**/api/session/' + sid + '/upload', async r => { await gate.promise; await r.fallback(); }, { times:2 });
+    await reply.fill('Review the attached files.');
+    await page.locator('#file-input').setInputFiles([
+      { name:pngName, mimeType:'image/png', buffer:Buffer.from(png64, 'base64') },
+      { name:textName, mimeType:'text/markdown', buffer:Buffer.from(contents) },
+    ]);
+    await page.waitForFunction(() => document.querySelectorAll('#attachments .uploading').length === 2);
+    const switchTo = async next => {
+      const old = await reply.elementHandle();
+      await page.evaluate(next => {
+        const link = document.createElement('a');
+        link.href = 'session?id=' + next + '&noresize&desktop=1';
+        document.body.append(link);
+        link.click();
+        link.remove();
+      }, next);
+      await page.waitForFunction(el => !el.isConnected, old);
+      await reply.waitFor();
+    };
+    await switchTo(otherSid);
+    assert.equal(await cards.count(), 0);
+    await reply.fill('Independent draft');
+    await page.locator('#file-input').setInputFiles({ name:'other.txt', mimeType:'text/plain', buffer:Buffer.from('B') });
+    await page.locator('#attachments .ready').waitFor();
+    await switchTo(sid);
+    assert.equal(await reply.inputValue(), 'Review the attached files.');
+    assert.equal(await cards.count(), 2);
+    assert.ok(await page.locator('#send').isDisabled());
+    await switchTo(otherSid);
+    gate.resolve();
+    await page.waitForFunction(sid => JSON.parse(sessionStorage.getItem('aios_draft_files_' + sid)).every(f => f.path), sid);
+    assert.equal(await reply.inputValue(), 'Independent draft');
+    assert.deepEqual(await cards.locator('.asset-card-name').allTextContents(), ['other.txt']);
+    await cards.locator('.attachment-remove').click({force:true});
+    await switchTo(sid);
+    await page.waitForFunction(() => document.querySelector('#attachments img')?.naturalWidth === 1);
+    assert.deepEqual(await cards.locator('.asset-card-name').allTextContents(), [pngName,textName]);
+    await switchTo(otherSid);
+    assert.equal(await cards.count(), 0, 'removed files stay removed');
+    await switchTo(sid);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('#attachments img')?.naturalWidth === 1);
+    await page.waitForFunction(() => document.querySelector('#attachments').textContent.includes('不要改名'));
+    assert.equal(uploads, previousUploads + 2, 'switching or reloading does not upload twice');
+    assert.equal(await reply.inputValue(), 'Review the attached files.');
+    const stored = await page.evaluate(sid => sessionStorage.getItem('aios_draft_files_' + sid), sid);
+    assert.ok(!stored.includes('blob:') && !stored.includes('不要改名') && !stored.includes(png64));
+    await page.locator('#send').click();
+    await page.waitForFunction(sid => !sessionStorage.getItem('aios_draft_files_' + sid), sid);
+    assert.deepEqual(input.attachments.map(item => item.name), [pngName, textName]);
+    assert.equal(input.text, 'Review the attached files.');
+    await switchTo(otherSid);
+    await switchTo(sid);
+    assert.equal(await cards.count(), 0, 'accepted files are not resurrected');
     // Picker/paste share the previewer. Unsupported formats and empty files must never open a blank pane.
     const wav = Buffer.alloc(44 + 1600);
     wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8,4); wav.write('WAVEfmt ',8); wav.writeUInt32LE(16,16);

@@ -174,3 +174,55 @@ export async function previewDescriptor(file) {
   const blobType = kind === 'text' ? 'text/plain' : kind === 'file' ? 'application/octet-stream' : type;
   return { name, type, kind, blob:file.slice(0, file.size, blobType) };
 }
+
+// A draft belongs to a session in this tab, not to the currently mounted view.
+// Switching views parks the live objects (including reads and uploads). Only
+// upload receipts and display metadata are saved for a same-tab page reload.
+const parkedFiles = new Map();
+export function attachmentDraft(sessionId, limit) {
+  const parked = parkedFiles.get(sessionId);
+  if (parked) {
+    parkedFiles.delete(sessionId);
+    return parked;
+  }
+  const key = 'aios_draft_files_' + sessionId;
+  const items = [];
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) || '[]');
+    for (const { id, name, type, size, kind, format, path, isImage, sourceLabel } of saved.slice(0, limit)) {
+      if (!name || typeof name !== 'string') continue;
+      const ready = typeof path === 'string' && path && !['.', '..', ''].includes(path.split('/').at(-1));
+      items.push({
+        id, name, type, size, kind, format, isImage, sourceLabel, reader: new AbortController(),
+        path: ready ? path : '', status: ready ? 'ready' : 'error',
+        error: ready ? '' : 'Upload interrupted. Choose the original file again.',
+      });
+    }
+  } catch {}
+  const draft = {
+    items, paint: null,
+    changed() {
+      try {
+        if (!items.length) sessionStorage.removeItem(key);
+        else sessionStorage.setItem(key, JSON.stringify(items.map(({ id, name, type, size, kind, format, path, isImage, sourceLabel }) =>
+          ({ id, name, type, size, kind, format, path, isImage, sourceLabel }))));
+      } catch {}
+      if (draft.paint) draft.paint();
+      else releasePreviews();
+    },
+    park() {
+      draft.paint = null;
+      for (const item of items) item.closeDetail?.();
+      if (items.length) parkedFiles.set(sessionId, draft);
+      releasePreviews();
+    },
+  };
+  function releasePreviews() {
+    for (const item of items) {
+      if (item.status !== 'ready' || !item.previewUrl?.startsWith('blob:')) continue;
+      URL.revokeObjectURL(item.previewUrl);
+      item.previewUrl = '';
+    }
+  }
+  return draft;
+}
