@@ -92,7 +92,6 @@ export async function startVoiceMode({ focusSessionId = null, source = 'review',
     try {
       const { openAssistant } = await import('./voice-assistant.js');
       if (!controller.signal.aborted) openAssistant({ focusSessionId, reportTs, controller,
-        explain: source === 'session-explain',
         review: (selected, timestamp) => {
           leave();
           const target = focusSessionId && selected;

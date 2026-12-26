@@ -4,7 +4,7 @@ import { omniRequest, omniHttpError } from './omni_client.js';
 export { gatewayConversation, utf8Limit } from './voice_gateway_context.js';
 
 export async function relayOmniConversation(payload, { res, signal, onEvent, emit }) {
-  const decoder = createNativeSpeechDecoder(null);
+  const decoder = createNativeSpeechDecoder(payload.tts_only ? payload.text : null);
   const send = emit || ((event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
   let started = false;
   const response = await omniRequest('POST', '/voice/turns', {

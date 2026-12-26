@@ -3,7 +3,7 @@
 const sessionRead = /^session\/s_[\w-]+(?:\/(?:story(?:\/updates)?|stream|log|timeline|usage|files|input-receipt\/[\w-]+))?$/;
 const sessionWrite = /^session\/s_[\w-]+\/(?:input|type|typing|key|answers|resize|voice-report|brief|upload)$/;
 const voiceRead = /^voice\/(?:state|profile|threads|prepared\/[\w-]+\/audio|input\/sessions\/[\w-]+\/events)$/;
-const voiceWrite = /^voice\/(?:prepare|start|turn|converse|conversation\/(?:progress|cancel)|dismiss|continue|stop|keepalive|input\/sessions(?:\/[\w-]+\/(?:audio|commit))?)$/;
+const voiceWrite = /^voice\/(?:prepare|start|turn|action|converse|conversation\/(?:progress|cancel)|dismiss|continue|stop|keepalive|input\/sessions(?:\/[\w-]+\/(?:audio|commit))?)$/;
 export const uploadLimit = 16 * 1024 * 1024;
 export function allowed(method, path) {
   if (typeof path !== 'string' || path.length > 8192 || !path.startsWith('/aios/api/') || /[#\\\s\x00-\x1f]/.test(path)) return false;

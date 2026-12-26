@@ -36,9 +36,15 @@ export async function omniRequest(method, path, { body, contentType = 'applicati
       const chunks = [];
       res.on('data', chunk => {
         bytes += chunk.length;
-        if (bytes > maxBytes) return req.destroy(new Error('Voice response exceeds limit'));
+        if (bytes > maxBytes) {
+          reject(new Error('Voice response exceeds limit'));
+          return res.destroy();
+        }
         if (onChunk && res.statusCode === 200) {
-          try { onChunk(chunk, res); } catch (error) { req.destroy(error); }
+          // A terminal SSE retry can arrive with the final HTTP chunk. Reject
+          // before closing so a late end/abort cannot replace the retry detail
+          // or emit an unhandled error on an already released keep-alive socket.
+          try { onChunk(chunk, res); } catch (error) { reject(error); res.destroy(); }
         } else chunks.push(chunk);
       });
       res.on('error', reject);

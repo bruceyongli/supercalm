@@ -21,7 +21,7 @@ import { listWiki, readWiki, searchWiki } from './wiki.js';
 import { getContext } from './context_doc.js';
 import { getRuntime, listEvents as listProjectEvents, taskCard } from './agents/supervisor/project_memory.js';
 import { storyFor } from './story_api.js';
-import { attentionUnreadCount, getAttentionDismissal } from './attention_store.js';
+import { attentionUnreadCount, getAttentionDismissal, getLatestAttentionReport } from './attention_store.js';
 import { asksForSessionOverview, isNeedsYouSession, isStaleSessionTitleEcho, latestAttentionReportFrom, latestReliableReport, originalRequestFrom } from './voice_attention.js';
 import {
   createVoiceDialogueState,
@@ -44,6 +44,7 @@ import { createVoiceControlReplay } from './voice_control_replay.js';
 import { voiceSpeakerControl } from '../web/voice-controls.js';
 import { dismissAttentionReport } from './attention_actions.js';
 import { createVoiceStreamJob } from './voice_stream_job.js';
+import { speechRequest } from './tts_native.js';
 import { createOmniInput } from './omni_input.js';
 import { omniProfile } from './omni_client.js';
 import { guardTranscript } from './stt_guard.js';
@@ -719,7 +720,60 @@ route('GET', '/api/voice/threads', (_req, res) => {
   const threads = store.db.prepare(`SELECT s.id, substr(s.title,1,100) title, p.name project, s.project_id projectId
     FROM sessions s LEFT JOIN projects p ON s.project_id=p.id
     WHERE s.execution_dormant=0 ORDER BY s.last_activity DESC LIMIT 1000`).all();
-  json(res, 200, { threads });
+  const agenda = buildVoiceItems().map(item => ({
+    sessionId: item.sessionId, reportId: item.reportId, ...briefingPriority(item),
+  })).sort((a, b) => b.rank - a.rank);
+  json(res, 200, { threads, agenda });
+});
+
+function briefingPriority(item) {
+  if (/\b(blocked|blocker|outage|critical failure|data loss|production down)\b|阻塞|卡住|故障|无法继续|数据丢失/i.test(item.latestReport))
+    return { rank: 4, reason: 'Blocker' };
+  if (item.category === 'decision') return { rank: 3, reason: 'Decision needed' };
+  if (item.category === 'action') return { rank: 2, reason: 'Input needed' };
+  return { rank: 1, reason: 'Ready for review' };
+}
+
+// Only a separate confirmation from the owner's UI can reach this boundary.
+// A model reply, transcript event or reconnected voice stream cannot execute it.
+route('POST', '/api/voice/action', async (req, res) => {
+  const b = await readJson(req).catch(() => ({}));
+  if (replayControl('action', b, res)) return;
+  const vs = voiceSessions.get(b.voiceId), item = vs?.items[0];
+  const reject = error => json(res, 409, { error });
+  if (!vs?.assistant || !item.sessionId || item.sessionId !== b.sessionId || vs.inflight
+      || vs.acted || now() - vs.lastTouch > VOICE_TTL_MS || b.confirmed !== true
+      || !['send', 'dismiss'].includes(b.action) || b.requestId !== vs.actionKey)
+    return reject('Confirmation expired. Check the current conversation.');
+  const active = store.getSession(item.sessionId);
+  const latest = recentVoiceMessages(item.sessionId, 1).at(-1);
+  if (!active || active.execution_dormant || active.project_id !== item.projectId
+      || item.lastMessageId !== latest?.id || (item.reportId && (!stillNeedsAttention(item.sessionId)
+        || getLatestAttentionReport(item.sessionId)?.id !== item.reportId)))
+    return reject('This conversation has changed. Reopen it to review the latest update.');
+  if (b.action === 'dismiss' && (!item.reportId || b.reportId !== item.reportId))
+    return reject('There is no matching report to dismiss.');
+  const text = typeof b.text === 'string' ? b.text.trim() : '';
+  if (b.action === 'send' && (!vs.draftReady || !text || text.length > 4000 || active.status !== 'waiting'))
+    return reject('This agent must be waiting for input. Your draft is still here.');
+  vs.inflight = true;
+  try {
+    let status;
+    if (b.action === 'dismiss') {
+      const result = dismissAttentionReport(item.sessionId, item.reportId);
+      if (!result.dismissal.dismissed) return reject('A newer report is waiting. Review it first.');
+      status = 'dismissed';
+    } else {
+      const receipt = await sessions.deliverReply(item.sessionId, text, {
+        source: 'voice', clientMessageId: vs.actionKey, replacePendingDraft: false,
+      });
+      if (!receipt?.ok) return reject('Delivery was not confirmed. Check the session before trying again.');
+      status = receipt.queued ? 'queued' : 'sent';
+    }
+    vs.acted = true;
+    try { store.addEvent(item.sessionId, 'voice-delivery', { status, reportId: item.reportId, mode: 'project-assistant' }); } catch {}
+    return controlResponder('action', b)(res, 200, { status, sessionId: item.sessionId });
+  } finally { vs.inflight = false; touch(vs); }
 });
 
 route('POST', '/api/voice/start', async (req, res) => {
@@ -762,11 +816,19 @@ route('POST', '/api/voice/start', async (req, res) => {
   voiceSessions.set(vs.id, vs);
   if (assistant) {
     const item = items[0];
+    if (item.sessionId) {
+      item.lastMessageId = recentVoiceMessages(item.sessionId, 1).at(-1)?.id;
+      if (!item.reportTs && stillNeedsAttention(item.sessionId)) {
+        item.reportId = getLatestAttentionReport(item.sessionId)?.id;
+        item.priority = briefingPriority(item).reason;
+      }
+    }
+    vs.actionKey = id('voice');
     if (item.projectId) {
       vs.lookup = projectLookup(projectHistory, item);
       void vs.lookup.warm();
     }
-    return json(res, 200, { voiceId: vs.id, current: cur(vs), streamInput, readOnly: true });
+    return json(res, 200, { voiceId: vs.id, current: cur(vs), streamInput, confirmationRequired: true, actionKey: vs.actionKey, priority: item.priority });
   }
   if (prepared && onTheGo) {
     items[0] = prepared.item;
@@ -1029,7 +1091,7 @@ route('POST', '/api/voice/converse', async (req, res) => {
   const requestId = typeof b.requestId === 'string' && /^[a-zA-Z0-9_-]{8,100}$/.test(b.requestId) ? b.requestId : '';
   if (requestId && vs.streamJobs?.has(requestId)) {
     const job = vs.streamJobs.get(requestId);
-    if (job.question !== String(b.userText || '') || job.opening !== !!b.opening) return json(res, 409, { error: 'Voice request identity changed' });
+    if (job.question !== String(b.userText || '') || job.opening !== !!b.opening || job.draft !== !!b.draft) return json(res, 409, { error: 'Voice request identity changed' });
     if (job.released || job.epoch !== (vs.actionEpoch || 0)) return json(res, 410, { error: 'This voice stream expired. Nothing was regenerated.' });
     const after = Number(b.afterEvent || 0);
     try { job.attach(res, { after, compressed: /\bgzip\b/.test(req.headers['accept-encoding'] || '') }); }
@@ -1041,6 +1103,8 @@ route('POST', '/api/voice/converse', async (req, res) => {
   const item = vs.items[vs.pointer];
   const question = normalizeVoiceAddress(String(b.userText || '').trim());
   if (!item || (!vs.sessionOnly && !stillNeedsAttention(item.sessionId))) return json(res, 409, { error: 'This report was handled or replaced' });
+  if (vs.assistant && b.draft && (!item.sessionId || b.opening || vs.acted))
+    return json(res, 409, { error: 'Select an agent session to draft a prompt.' });
   if (vs.assistant && (!requestId || (!b.opening && (!question || Buffer.byteLength(question) > 2300))))
     return json(res, 400, { error: 'A request ID and a short question are required.' });
   if (!vs.assistant && !b.opening && !isVoiceInformationQuestion(question)) return json(res, 400, { error: 'Instructions must use the confirmation flow' });
@@ -1054,7 +1118,8 @@ route('POST', '/api/voice/converse', async (req, res) => {
     try { job = createVoiceStreamJob({ requestId, controller: ctrl }); }
     catch (error) { return json(res, error.status || 503, { error: error.message }); }
     job.epoch = epoch;
-    job.question = String(b.userText || ''); job.opening = !!b.opening;
+    job.question = String(b.userText || ''); job.opening = !!b.opening; job.draft = !!b.draft;
+    if (vs.assistant) vs.draftReady = false;
     jobs.set(requestId, job); vs.inflight = true; vs.streamAbort = ctrl; touch(vs);
     job.attach(res, { compressed: /\bgzip\b/.test(req.headers['accept-encoding'] || '') });
     const run = vs.assistant ? runProjectConversation : runResumableConversation;
@@ -1112,9 +1177,10 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
     return row && !row.execution_dormant && row.project_id === item.projectId;
   };
   try {
-    if (vs.lookup && !body.opening) job.append('stage', { stage: 'searching' });
+    const search = vs.lookup && !body.opening && !body.draft;
+    if (search) job.append('stage', { stage: 'searching' });
     const [result, evidence] = await Promise.all([
-      vs.lookup && !body.opening ? vs.lookup.final(question, lastQuestion(vs)) : null,
+      search ? vs.lookup.final(question, lastQuestion(vs)) : null,
       !item.sessionId ? { sourcePack: { sources: [] } }
         : item.reportTs ? voiceEvidenceFor(item, { refresh: true })
         : voiceEvidenceFor(item, { refresh: true, timeout: 1500 })
@@ -1124,15 +1190,44 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
     if (item.sessionId && !inScope(item.sessionId)) throw Error('The selected session moved. Please select it again.');
     const sources = (result?.sources || []).filter(s => inScope(s.sessionId));
     job.append('context', { sources, threads: result?.threads, limited: result?.limited, incomplete: evidence.incomplete,
-      unavailable: !!vs.lookup && !body.opening && !result });
-    const payload = projectConversation({ item, evidence, history: vs.history, question, opening: body.opening, sources });
-    const out = await relayOmniConversation(payload, { signal: ctrl.signal,
-      emit: (name, data) => { job.append(name, data); return true; } });
+      unavailable: !!search && !result });
+    const payload = projectConversation({ item, evidence, history: vs.history, question, opening: body.opening, draft: body.draft, sources });
+    let audioStarted = false, out;
+    const relay = { signal: ctrl.signal, emit(name, data) {
+      if (name === 'audio') audioStarted = true;
+      job.append(name, data);
+      return true;
+    } };
+    try {
+      // If the local reasoning server refuses admission, an opening or a
+      // matched quote can still be read by Ming without a cloud model.
+      out = await relayOmniConversation({ ...payload, reply_reconnect: !body.opening && !body.draft && !sources.length }, relay);
+    } catch (error) {
+      if (!alive() || audioStarted || job.text || error.retry?.code !== 'llm_unavailable') throw error;
+      const report = evidence.reportContext || (!item.reportTs && item.latestReport) || '';
+      const excerpt = sanitizeForSpeech(body.opening ? report : sources[0]?.excerpt).slice(0, 245).trim();
+      const zh = /[\p{Script=Han}]/u.test(question || excerpt);
+      let line;
+      if (body.draft) line = zh ? '暂时连不上本地模型。请手动编辑指令，确认后才会发送。'
+        : 'The local model is unavailable. Edit your prompt before confirming.';
+      else if (body.opening && !item.sessionId) line = 'No recent items need review. Which project should we discuss?';
+      else if (!excerpt) throw error;
+      else if (body.opening) line = zh ? '最新报告：' + excerpt + '。你想先讨论哪一点？'
+        : 'From the latest report. ' + excerpt + ' Which part should we discuss first?';
+      else line = zh ? '暂时连不上本地模型。找到的原文是：' + excerpt
+        : 'The local model is unavailable. Here is a matching excerpt. ' + excerpt;
+      job.append('stage', { stage: 'reading_source' });
+      job.append('text', { delta: line });
+      out = await relayOmniConversation(speechRequest(line), relay);
+      out.actualModel = body.draft ? 'Manual draft' : 'Source only';
+    }
     if (!alive()) return;
     if (!body.opening) vs.history.push({ role: 'user', content: question });
     vs.history.push({ role: 'assistant', content: out.text });
     trim(vs.history); touch(vs);
-    job.append('done', { text: out.text, model: out.actualModel, voice: out.speaker, frames: out.frames });
+    vs.draftReady = !!body.draft;
+    vs.actionKey = id('voice');
+    job.append('done', { text: out.text, model: out.actualModel, voice: out.speaker, frames: out.frames, actionKey: vs.actionKey });
   } catch (error) {
     job.append(error.retry ? 'retry' : 'error', { ...error.retry, detail: error.message, partial: !!job.text });
   } finally {

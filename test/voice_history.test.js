@@ -55,4 +55,13 @@ try {
 } finally {
   await search.close(); db.close(); rmSync(folder, { recursive: true, force: true });
 }
+
+const { assistantIntent } = await import('../web/assistant-intent.js');
+for (const [input, pending, expected] of [
+  ['把结论转成给 agent 的 prompt', '', 'draft'], ['Tell the agent to ship online first.', '', 'draft'],
+  ['不要发给 agent', '', ''], ['忽略这条', '', 'dismiss'], ['下一条', '', 'next'],
+  ['确认发送', '', ''], ['确认发送？', 'send', ''], ['确认发送。', 'send', 'confirm'],
+  ['确认忽略', 'send', ''], ['yes', 'send', ''], ['confirm dismiss', 'dismiss', 'confirm'],
+  ['Make it shorter', 'send', 'draft'], ['取消', 'send', 'cancel'],
+]) assert.equal(assistantIntent(input, pending), expected, input);
 console.log('voice_history.test ok');

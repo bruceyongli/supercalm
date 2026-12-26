@@ -116,6 +116,11 @@ const spark = httpServer(async (req, res) => {
       text: body.text, voice: body.voice, ttsOnly: body.tts_only });
     const behavior = conversationBehavior;
     if (behavior?.busy) { res.writeHead(429); res.end('{}'); return; }
+    if (behavior?.unavailable) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('event: retry\ndata: {"code":"llm_unavailable","retry_after_ms":15000}\n\n');
+      return;
+    }
     res.on('close', () => { if (behavior) { behavior.closed = true; behavior.release?.(); } });
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const frame = { index: 0, audio: Buffer.alloc(88200).toString('base64'), model: NATIVE_TTS_MODEL,
@@ -600,52 +605,105 @@ try {
   store.updateSession('s_related', { title: 'Design decisions' });
   store.addMessage('s_related', 'out', 'agent', 'The Juniper panel uses graphite with a mint accent.');
   const project = (await postVoice('start', { source: 'project-assistant', focusSessionId: 's_voice_fixture' })).body;
-  assert.equal(project.readOnly, true);
+  assert.equal(project.confirmationRequired, true);
+  assert.equal((await postVoice('action', { voiceId: project.voiceId, sessionId: 's_voice_fixture',
+    action: 'send', confirmed: true, text: 'No draft was generated', requestId: project.actionKey })).status, 409);
   for (const path of ['turn', 'continue', 'dismiss']) {
     assert.equal((await postVoice(path, { voiceId: project.voiceId, userText: 'Send it now' })).status, 409);
   }
   await postVoice('stop', { voiceId: project.voiceId });
+  const target = 's_briefing', log = join(scratch, 'agent.ndjson');
+  assert.equal(spawnSync(wrapper, ['new-session', '-d', '-s', target, '-x', '100', '-y', '30',
+    process.execPath, join(process.cwd(), 'test/fixtures/submit_agent_tui.mjs'), log, 'normal', 'codex'],
+    { stdio: 'ignore' }).status, 0);
+  store.createSession({ id: target, project_id: 'p_voice_fixture', tool: 'codex', tmux: target, status: 'waiting' });
+  store.updateSession(target, { title: 'Launch plan', category: 'decision' });
+  store.addMessage(target, 'out', 'agent', 'Release blocked. Should we use the Juniper palette?');
   const assistant = await browser.newPage({ viewport: { width: 1280, height: 820 } });
-  assistant.setDefaultTimeout(8500);
+  assistant.setDefaultTimeout(10000);
+  let actionRequest;
+  assistant.on('request', r => { if (r.url().endsWith('/voice/action')) actionRequest = r.postDataJSON(); });
   assistant.on('pageerror', error => console.log('assistant browser error', error.message));
   await assistant.goto(base + '?desktop=1', { waitUntil: 'domcontentloaded' });
   await assistant.locator('#dk-voice').click();
   const dialog = assistant.locator('dialog.va');
-  await dialog.locator('#va-thread').selectOption('s_voice_fixture');
+
   await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Ready when you are');
-  assert.equal(await dialog.locator('article').count(), 0, 'no microphone or generation on manual open');
+  assert.equal(await dialog.locator('#va-thread').inputValue(), target, 'a new blocker outranks older routine reviews');
+  assert.equal(await dialog.locator('[data-priority]').innerText(), 'Blocker');
+  assert.equal(await dialog.locator('article[data-author=Omni]').count(), 1, 'assistant speaks first');
+  assert.equal(await dialog.locator('article[data-author=You]').count(), 0);
   const shot = async name => {
     if (process.env.AIOS_VOICE_VISUAL_DIR) await dialog.screenshot({ path: join(process.env.AIOS_VOICE_VISUAL_DIR, name + '.png') });
   };
   await shot('va-ready');
-  await dialog.locator('textarea').fill('What was the Juniper decision?');
-  await dialog.locator('textarea').press('Enter');
+  await dialog.locator('form textarea').fill('What was the Juniper decision?');
+  await dialog.locator('form textarea').press('Enter');
   await dialog.locator('article details summary').first().click();
   assert.match(await dialog.locator('details').first().innerText(), /graphite with a mint/);
   assert.ok(trace.some(row => row.projectHistory && row.route === 'local-only'));
-  await dialog.locator('article[data-author=Omni] > small').waitFor();
-  assert.match(await dialog.locator('article[data-author=Omni]').innerText(), /graphite for the Juniper panel/);
+  await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Ready when you are');
+  assert.match(await dialog.locator('article[data-author=Omni]').last().innerText(), /graphite for the Juniper panel/);
   assert.equal(await dialog.locator('article[data-author=You]').count(), 1);
   await shot('va-answer');
   await assistant.setViewportSize({ width: 390, height: 844 });
   await assistant.waitForTimeout(350);
   await shot('va-narrow');
   assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await dialog.locator('[data-prompt]').click();
+  await dialog.locator('[data-confirm]').waitFor();
+  await shot('va-draft');
+  const message = 'Apply the Juniper palette to the dashboard only.';
+  await dialog.locator('.va-decide textarea').fill(message);
+  assert.equal(store.messagesFor(target).filter(row => row.direction === 'in').length, 0);
+  await dialog.locator('[data-confirm]').click();
+  await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Sent to agent');
+  assert.equal((await postVoice('action', actionRequest)).body.status, 'sent', 'lost acknowledgments replay the original receipt');
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').map(row => JSON.parse(row)).filter(r => r.event === 'accepted').map(r => r.text), [message]);
+  await dialog.locator('[data-next]').click();
+  await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Ready when you are');
+  assert.equal(await dialog.locator('#va-thread').inputValue(), 's_dismiss_second');
+  await dialog.locator('[data-dismiss]').click();
+  await dialog.locator('[data-cancel]').click();
+  assert.equal(store.messagesFor('s_dismiss_second').at(-1).read_at, null);
+  await dialog.locator('form textarea').fill('忽略这条');
+  await dialog.locator('form textarea').press('Enter');
+  await dialog.locator('[data-confirm]').waitFor();
+  await shot('va-dismiss');
+  await dialog.locator('form textarea').fill('确认忽略');
+  await dialog.locator('form textarea').press('Enter');
+  await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Report dismissed');
+  assert.equal(store.getSession('s_dismiss_second').status, 'waiting');
+  assert.equal(store.messagesFor('s_dismiss_second').filter(row => row.direction === 'in').length, 0);
   await dialog.locator('[data-clear]').click();
   await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Ready when you are');
   assert.equal(await dialog.locator('article').count(), 0);
   await shot('va-narrow-ready');
   await dialog.locator('#va-thread').selectOption('');
   await assistant.waitForFunction(() => document.querySelector('.va [data-status]')?.textContent.includes('without project history'));
-  await dialog.locator('textarea').fill('What was the Juniper decision?');
-  await dialog.locator('textarea').press('Enter');
-  await dialog.locator('article[data-author=Omni] > small').waitFor();
+  await dialog.locator('form textarea').fill('What was the Juniper decision?');
+  await dialog.locator('form textarea').press('Enter');
+  await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Ready when you are');
   assert.equal(await dialog.locator('details').count(), 0);
   assert.equal(trace.findLast(row => row.event === 'live-conversation').projectHistory, false);
   assert.equal(trace.findLast(row => row.event === 'live-conversation').route, 'local-only');
   await dialog.locator('[data-close]').click();
   assert.equal(await dialog.count(), 0);
   assert.equal(store.messagesFor('s_voice_fixture').filter(row => row.direction === 'in').length, inboundBefore);
+  const stale = (await postVoice('start', { source: 'project-assistant', focusSessionId: 's_dismiss_second' })).body;
+  store.addMessage('s_dismiss_second', 'out', 'agent', 'A new question must not be dismissed.');
+  assert.equal((await postVoice('action', { voiceId: stale.voiceId, sessionId: 's_dismiss_second', action: 'dismiss',
+    requestId: stale.actionKey, confirmed: true, reportId: newer.id })).status, 409);
+  assert.equal(store.messagesFor('s_dismiss_second').at(-1).read_at, null);
+  conversationBehavior = { unavailable: true };
+  const sourceOnly = await fetch(base + 'api/voice/converse', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ voiceId: stale.voiceId, requestId: 'source-only-read', userText: 'Juniper' }) });
+  const events = (await sourceOnly.text()).split('\n\n').filter(row => row.includes('event: done'));
+  assert.equal(events.length, 1);
+  assert.match(events[0], /Source only/);
+  assert.match(events[0], /Juniper/);
+  conversationBehavior = null;
+  await postVoice('stop', { voiceId: stale.voiceId });
   await assistant.close();
   await browser.close(); browser = null;
   console.log('voice_ready_flow_browser.test ok');

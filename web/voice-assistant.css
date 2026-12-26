@@ -100,3 +100,34 @@ dialog.va form textarea { background:transparent; box-shadow:none; border:none; 
   .va-level { display:none }
   .va .va-scope { padding-bottom:5px }
 }
+.va-topic,.va-tools,.va-decide>div { display:flex; align-items:center; gap:10px; flex:none }
+.va-topic { padding:0 24px 10px; min-height:38px; font-size:13px }
+.va-topic [data-priority] { color:var(--va-accent); flex:none }
+.va-topic [data-topic],.va-decide b { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.va-topic button { margin-left:auto; flex:none }
+.va-tools { justify-content:flex-start; gap:6px; margin-top:5px }
+.va-tools [data-prompt],.va-topic button { color:var(--va-accent) }
+.va-tools button { background:#1c272d }
+.va-decide { background:#1b292f; padding:12px 14px; border-radius:12px; margin:7px 0; max-height:39dvh; overflow:auto; flex:none }
+.va-decide b { display:block; font-size:13px; color:var(--va-accent); margin-bottom:6px }
+.va-decide textarea { width:100%; background:#121c22; padding:9px; min-height:80px; max-height:23dvh; field-sizing:content; resize:vertical; border-radius:7px; line-height:1.45; margin:3px 0 }
+.va-decide>div { justify-content:flex-end; margin-top:6px }
+.va-decide [data-confirm] { background:var(--va-accent); color:#102424; font-weight:600 }
+.va-decide [data-confirm]:enabled:hover { background:#afe5dd; color:#102424 }
+.va-chat:has(.va-decide:not([hidden])) .va-metrics { display:none }
+.va footer { padding:9px 14px }
+@media(max-width:720px), (max-height:560px) {
+  .va-topic { padding:0 14px 6px; min-height:30px; font-size:12px; gap:6px }
+  .va-topic button { padding:2px; min-height:30px }
+  .va .va-scope select { max-width:80% }
+  .va-decide { padding:9px; margin:4px 0 8px }
+  .va-decide textarea { font-size:16px }
+  .va .va-actions { grid-template-columns:1.5fr 1fr .8fr }
+  dialog.va footer,.va .va-metrics { display:none }
+  .va form { margin-top:7px }
+  .va-controls { padding:8px 14px }
+}
+@media(max-height:610px) {
+  .va:has(.va-decide:not([hidden])) .va-controls { display:none }
+  .va-decide { max-height:44dvh }
+}
