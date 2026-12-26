@@ -4193,13 +4193,14 @@ for (const item of attachments) {
   item.localId = `local-${++attachmentSeq}`;
   if (item.status !== 'ready' || item.previewUrl) continue;
   item.previewUrl = `api/session/${encodeURIComponent(id)}/attachment/${encodeURIComponent(item.path.split('/').at(-1))}`;
-  if (item.kind === 'text' && item.detailText == null) {
+  if (item.kind === 'text' && item.detailText == null && !item.loadingPreview) {
+    item.loadingPreview = true;
     fetch(item.previewUrl, { signal: item.reader.signal }).then(response => {
       if (!response.ok) throw Error('Preview unavailable');
       return response.blob();
     }).then(blob => fillTextPreview(item, blob)).catch(() => {
       if (!item.reader.signal.aborted) { item.previewFailed = true; fileDraft.paint?.(); }
-    });
+    }).finally(() => { item.loadingPreview = false; });
   }
 }
 if (attachments.length) renderAttachments();

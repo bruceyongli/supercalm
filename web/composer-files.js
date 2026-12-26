@@ -206,7 +206,10 @@ export function attachmentDraft(sessionId, limit) {
         if (!items.length) sessionStorage.removeItem(key);
         else sessionStorage.setItem(key, JSON.stringify(items.map(({ id, name, type, size, kind, format, path, isImage, sourceLabel }) =>
           ({ id, name, type, size, kind, format, path, isImage, sourceLabel }))));
-      } catch {}
+      } catch {
+        // Do not resurrect an earlier draft after a quota failure.
+        try { sessionStorage.removeItem(key); } catch {}
+      }
       if (draft.paint) draft.paint();
       else releasePreviews();
     },
@@ -219,9 +222,12 @@ export function attachmentDraft(sessionId, limit) {
   };
   function releasePreviews() {
     for (const item of items) {
-      if (item.status !== 'ready' || !item.previewUrl?.startsWith('blob:')) continue;
-      URL.revokeObjectURL(item.previewUrl);
+      if (item.status !== 'ready') continue;
+      if (item.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
+      // Rebuild the preview from the receipt on return, including after a
+      // transient network error. Keep successful text previews in memory.
       item.previewUrl = '';
+      item.previewFailed = false;
     }
   }
   return draft;

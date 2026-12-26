@@ -174,8 +174,14 @@ try {
     await switchTo(otherSid);
     assert.equal(await cards.count(), 0, 'removed files stay removed');
     await switchTo(sid);
+    // A failed preview on reload must not erase the existing upload or
+    // permanently break its preview after reconnecting.
+    await page.route('**/api/session/' + sid + '/attachment/*.md', r => r.abort(), { times:1 });
     await page.reload();
     await page.waitForFunction(() => document.querySelector('#attachments img')?.naturalWidth === 1);
+    await page.waitForFunction(() => document.querySelector('#attachments').textContent.includes('Attached · no preview'));
+    await switchTo(otherSid);
+    await switchTo(sid);
     await page.waitForFunction(() => document.querySelector('#attachments').textContent.includes('不要改名'));
     assert.equal(uploads, previousUploads + 2, 'switching or reloading does not upload twice');
     assert.equal(await reply.inputValue(), 'Review the attached files.');
