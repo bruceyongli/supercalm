@@ -28,6 +28,7 @@ dialog.va::backdrop { background:#04080bb8; backdrop-filter:blur(5px) }
 .va [data-receipt] { color:var(--accent); padding-top:8px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 .va-feed { flex:1; min-height:0; overflow:auto; padding:5px 8px 8px 0; overscroll-behavior:contain; word-break:break-word }
 .va-feed article { display:block; padding:14px 0 7px; border:0; background:none }
+.va-feed mark { background:#9dd3c61a; color:inherit; border-radius:3px }
 .va-feed article b { font-size:12px; color:var(--accent); font-weight:600 }
 .va-feed article[data-author=You] b { color:#b8c2ce }
 .va-feed article>p { white-space:pre-wrap; font-size:16px; line-height:1.6; margin:4px 0 }
@@ -130,3 +131,25 @@ dialog.va form textarea { background:transparent; box-shadow:none; border:none; 
 .va-history b { display:block; font-size:12px; margin-top:18px; color:var(--accent); overflow-wrap:anywhere }
 .va-history p { margin-top:4px; white-space:pre-wrap }
 @media(max-width:420px) { .va header strong svg { display:none } .va header strong { font-size:14px } }
+
+dialog.va.va-call {
+  width:min(432px,calc(100vw - 32px)); height:fit-content;
+  max-height:calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  padding:0 clamp(16px,5vw,24px) 20px; border-radius:18px; overflow:auto;
+}
+.va.va-call header { padding:19px 0 15px; border-bottom:1px solid var(--line); gap:8px; flex-wrap:wrap }
+.va-call header span { color:var(--accent); font-size:12px }
+.va-call h2:focus { outline:none }
+.va-call h2 { color:inherit; font-size:23px; line-height:1.3; font-weight:600; letter-spacing:-.45px; overflow-wrap:anywhere; margin:20px 0 7px }
+.va-call p,.va-call h2 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; flex:none }
+.va-call p { color:#c7d1d6; font-size:15px; line-height:1.6; -webkit-line-clamp:4 }
+.va.va-call footer { padding:0; margin:23px 0 10px; border:0; gap:10px; background:none }
+.va-call footer button { flex:1; min-height:44px; font-size:15px; font-weight:550; background:#222e34 }
+.va-call [data-voice-call-accept] { background:var(--accent); color:#102424 }
+.va-call [data-voice-call-accept]:enabled:hover { background:#b9e7da; color:#102424 }
+.va-call small { text-align:center }
+@media(max-height:430px) {
+  .va-call h2 { margin-top:10px; -webkit-line-clamp:1 }
+  .va-call p { -webkit-line-clamp:2 }
+  .va.va-call footer { margin-top:12px }
+}

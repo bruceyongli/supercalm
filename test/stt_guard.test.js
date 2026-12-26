@@ -58,7 +58,8 @@ assert.match(spark, /language === 'auto' && langs\.length === 1/, 'a single allo
 const common = read('web/common.js');
 assert.match(common, /preferredSttLangs/, 'clients send their allowed dictation languages');
 assert.match(common, /if \(!j\.rejected\) rememberSpeechLanguage/, 'a rejected take cannot poison the recognizer language preference');
-assert.match(read('web/voicemode.js'), /&langs=/, 'voice assistant dictation is language-guarded');
+assert.match(read('web/omni-input.js'), /language: 'auto'/);
+assert.match(read('web/voice-assistant.js'), /voiceTranscriptDisposition\(words/);
 assert.match(read('web/phone.js'), /&langs=/, 'phone dictation is language-guarded');
 
 console.log('stt_guard.test ok');

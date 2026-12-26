@@ -28,6 +28,7 @@ assert.equal(
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const onTheGo = read('web/on-the-go.js');
 const voice = read('web/voicemode.js');
+const assistant = read('web/voice-assistant.js');
 const voiceServer = read('src/voice.js');
 const push = read('src/push.js');
 const sw = read('web/sw.js');
@@ -43,7 +44,7 @@ assert.match(onTheGo, /if \(!enabled && !pendingFocus\) markAnnounced\(currentNe
   'a normal launch baselines old work, while an enabled device can discover an unseen report after reload');
 assert.match(onTheGo, /document\.hidden/, 'foreground speech never pretends to run from a suspended page');
 assert.match(voice, /prepareVoiceMode[\s\S]*getUserMedia/, 'the enable tap primes microphone permission');
-assert.match(voice, /focusSessionId, source/, 'the focused on-the-go report reaches the voice start API');
+assert.match(assistant, /source: 'project-assistant', focusSessionId: selected/, 'the focused on-the-go report reaches the voice start API');
 assert.match(voiceServer, /a\.id === focusSessionId/, 'the newly announced project is presented before the older queue');
 assert.match(push, /sub\.aios\?\.onTheGo/, 'push delivery honors each device preference');
 assert.match(push, /onTheGoUrl: `\.\/\?on-the-go=1&focus=/, 'background notifications deep-link back to focused voice');
@@ -64,45 +65,20 @@ assert.match(phone, /data-voice-update-style="call"[\s\S]*data-voice-update-styl
 assert.match(phone, /observeOnTheGoNeeds\(phoneNeeds\(\)\)/, 'phone SSE/home updates feed the on-the-go coordinator');
 assert.match(phone, /setOnTheGoVoiceAdapter[\s\S]*startVoiceMode\(options\)/,
   'iPhone and PWA capture use the shared Voice Assistant, not a second recorder');
-assert.match(voice, /microphoneConstraints[\s\S]*noiseSuppression/,
-  'the shared capture path requests platform noise suppression before semantic filtering');
-assert.match(voice, /threshold = VOICE_CAPTURE_DEFAULTS\.threshold[\s\S]*!spoke/,
-  'every device uses the same speech threshold and stops quiet capture');
-assert.match(voice, /onSegment: focusSpokenSegment/, 'sentence progress updates only the shared spoken line');
-assert.doesNotMatch(phone, /voiceLoop|paintVoiceSegment|phoneVoiceConstraints/,
-  'phone cannot reintroduce an independent recorder or full-page synchronization');
-assert.match(voice, /vm-ongo/, 'manual and proactive conversations share the compact responsive presentation');
-assert.match(voice, /BRIEFING/, 'the first pass is labeled as a briefing instead of generic reading');
-assert.match(voice, /SOURCE-GROUNDED RESPONSE/, 'follow-up turns identify source-grounded conversation');
-assert.match(voice, /ongo-sources/, 'approved report documents are visible without exposing file paths');
-assert.match(voice, /YOUR LAST RESPONSE/, 'the operator transcript remains a first-class part of the conversation');
-assert.match(voice, /Ask a follow-up or give feedback naturally/,
-  'proactive reports continue as a normal Voice Assistant conversation');
-assert.match(voice, /api\/transcribe\?language=auto&polish=false/,
-  'use pure STT for session feedback before the separate intent confirmation flow');
-assert.match(voice, /voiceSpeakerControl\(heard\) \? heard/,
-  'exact assistant settings bypass redundant transcription, not general project feedback');
-assert.match(voice, /markIgnoredSpeech\(state\.ignoredReason\)/,
-  'nearby or silent speech is visibly ignored instead of becoming a response');
-assert.match(voice, /isClearVoiceInterruption[\s\S]*createLiveSpeechRecognizer[\s\S]*allowInterruption/,
-  'desktop Voice Assistant listens for a clear question or correction while it is speaking');
-assert.match(voice, /voiceTranscriptDisposition\(text, \{ spoken: lastSpoken \}\)/,
-  'all devices use the shared transcript-quality boundary');
-assert.doesNotMatch(phone, /silentTurns\s*>=\s*3/,
-  'phone silence never closes an active Voice Assistant conversation');
-assert.match(voice, /api\/voice\/keepalive/,
-  'the shared client keeps phone and desktop conversations alive during silence');
-assert.match(voice, /vm-interrupt/, 'desktop and iPad retain a tap-to-interrupt fallback');
-assert.match(voice, /vm-interrupt/, 'the shared phone overlay retains a reachable tap-to-interrupt fallback');
-assert.match(player, /onSegment/, 'the shared TTS stack exposes sentence progress to its presentation');
+assert.match(read('web/omni-input.js'), /noiseSuppression: true/);
+assert.match(voice, /openAssistant\(\{ focusSessionId, reportTs, preparedUpdate, controller \}\)/);
+assert.doesNotMatch(voice, /buildOverlay|recordUntilSilence|SpeechRecognition|vm-ongo/);
+assert.doesNotMatch(phone, /voiceLoop|paintVoiceSegment|phoneVoiceConstraints/);
+assert.match(assistant, /listenOmni\([\s\S]*beforeRecognition/);
+assert.match(assistant, /voiceTranscriptDisposition\(words/);
+assert.match(assistant, /onSegment\([\s\S]*speechTextRange/);
+assert.match(assistant, /data-start[\s\S]*'Interrupt'/);
+assert.match(assistant, /Sent to agent/);
+assert.match(assistant, /feed\.replaceChildren\(empty, \.\.\.saved.lines\)/);
+assert.match(assistant, /showArtifacts\(line, session.artifacts\)/);
+assert.match(assistant, /preparationId: prepared\?\.preparationId/);
 assert.match(player, /seenChunkIds/, 'a repeated streaming chunk cannot replay the report opening');
-assert.doesNotMatch(voice, /ui\.heard\.textContent = ''/,
-  'starting the next spoken turn never erases the operator’s visible response');
-assert.match(voice, /Sent to/, 'the briefing renders a visible per-session delivery receipt');
-assert.match(voice, /ui\.sessionId !== cur\.sessionId[\s\S]*Your words will stay here/,
-  'desktop on-the-go also scopes the visible response to one session');
-assert.match(voiceServer, /I sent \$\{count\}.*feedback message/, 'the shared assistant reports the completed handoff count');
-assert.match(styles, /\.ongo-report/, 'the on-the-go report has its own responsive visual structure');
+assert.doesNotMatch(styles, /\.vm-ongo|\.ongo-report|\.voice-update-call/);
 assert.match(voiceServer, /isNeedsYouSession/, 'the spoken count uses the same unread and undismissed Needs You rule');
 assert.match(voiceServer, /originalRequest/, 'spoken items retain the operator’s original request');
 assert.match(voiceServer, /latestReport/, 'spoken items retain the latest curated report');
@@ -139,7 +115,7 @@ assert.match(dashboard, /Voice updates/, 'the proactive control is named for wha
 assert.match(dashboard, /Voice Assistant/, 'the manual and proactive paths share one assistant identity');
 assert.match(onTheGo, /declineVoiceUpdate[\s\S]*markAnnounced\(currentNeeds\)/,
   'Not now silences the offered snapshot without changing its Needs You state');
-assert.match(styles, /\.voice-update-call[\s\S]*safe-area-inset-bottom/,
+assert.match(read("web/voice-assistant.css"), /\.va-call[\s\S]*safe-area-inset-bottom/,
   'the incoming-call surface fits installed iPhone and iPad PWAs');
 
 console.log('on_the_go.test ok');

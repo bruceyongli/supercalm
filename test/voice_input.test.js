@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { VOICE_CAPTURE_DEFAULTS, voiceTranscriptDisposition } from '../web/voice-input.js';
-
-assert.deepEqual(VOICE_CAPTURE_DEFAULTS, { threshold: 0.045, silenceMs: 1800, graceMs: 8000, minSpeechMs: 500 });
+import { voiceTranscriptDisposition } from '../web/voice-input.js';
 
 for (const fragment of ['I', 'a', 'is', '.', '  ']) {
   assert.equal(voiceTranscriptDisposition(fragment).accepted, false, `${JSON.stringify(fragment)} is not a conversational turn`);

@@ -220,7 +220,7 @@ export function projectIdentityFor(project) {
   return names.slice(0, 2).join('/') || 'adhoc';
 }
 
-export function buildVoiceItems(focusSessionId = '', { onTheGo = false } = {}) {
+export function buildVoiceItems(focusSessionId = '') {
   const live = store
     .listLiveSessions()
     .map(s => ({ ...s, ...questionProjection(s) }))
@@ -252,7 +252,6 @@ export function buildVoiceItems(focusSessionId = '', { onTheGo = false } = {}) {
       summary: latestReport,
       category: s.category || 'review',
       reportId: report?.id || null,
-      onTheGo,
     };
   }).filter(Boolean);
 }
@@ -480,10 +479,6 @@ async function stateContext(vs, userText = '') {
   return lines.join('\n');
 }
 
-// Present the current item with a TEMPLATE (no LLM call). The clean summary was already
-// computed at waiting-time, so we skip the ~1.5s brain round-trip and go straight to TTS —
-// the only remaining wait before speaking is neural generation. (The brain is still used
-// for the conversational REPLIES in brainReply.)
 async function briefFor(it) {
   if (!it) return null;
   if (it._brief) return it._brief;
@@ -534,9 +529,11 @@ export async function prepareVoiceUpdate(sessionId, reportId = null) {
   const key = voiceEpisodeKey(sessionId);
   if (!key) throw Object.assign(new Error('This report no longer needs your attention'), { status: 409 });
   return preparedUpdates.prepare(key, async () => {
-    const item = buildVoiceItems(sessionId, { onTheGo: true }).find(it => it.sessionId === sessionId);
+    const item = buildVoiceItems(sessionId).find(it => it.sessionId === sessionId);
     if (!item || (reportId && Number(reportId) !== item.reportId)) throw Object.assign(new Error('The report has changed'), { status: 409 });
-    const say = await present({ items: [item], pointer: 0, onTheGo: true }, true);
+    const brief = await briefFor(item);
+    const say = brief && speakOnTheGoBrief(brief);
+    if (!say) throw Object.assign(new Error('The briefing is not ready'), { status: 503 });
     const { audio, headers, segments } = await synthesizeSpeech({ text: say, readyOnly: true });
     if (key !== voiceEpisodeKey(sessionId)) throw Object.assign(new Error('This report was handled or replaced while preparing'), { status: 409 });
     return { item, say, audio, headers, segments };
@@ -573,21 +570,14 @@ async function present(vs, greet) {
     const n = vs.items.length;
     const where = it.projectIdentity && it.projectIdentity !== 'adhoc' ? it.projectIdentity : it.tool;
     const lead = vs.sessionOnly ? `${where}.` : greet
-      ? vs.onTheGo
-        ? `New Needs You update.`
-        : `You have ${n} ${n > 1 ? 'items' : 'item'} in Needs You. First up, ${where}.`
-      : vs.onTheGo ? 'Next update.' : `Next, ${where}.`;
+      ? `You have ${n} ${n > 1 ? 'items' : 'item'} in Needs You. First up, ${where}.` : `Next, ${where}.`;
     // A grounded project-lead brief is worth a short pause. The local briefing model normally returns
     // in about 11 seconds; 14 seconds keeps /start inside the client's 30-second bound while avoiding
     // the robotic template on every first presentation.
     const brief = await Promise.race([briefFor(it), new Promise((r) => setTimeout(() => r(null), 14000))]);
     if (brief) {
-      if (vs.onTheGo) {
-        say = `${lead} ${speakOnTheGoBrief(brief)} ${brief.needs ? '' : 'What would you like to do?'}`.trim();
-      } else {
-        say = `${lead} ${speakBrief(brief, { level: 'standard' })} ${brief.needs ? '' : 'What would you like to do?'}`.trim();
-        if (brief.needs && !brief.options?.length) say += ` ${brief.needs}`;
-      }
+      say = `${lead} ${speakBrief(brief, { level: 'standard' })} ${brief.needs ? '' : 'What would you like to do?'}`.trim();
+      if (brief.needs && !brief.options?.length) say += ` ${brief.needs}`;
     } else {
       // The model-backed brief has a strict presentation deadline. If providers are slow, the source
       // evidence normally finished first; use that full current round instead of regressing to the
@@ -601,14 +591,12 @@ async function present(vs, greet) {
       const rawLatest = sanitizeForSpeech(evidence.reportContext || it.latestReport || it.summary).replace(/\s+/g, ' ').trim().replace(/[.!?]+$/, '');
       let latest = stripRoutineProcessEvidence(rawLatest).replace(/\s+/g, ' ').trim().replace(/[.!?]+$/, '')
         || (rawLatest ? 'The report only gave routine release verification, not how the requested issue changed' : '');
-      const requestCap = vs.onTheGo ? 90 : 150;
-      const latestCap = vs.onTheGo ? 120 : 180;
+      const requestCap = 150;
+      const latestCap = 180;
       if (request.length > requestCap) request = request.slice(0, requestCap).replace(/\s+\S*$/, '') + '…';
       if (latest.length > latestCap) latest = latest.slice(0, latestCap).replace(/\s+\S*$/, '') + '…';
       const spokenRequest = request.replace(/^(?:explore|let|make|improve|build|fix|add|allow|create)\b/i, (word) => word.toLowerCase());
-      say = vs.onTheGo
-        ? `${lead} ${spokenRequest ? `The goal was to ${spokenRequest}.` : ''} ${latest ? `Update: ${latest}.` : ''} What would you like the agent to do?`
-        : `${lead} Here's what happened. ${spokenRequest ? `The current goal is to ${spokenRequest}.` : ''} ${latest ? `The latest report says: ${latest}.` : ''} What would you like to do?`;
+      say = `${lead} Here's what happened. ${spokenRequest ? `The current goal is to ${spokenRequest}.` : ''} ${latest ? `The latest report says: ${latest}.` : ''} What would you like to do?`;
     }
   }
   return say;
@@ -815,14 +803,13 @@ route('POST', '/api/voice/start', async (req, res) => {
   const b = await readJson(req).catch(() => ({}));
   const focusSessionId = String(b.focusSessionId || '').slice(0, 80);
   const source = String(b.source || 'manual').slice(0, 40);
-  const onTheGo = source.startsWith('on-the-go');
   const prepared = b.preparationId ? readyUpdate(String(b.preparationId)) : null;
   if (b.preparationId && (!prepared || prepared.item.sessionId !== focusSessionId)) {
     return json(res, 409, { error: 'The prepared report was handled or replaced. No stale update was started.' });
   }
-  const assistant = source === 'project-assistant';
+  const assistant = source === 'project-assistant' || !!prepared;
   const sessionOnly = assistant || source === 'session-explain';
-  let items = sessionOnly ? [] : buildVoiceItems(focusSessionId, { onTheGo });
+  let items = sessionOnly ? [] : buildVoiceItems(focusSessionId);
   if (assistant && !focusSessionId) {
     items = [{ project: 'General', sessionId: null, projectId: null, presentedAt: now() }];
   } else if (sessionOnly) {
@@ -837,7 +824,7 @@ route('POST', '/api/voice/start', async (req, res) => {
   }
   if (!items.length) return json(res, 200, { voiceId: null, say: 'You have nothing waiting right now. All caught up.', done: true, listen: false });
   const config = voiceConfig();
-  const vs = { id: id('v'), items, pointer: 0, history: [], dialogue: createVoiceDialogueState(), onTheGo, sessionOnly, assistant,
+  const vs = { id: id('v'), items, pointer: 0, history: [], dialogue: createVoiceDialogueState(), sessionOnly, assistant,
     realtime: b.realtime === true && config.backend === 'spark' && !config.sparkDisabled
       && getVoiceConfig().tts.primary === 'spark',
     voice: 'auto', createdAt: now(), lastTouch: now() };
@@ -846,6 +833,11 @@ route('POST', '/api/voice/start', async (req, res) => {
   const streamInput = !!(profile?.extensions?.streaming_input?.protocol === 'omni-voice-stream-v1'
     && profile.extensions.streaming_input.modes?.asr_only?.asr_only === true
     && profile.extensions.streaming_input.modes.asr_only.llm_tts === false && profile.asr?.ready);
+  // Recheck after the asynchronous voice profile lookup. A prepared
+  // recording cannot cross a report change or a historical selection.
+  if (prepared && (!readyUpdate(prepared.id) || b.reportTs
+      || getLatestAttentionReport(focusSessionId)?.id !== prepared.item.reportId))
+    return json(res, 409, { error: 'The report changed. Reopen the latest update.' });
   vs.streamInput = streamInput;
   voiceSessions.set(vs.id, vs);
   if (assistant) {
@@ -862,18 +854,15 @@ route('POST', '/api/voice/start', async (req, res) => {
       vs.lookup = projectLookup(projectHistory, item);
       void vs.lookup.warm();
     }
+    if (prepared) {
+      vs.lastSpoken = prepared.say;
+      vs.history.push({ role: 'assistant', content: prepared.say });
+    }
     return json(res, 200, { voiceId: vs.id, current: cur(vs), streamInput, confirmationRequired: true,
+      ...(prepared ? { preparationId: prepared.id, say: prepared.say,
+        artifacts: briefingArtifacts(prepared.item._evidence?.reportContext || item.latestReport, item.sessionId) } : {}),
       actionKey: vs.actionKey, priority: item.priority,
       reportPreview: item.reportTs ? '' : sanitizeForSpeech(item.latestReport).slice(0, 480) });
-  }
-  if (prepared && onTheGo) {
-    items[0] = prepared.item;
-    items[0].presentedAt = now();
-    vs.lastSpoken = prepared.say;
-    vs.history.push({ role: 'assistant', content: prepared.say });
-    prefetchBriefs(vs);
-    return json(res, 200, { voiceId: vs.id, say: prepared.say, done: false, listen: true,
-      count: items.length, current: cur(vs), preparationId: prepared.id, voice: vs.voice, streamInput });
   }
   if (vs.realtime) {
     items[0].presentedAt = now();
@@ -910,7 +899,7 @@ route('POST', '/api/voice/turn', async (req, res) => {
       // Silence is not a conversational turn and never closes a call. Stay available without nagging;
       // only the first miss in a manually-started conversation gets one short audible reassurance.
       vs.emptyTurns = (vs.emptyTurns || 0) + 1;
-      const say = !vs.onTheGo && vs.emptyTurns === 1 ? "I didn't catch that. I'm still listening." : '';
+      const say = vs.emptyTurns === 1 ? "I didn't catch that. I'm still listening." : '';
       if (say) vs.lastSpoken = say;
       return json(res, 200, { say, done: false, listen: true, ignored: true, ignoredReason: 'no-speech', current: cur(vs) });
     }
@@ -926,7 +915,7 @@ route('POST', '/api/voice/turn', async (req, res) => {
         if (currentItem) store.addEvent(currentItem.sessionId, 'voice-input-ignored', {
           reason: disposition.reason,
           input_len: rawUserText.length,
-          mode: vs.onTheGo ? 'on-the-go' : 'manual',
+          mode: 'manual',
         });
       } catch {}
       return json(res, 200, {
@@ -995,7 +984,7 @@ route('POST', '/api/voice/turn', async (req, res) => {
       if (currentItem) store.addEvent(currentItem.sessionId, 'voice-turn', {
         action: r.action,
         phase: vs.dialogue.phase,
-        mode: vs.onTheGo ? 'on-the-go' : 'manual',
+        mode: 'manual',
         input_len: userText.length,
         has_message: !!r.message,
         // An accepted operator turn is recoverable evidence, not disposable request memory. Without
@@ -1028,7 +1017,7 @@ route('POST', '/api/voice/turn', async (req, res) => {
       });
       if (outcome.sent) {
         vs.sentCount = (vs.sentCount || 0) + 1;
-        try { store.addEvent(it.sessionId, 'voice-reply', { len: outcome.delivery.length, mode: vs.onTheGo ? 'on-the-go' : 'manual' }); } catch {}
+        try { store.addEvent(it.sessionId, 'voice-reply', { len: outcome.delivery.length, mode: 'manual' }); } catch {}
       }
       try { if (it) store.addEvent(it.sessionId, 'voice-delivery', outcome.delivery); } catch {}
       // Delivery already submitted before a dismissal cannot be undone. Keep its audit/receipt,
@@ -1051,7 +1040,6 @@ route('POST', '/api/voice/turn', async (req, res) => {
           current: currentBeforeTurn,
           delivery: outcome.delivery,
           sentCount: vs.sentCount || 0,
-          ...(vs.onTheGo ? { acceptedText: userText } : {}),
         });
       }
       vs.pointer++;
@@ -1064,7 +1052,6 @@ route('POST', '/api/voice/turn', async (req, res) => {
         current: currentBeforeTurn,
         delivery: outcome.delivery,
         sentCount: vs.sentCount || 0,
-        ...(vs.onTheGo ? { acceptedText: userText } : {}),
       }); // client -> /continue presents next
     }
     if (r.action === 'next') {
@@ -1085,24 +1072,15 @@ route('POST', '/api/voice/turn', async (req, res) => {
         listen: false,
         current: currentBeforeTurn,
         delivery,
-        ...(vs.onTheGo ? { acceptedText: userText } : {}),
       });
     }
     if (r.action === 'stop') {
       vs.done = true;
       removeVoiceSession(vs.id);
       const count = vs.sentCount || 0;
-      const say = vs.onTheGo
-        ? count
-          ? `Okay, stopping. I sent ${count} ${count === 1 ? 'feedback message' : 'feedback messages'} during this conversation.`
-          : 'Okay, stopping. No feedback was sent during this conversation.'
-        : r.say;
-      return json(res, 200, { say, done: true, listen: false, sentCount: count, ...(vs.onTheGo ? { acceptedText: userText } : {}) });
+      return json(res, 200, { say: r.say, done: true, listen: false, sentCount: count });
     }
-    if (r.action === 'cancel') {
-      return json(res, 200, { say: r.say, done: false, listen: true, current: cur(vs), grounded: sourceGrounded, ...(vs.onTheGo ? { acceptedText: userText } : {}) });
-    }
-    return json(res, 200, { say: r.say, done: false, listen: true, current: cur(vs), grounded: sourceGrounded, ...(vs.onTheGo ? { acceptedText: userText } : {}) });
+    return json(res, 200, { say: r.say, done: false, listen: true, current: cur(vs), grounded: sourceGrounded });
   } finally {
     if ((vs.actionEpoch || 0) === epoch) vs.inflight = false;
   }

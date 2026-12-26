@@ -304,12 +304,10 @@ await featureReady;
     'phone does not turn the saved native draft into a new attention message');
   assert.doesNotMatch(ph, /Session is still resuming/,
     'phone never invents a resuming lifecycle state for a blocked input');
-  const sharedVoice = readFileSync(new URL('../web/voicemode.js', import.meta.url), 'utf8');
-  assert.match(sharedVoice, /api\/transcribe\?language=auto&polish=false/,
-    'the shared Voice client keeps raw wording without invoking an extra polishing model');
-  assert.match(sharedVoice, /continuous: true/);
-  assert.match(sharedVoice, /speakConversation\(handle/,
-    'Voice Assistant questions use the same continuous native stream');
+  const sharedVoice = readFileSync(new URL('../web/voice-assistant.js', import.meta.url), 'utf8');
+  assert.match(sharedVoice, /listenOmni\(/);
+  assert.match(sharedVoice, /speakConversation\(playback/);
+  assert.doesNotMatch(sharedVoice, /api\/transcribe|speechSynthesis/);
   assert.doesNotMatch(ph, /function voiceModeStart|const V =|voice-report|\/brief/,
     'phone has no second voice conversation or script-generation flow');
   const sv = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');

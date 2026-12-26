@@ -331,12 +331,18 @@ export async function buildVoiceBrief({
       const cut = clipped.lastIndexOf(' ');
       return (cut > max * 0.65 ? clipped.slice(0, cut) : clipped).replace(/[,;:—-]$/, '') + '…';
     };
-    const rawGist = sentence(cleanLatest, 260);
-    const gist = sentence(stripRoutineProcessEvidence(cleanLatest), 260)
+    // A report table belongs in the visual source. Reading flattened rows
+    // makes the automatic summary unintelligible, especially for Chinese.
+    const prose = String(latestReport || ask || summary || '').split('\n')
+      .filter(line => !/^\s*\|.*\|\s*$/.test(line)).join('\n');
+    const rawGist = sentence(prose, 260);
+    const gist = sentence(stripRoutineProcessEvidence(sanitizeForSpeech(prose)), 260)
       || (rawGist ? 'The report only gave routine release verification, not how the requested issue changed' : '');
     const thread = requestThreadForSpeech(cleanOriginal, { project, tool });
     const request = sentence(thread.request, 320);
-    const need = ['decision', 'action'].includes(category) ? sentence(ask || summary, 160) : '';
+    const need = ['decision', 'action'].includes(category) && ask !== latestReport ? sentence(ask || summary, 160) : '';
+    const chinese = /\p{Script=Han}/u.test(gist);
+    const duplicate = request && thread.workstream === request;
     brief = {
       topic: thread.topic,
       kind: category === 'decision' ? 'decision' : category === 'action' ? 'input' : 'review',
@@ -347,8 +353,8 @@ export async function buildVoiceBrief({
       updates: gist ? [{ requested: (request || 'the request').slice(0, 100), latest: gist }] : [],
       quick: gist.slice(0, 140),
       standard: gist,
-      spoken: [
-        request ? `The goal was to ${request.replace(/^(?:explore|let|make|improve|build|fix|add|allow|create)\b/i, (word) => word.toLowerCase())}` : '',
+      spoken: chinese ? [gist, need].filter(Boolean).join(' ') : [
+        request && !duplicate ? `The goal was to ${request.replace(/^(?:explore|let|make|improve|build|fix|add|allow|create)\b/i, (word) => word.toLowerCase())}` : '',
         gist ? `Here is what changed: ${gist}` : '',
         need ? `What I need from you: ${need}` : '',
       ].filter(Boolean).join('. ').replace(/([.!?])\./g, '$1').slice(0, 720),
@@ -406,6 +412,13 @@ export function stripRepeatedOrientation(spoken, orientationParts = []) {
 export function speakOnTheGoBrief(brief) {
   // Orientation is deterministic rather than entrusted to prose generation: the project owner always
   // hears identity → module → workstream before the model's prioritized update.
+  if (/\p{Script=Han}/u.test(brief?.spoken || '')) {
+    const text = sanitizeForSpeech(brief.spoken).trim();
+    const project = sanitizeForSpeech(brief.identity).trim();
+    const intro = project && !text.startsWith(project) ? project + '，' : '';
+    const sentences = text.match(/[^。！？]+[。！？]?/gu) || [];
+    return intro + sentences.slice(0, 3).join('').slice(0, 180);
+  }
   const orientationParts = [brief?.identity, brief?.module, brief?.workstream].filter(Boolean);
   const identity = spokenLimit(String(brief?.identity || '').replace(/\s*\/\s*/g, ' '), 8);
   const subject = spokenLimit([brief?.module, brief?.workstream].filter(Boolean).join(' — '), 14);

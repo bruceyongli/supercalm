@@ -233,4 +233,9 @@ const { sanitizeForSpeech, stripRoutineProcessEvidence, stripRepeatedOrientation
   assert.doesNotMatch(long, /deliverable 5|long outcome 5/, 'per-deliverable details remain available only on request');
 }
 
+const summary = await buildVoiceBrief({ sessionId:'s_tabular', project:'proxy', category:'review',
+  originalRequest:'继续测试三个版本。', latestReport:'三个版本已完成测试，已上线 V25。\n|版本|首字延迟|\n|---|---|\n|V25|1.062s|',
+  call: async () => { throw Error('offline'); } });
+assert.equal(speakOnTheGoBrief(summary), 'proxy，三个版本已完成测试，已上线 V25。');
+assert.doesNotMatch(summary.quick, /首字延迟|1.062/);
 console.log('voice_brief.test ok');

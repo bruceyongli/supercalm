@@ -1,16 +1,11 @@
+import { wave, ensureVoiceStyle } from './voice-surface.js';
 import { enablePush, setPushPreferences } from './common.js';
 import { isVoiceModeActive, prepareVoiceMode, prepareVoiceUpdate, startVoiceMode, stopVoiceMode } from './voicemode.js';
 import { nextOnTheGoAttention, onTheGoAttentionKey } from './on-the-go-state.js';
 import { isRecentVoiceSession } from './voice-recency.js';
 export { nextOnTheGoAttention, onTheGoAttentionKey } from './on-the-go-state.js';
 
-// Voice updates connects three existing reliable paths:
-//   foreground Needs You update -> chime -> hands-free voice concierge
-//   background/suspended PWA     -> Web Push -> notification tap -> focused concierge
-//   spoken reply                 -> the concierge's existing confirm + deliverReply flow
-// It deliberately does not pretend a suspended iOS web app can start arbitrary background audio or
-// keep a hot microphone. Web Push is the background bridge; automatic speech is a foreground feature.
-
+// Push is the background bridge. Live speech requires a visible app.
 const ENABLED_KEY = 'aios.on-the-go.enabled';
 const ANNOUNCED_KEY = 'aios.on-the-go.announced';
 const STYLE_KEY = 'aios.voice-updates.style';
@@ -60,7 +55,6 @@ let retryTimer = null;
 let retryUntil = 0;
 let retryKey = '';
 let preparationFailures = 0;
-let push = 'unknown';
 let detail = enabled ? `Voice updates on · ${style === 'call' ? 'asks before talking' : 'speaks new reports'}` : 'Off';
 let listeners = new Set();
 let chimeContext = null;
@@ -70,7 +64,7 @@ const launchParams = new URLSearchParams(location.search);
 const notificationLaunch = launchParams.get('on-the-go') === '1' || launchParams.get('ride') === '1';
 const callLaunch = launchParams.get('voice-call');
 let pendingFocus = notificationLaunch || callLaunch ? String(launchParams.get('focus') || '') : '';
-let acceptNotificationCall = callLaunch === 'accept';
+let acceptedFocus = callLaunch === 'accept' ? pendingFocus : '';
 if (notificationLaunch || callLaunch) {
   enabled = true;
   style = callLaunch ? 'call' : 'walkie';
@@ -122,34 +116,35 @@ function stopRinging() {
 function renderIncomingCall() {
   let layer = document.querySelector('[data-voice-update-call]');
   if (!incoming || !enabled || style !== 'call') {
-    layer?.remove();
+    layer?.close(); layer?.remove();
     return;
   }
   if (!layer) {
-    layer = document.createElement('div');
-    layer.className = 'voice-update-call';
+    ensureVoiceStyle();
+    layer = document.createElement('dialog');
+    layer.className = 'va va-call';
     layer.dataset.voiceUpdateCall = '';
-    layer.setAttribute('role', 'dialog');
-    layer.setAttribute('aria-modal', 'true');
-    layer.setAttribute('aria-labelledby', 'voice-update-call-title');
+    layer.setAttribute('aria-labelledby', 'va-call-title');
+    layer.setAttribute('aria-describedby', 'va-call-summary');
     layer.innerHTML = `
-      <div class="voice-update-call-card">
-        <div class="voice-update-call-signal" aria-hidden="true"><i></i></div>
-        <div class="voice-update-call-kicker">VOICE ASSISTANT · INCOMING UPDATE</div>
-        <h2 id="voice-update-call-title"></h2>
-        <p></p>
-        <div class="voice-update-call-actions">
-          <button type="button" class="later" data-voice-call-decline>Not now</button>
-          <button type="button" class="answer" data-voice-call-accept>Accept</button>
-        </div>
-        <small>Not now silences this update. It stays in Needs You.</small>
-      </div>`;
+      <header><strong>${wave}Voice Assistant</strong><span>Incoming update</span></header>
+      <h2 id="va-call-title" tabindex="-1" autofocus></h2>
+      <p id="va-call-summary"></p>
+      <footer>
+        <button type="button" data-voice-call-decline>Not now</button>
+        <button type="button" data-voice-call-accept>Accept</button>
+      </footer>
+      <small>“Not now” keeps this report in Needs You.</small>`;
     layer.querySelector('[data-voice-call-accept]').onclick = acceptVoiceUpdate;
     layer.querySelector('[data-voice-call-decline]').onclick = declineVoiceUpdate;
+    layer.oncancel = event => { event.preventDefault(); declineVoiceUpdate(); };
     document.body.append(layer);
   }
   layer.querySelector('h2').textContent = incoming.project || incoming.title || 'Project update';
-  layer.querySelector('p').textContent = incomingPrepared?.summary || incoming.summary || incoming.question || incoming.title || 'A new update needs your attention.';
+  const summary = incomingPrepared?.summary || incoming.summary || incoming.question || incoming.title || '';
+  layer.querySelector('p').textContent = summary && summary !== layer.querySelector('h2').textContent
+    ? summary : 'A new report is ready to discuss.';
+  if (!layer.open) layer.showModal();
 }
 
 export function subscribeOnTheGo(listener) {
@@ -211,8 +206,8 @@ export async function acceptVoiceUpdate() {
   incomingPrepared = null;
   emit();
   if (!currentNeeds.some(item => onTheGoAttentionKey(item) === onTheGoAttentionKey(session))) return false;
-  if (!prepared || prepared.expiresAt <= Date.now()) return queueUpdate(session, { manual: true });
-  return speakNeeds(session, { manual: true, preparedUpdate: prepared });
+  if (!prepared || prepared.expiresAt <= Date.now()) return queueUpdate(session, { accepted: true });
+  return speakNeeds(session, prepared);
 }
 
 export function declineVoiceUpdate() {
@@ -228,9 +223,9 @@ export function declineVoiceUpdate() {
   return true;
 }
 
-async function speakNeeds(session, { manual = false, preparedUpdate = null } = {}) {
+async function speakNeeds(session, preparedUpdate) {
   if (!enabled || talking || voiceAdapter.active?.() || !session || document.hidden) return false;
-  // One concierge pass walks the complete current queue, so mark that snapshot together. A skipped
+  // One assistant pass walks the complete current queue, so mark that snapshot together. A skipped
   // report remains visible in Needs You but does not immediately re-trigger another spoken pass.
   markAnnounced(currentNeeds);
   stopRinging();
@@ -239,9 +234,8 @@ async function speakNeeds(session, { manual = false, preparedUpdate = null } = {
   talking = true;
   detail = `Talking about ${session.project || session.title || 'a project'}…`;
   emit();
-  if (!manual) await chime();
   try {
-    await voiceAdapter.start?.({ focusSessionId: session.id, source: manual ? 'on-the-go-enable' : 'on-the-go-update', preparedUpdate });
+    await voiceAdapter.start?.({ focusSessionId: session.id, preparedUpdate });
   } catch (error) {
     announced.delete(onTheGoAttentionKey(session)); saveAnnounced();
     detail = `Voice could not start · ${error?.message || error}`;
@@ -254,8 +248,9 @@ async function speakNeeds(session, { manual = false, preparedUpdate = null } = {
   return true;
 }
 
-async function queueUpdate(session, { manual = false } = {}) {
+async function queueUpdate(session, { manual = false, accepted = false } = {}) {
   if (preparing || !enabled || !session || talking || voiceAdapter.active?.() || document.hidden) return false;
+  ensureVoiceStyle();
   const attempt = { key: onTheGoAttentionKey(session), epoch: preparationEpoch };
   preparing = attempt;
   clearTimeout(retryTimer);
@@ -265,9 +260,9 @@ async function queueUpdate(session, { manual = false } = {}) {
     const current = currentNeeds.find(item => onTheGoAttentionKey(item) === attempt.key);
     if (!enabled || attempt.epoch !== preparationEpoch || !current || document.hidden) return false;
     preparationFailures = 0; retryKey = '';
-    if (style === 'call' && !acceptNotificationCall) return offerCall(current, prepared);
-    acceptNotificationCall = false;
-    return speakNeeds(current, { manual: true, preparedUpdate: prepared });
+    if (style === 'call' && !accepted && acceptedFocus !== session.id) return offerCall(current, prepared);
+    acceptedFocus = '';
+    return speakNeeds(current, prepared);
   } catch (error) {
     attempt.failed = true;
     if (enabled && attempt.epoch === preparationEpoch) {
@@ -326,6 +321,7 @@ export function observeOnTheGoNeeds(needs) {
 
 export async function toggleOnTheGo() {
   if (enabled) {
+    acceptedFocus = '';
     preparationEpoch++;
     clearTimeout(retryTimer);
     retryUntil = 0; retryKey = ''; preparationFailures = 0;
@@ -343,7 +339,7 @@ export async function toggleOnTheGo() {
   }
 
   enabled = true;
-  detail = 'Enabling notifications and microphone…';
+  detail = style === 'call' ? 'Enabling notifications…' : 'Enabling notifications and microphone…';
   try { localStorage.setItem(ENABLED_KEY, '1'); } catch {}
   emit();
 
@@ -353,18 +349,17 @@ export async function toggleOnTheGo() {
   const audioPrime = voiceAdapter.prepare?.({ requestMic: false }).catch(() => null);
   const pushOn = await enablePush({ onTheGo: true, voiceStyle: style }).catch(() => false);
   await audioPrime;
-  const voice = await voiceAdapter.prepare?.({ requestMic: true })
+  if (!enabled) return onTheGoState();
+  const voice = style === 'call' ? null : await voiceAdapter.prepare?.({ requestMic: true })
     .catch((error) => ({ mic: false, error: error?.message || error }));
-  push = pushOn ? 'on' : 'unavailable';
+  if (!enabled) return onTheGoState();
   detail = voice?.mic === false
     ? 'Notifications on · microphone permission still needed for replies'
     : pushOn
       ? `Voice updates on · ${style === 'call' ? 'asks before talking' : 'speaks new reports'} and notifies in background`
       : `Voice updates on in foreground · ${style === 'call' ? 'asks before talking' : 'speaks new reports'}`;
   emit();
-  const current = currentNeeds[0] || null;
-  if (style === 'call' && current) void queueUpdate(current, { manual: true });
-  else scan({ manual: true });
+  scan({ manual: true });
   return onTheGoState();
 }
 
@@ -385,7 +380,7 @@ export function setVoiceUpdateStyle(nextStyle) {
   emit();
   // Switching an unanswered incoming call to walkie-talkie means "tell me now"; otherwise this
   // setting affects the next genuinely new report without inventing a duplicate update.
-  if (enabled && style === 'walkie' && offered) speakNeeds(offered, { manual: true, preparedUpdate: prepared });
+  if (enabled && style === 'walkie' && offered) speakNeeds(offered, prepared);
   return onTheGoState();
 }
 
@@ -394,7 +389,9 @@ export function setVoiceUpdateStyle(nextStyle) {
 if (enabled) {
   // Refresh an existing subscription's preference after a renamed release without showing prompts.
   setPushPreferences({ onTheGo: true, voiceStyle: style }).catch(() => {});
-  window.addEventListener('pointerdown', () => voiceAdapter.prepare?.({ requestMic: false }).catch(() => {}), { once: true, capture: true });
+  window.addEventListener('pointerdown', () => {
+    if (!voiceAdapter.active?.()) voiceAdapter.prepare?.({ requestMic: false }).catch(() => {});
+  }, { once: true, capture: true });
 }
 window.addEventListener('visibilitychange', () => {
   if (document.hidden) stopRinging();

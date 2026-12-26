@@ -1,15 +1,10 @@
-// Shared TTS playback — the generic audio machinery extracted from voicemode.js so other views
-// (story view "listen", later phone.js/voicemode itself) can speak text through the EXISTING
-// server endpoints (/api/tts, /api/tts/stream) without duplicating the hard-won iOS handling:
+// Shared playback for Story, Voice Assistant and prepared updates.
 //   - one persistent Audio element, gesture-unlocked via a silent clip (unlockAudio must be
 //     called SYNCHRONOUSLY inside the user's tap, before any await);
 //   - streamed playback: queue native PCM frames on one gesture-unlocked audio clock;
 //     explicit legacy engines retain self-contained clips;
 //   - stall timers + absolute caps everywhere (iOS drops 'ended' on blob URLs);
 //   - opus when canPlayType allows, else mp3; playbackRate from localStorage.aios_tts_rate.
-// Differences from voicemode.js: no overlay/UI coupling (notices are the caller's business) and
-// a per-playback HANDLE replaces the module-global stopFlag, so a caller can stop ITS playback
-// without a global kill switch. voicemode.js/phone.js are intentionally NOT refactored here.
 
 const SILENT_MP3 = 'data:audio/mpeg;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYyLjEyLjEwMAAAAAAAAAAAAAAA//OEwAAAAAAAAAAAAEluZm8AAAAPAAAABQAAAqAAbW1tbW1tbW1tbW1tbW1tbW1tbZKSkpKSkpKSkpKSkpKSkpKSkpKStra2tra2tra2tra2tra2tra2trbb29vb29vb29vb29vb29vb29vb2///////////////////////////AAAAAExhdmM2Mi4yOAAAAAAAAAAAAAAAACQEUAAAAAAAAAKgvT/qZwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//NExAAAAANIAAAAAExBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMu//NExFMAAANIAAAAADEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMu//NExKYAAANIAAAAADEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NExKwAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NExKwAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV';
 
@@ -24,7 +19,7 @@ function getStreamContext() {
 }
 export function voiceAudioContext() { return getStreamContext(); }
 
-const RATE_PRESETS = [1, 1.15, 1.25, 1.5, 1.75]; // shared with voicemode (same localStorage key)
+const RATE_PRESETS = [1, 1.15, 1.25, 1.5, 1.75];
 function ttsRate() {
   let v = 1;
   try { v = Number(localStorage.getItem('aios_tts_rate') || '1'); } catch {}
@@ -32,7 +27,7 @@ function ttsRate() {
 }
 export function currentRate() { return ttsRate(); }
 // Cycle the speech rate and apply it LIVE to whatever is playing (audio playbackRate is mutable
-// mid-clip; speechSynthesis picks it up on the next utterance). Persisted — voicemode shares it.
+// mid-clip; speechSynthesis picks it up on the next utterance). Persisted across views.
 export function cycleRate() {
   const next = RATE_PRESETS[(RATE_PRESETS.indexOf(ttsRate()) + 1) % RATE_PRESETS.length];
   try { localStorage.setItem('aios_tts_rate', String(next)); } catch {}
@@ -64,7 +59,7 @@ export function unlockAudio() {
   try { speechSynthesis.getVoices(); const u = new SpeechSynthesisUtterance(''); u.volume = 0; speechSynthesis.speak(u); } catch {}
 }
 
-// Per-playback stop handle (replaces voicemode's global stopFlag). One playback at a time is the
+// Per-playback stop handle. One playback at a time is the
 // CALLER's contract — stop() pauses the shared element, which resolves the in-flight playUrl.
 // Every live handle is also tracked so a view teardown can guarantee nothing keeps narrating: the
 // audio is a MODULE SINGLETON (deliberately, so re-renders don't cut it), so the ONLY thing that
@@ -368,7 +363,8 @@ function speakSingle(text, h, extra = {}, onSlow, onSegment, preparedAudio = nul
       try { if (player) { player.onended = player.onerror = player.ontimeupdate = player.onplaying = player.onpause = null; player.pause(); } } catch {}
       err && !h.stopped && !playedSome ? reject(err) : resolve();
     };
-    const armStall = (ms) => { if (stall) clearTimeout(stall); stall = setTimeout(finish, ms); };
+    h.onStop?.(() => finish());
+    const armStall = (ms) => { clearTimeout(stall); if (!h.mediaPaused && !done) stall = setTimeout(finish, ms); };
     // Single-shot audio stays one uninterrupted file. Advance only the visual reading marker from
     // playback time so a long live answer remains easy to follow without chopping its audio up.
     const showProgress = (audio) => {
@@ -378,7 +374,11 @@ function speakSingle(text, h, extra = {}, onSlow, onSegment, preparedAudio = nul
       shownSegment = index;
       try { onSegment?.({ text: segments[index].text || text, index, total: segments.length }); } catch {}
     };
-    cap = setTimeout(() => finish(new Error('tts timeout')), 12000 + (text.length * 130) / ttsRate());
+    const armTimeout = () => {
+      clearTimeout(cap);
+      cap = setTimeout(() => finish(new Error('tts timeout')), 12000 + (text.length * 130) / ttsRate());
+    };
+    armTimeout();
     (async () => {
       try {
         let blob = preparedAudio;
@@ -398,6 +398,14 @@ function speakSingle(text, h, extra = {}, onSlow, onSegment, preparedAudio = nul
         const a = getPlayer();
         a.onended = () => { try { URL.revokeObjectURL(url); } catch {} finish(); };
         a.onerror = () => { try { URL.revokeObjectURL(url); } catch {} finish(new Error('audio playback failed')); };
+        if (preparedAudio) h.preparedPlayer = {
+          async suspend() { clearTimeout(stall); clearTimeout(cap); a.pause(); },
+          async resume() {
+            if (h.stopped || done) return;
+            armTimeout();
+            await a.play();
+          },
+        };
         a.onplaying = () => {
           playedSome = true;
           showProgress(a);
@@ -423,7 +431,7 @@ function speakSingle(text, h, extra = {}, onSlow, onSegment, preparedAudio = nul
 }
 
 // On-device speechSynthesis — the last-resort fallback (and the user's explicit choice when
-// localStorage.aios_tts === 'browser'). Honors the voice picked in the voice-mode picker.
+// localStorage.aios_tts === 'browser'). Honors the saved device voice.
 function chosenVoice() {
   try {
     const id = localStorage.getItem('aios_tts_voice');
@@ -475,7 +483,7 @@ export async function speakSmart(text, h, { ttsExtra = {}, onSlow, onFallback, o
   if (!text || h.stopped) return;
   let mode = 'neural';
   try { mode = localStorage.getItem('aios_tts') || 'neural'; } catch {}
-  if (mode === 'browser') return speakBrowser(text, h, onSegment, continuous);
+  if (mode === 'browser' && !preparedAudio) return speakBrowser(text, h, onSegment, continuous);
   try {
     if (preparedAudio) {
       if (preparedNative) onNative?.();

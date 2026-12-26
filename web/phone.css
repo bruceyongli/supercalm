@@ -229,42 +229,6 @@ a { color: var(--blue); text-decoration: none; }
 .scrim { position: absolute; inset: 0; background: rgba(4,6,10,.72); z-index: 40; animation: scFade .18s ease; border: 0; }
 .sheet { position: absolute; left: 0; right: 0; bottom: 0; z-index: 41; background: var(--bg-sheet); border-top: 1px solid var(--bd-strong); border-radius: 22px 22px 0 0; padding: 22px 18px calc(var(--sab) + 24px); display: flex; flex-direction: column; gap: 18px; animation: scUp .22s ease; }
 .sheet.tall { top: 24%; padding: 0 0 calc(var(--sab) + 8px); gap: 0; overflow: hidden; }
-.ongoing-sheet {
-  top: max(10px, env(safe-area-inset-top)); padding: 18px 16px calc(var(--sab) + 14px);
-  border-top-color: rgba(78,203,108,.34); background: linear-gradient(160deg, #0b1713, #090d12 64%);
-  gap: 10px; overflow: hidden;
-}
-.ongo-sheet-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-.ongo-sheet-kicker, .ongo-sheet-report > span {
-  color: #72d68b; font-size: 9.5px; font-weight: 800; letter-spacing: 1.7px;
-}
-.ongo-sheet-title { margin-top: 4px; color: var(--tx); font-size: 21px; line-height: 1.2; font-weight: 650; }
-.ongo-sheet-live {
-  display: inline-flex; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 999px;
-  border: 1px solid rgba(78,203,108,.24); color: #a7f0c0; font-size: 9.5px; white-space: nowrap;
-}
-.ongo-sheet-live i { width: 7px; height: 7px; border-radius: 50%; background: #4ecb6c; animation: scPulse 2.2s ease-in-out infinite; }
-.ongo-sheet-progress { display: flex; justify-content: space-between; gap: 12px; color: #789184; font-size: 10px; }
-.ongo-sheet-progress b { color: #8da396; font-weight: 700; }
-.ongo-sheet-sources { display: flex; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-.ongo-sheet-sources::-webkit-scrollbar { display: none; }
-.ongo-sheet-sources span {
-  flex: 0 0 auto; max-width: 72vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding: 5px 8px; border: 1px solid rgba(114,214,139,.18); border-radius: 999px;
-  color: #8da396; background: rgba(78,203,108,.045); font-size: 9.5px; font-weight: 650;
-}
-.ongo-sheet-report {
-  min-height: 104px; max-height: 23dvh; overflow: auto; display: flex; flex: 1 1 auto; flex-direction: column; gap: 9px;
-  padding: 14px; border: 1px solid rgba(255,255,255,.08); border-radius: 13px; background: rgba(255,255,255,.035);
-}
-.ongo-sheet-report p { margin: 0; color: #f0f6f2; font-size: 16px; line-height: 1.5; text-wrap: pretty; white-space: pre-wrap; }
-.ongo-sheet-heard { display: grid; grid-template-columns: 112px 1fr; gap: 9px; padding: 9px 10px; border-left: 2px solid #4ecb6c; background: rgba(46,160,67,.06); }
-.ongo-sheet-heard b { color: #72d68b; font-size: 9px; letter-spacing: 1.2px; }
-.ongo-sheet-heard span { max-height: 58px; overflow: auto; color: #a7f0c0; font-size: 12.5px; line-height: 1.4; }
-.ongo-sheet-heard.ignored { border-left-color: #c39155; background: rgba(195,145,85,.07); }
-.ongo-sheet-heard.ignored b, .ongo-sheet-heard.ignored span { color: #d7b27c; }
-.ongo-sheet-delivery { padding: 7px 10px; border-radius: 8px; background: rgba(46,160,67,.08); }
-.ongo-sheet-delivery.failed { background: rgba(243,174,121,.08); }
 .rec-status { display: flex; align-items: center; gap: 9px; justify-content: center; font-size: 13px; font-weight: 700; }
 .rec-dot { width: 9px; height: 9px; border-radius: 5px; background: var(--red); animation: scPulse 1s ease-in-out infinite; }
 .rec-time { color: var(--tx-mut); font-weight: 400; }
@@ -275,18 +239,6 @@ a { color: var(--blue); text-decoration: none; }
 .sbtn.neutral { flex: 1; border: 1px solid #2a3442; color: var(--tx-2); }
 .sbtn.primary { flex: 1.4; background: var(--green); border: 1px solid var(--green-bd); color: #fff; font-weight: 800; }
 .sbtn.primary:active { background: #1f7930; }
-@media (max-height: 650px) {
-  .ongoing-sheet { gap: 8px; padding-top: 14px; }
-  .ongo-sheet-report { min-height: 84px; max-height: 20dvh; }
-  .ongoing-sheet .wave { height: 28px; }
-  .ongoing-sheet .wave span { transform: scaleY(.7); }
-  .ongoing-sheet .sbtn { height: 44px; }
-  .ongoing-sheet .footnote { display: none; }
-  .ongo-sheet-sources { display: none; }
-}
-@media (max-width: 390px) {
-  .ongo-sheet-heard { grid-template-columns: 1fr; gap: 5px; }
-}
 .sheet-label { font-size: 10.5px; font-weight: 700; letter-spacing: 1.5px; color: var(--tx-mut); }
 .reviewbox { border-radius: 14px; border: 1px solid #2a3442; background: var(--bg-card); color: var(--tx); font-size: 16px; line-height: 1.6; padding: 13px 14px; outline: none; resize: none; width: 100%; }
 .footnote { font-size: 10.5px; color: var(--tx-faint); text-align: center; }

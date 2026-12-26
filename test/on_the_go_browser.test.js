@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdirSync, readFileSync } from 'node:fs';
@@ -7,10 +8,10 @@ import { chromium } from 'playwright';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const webRoot = join(root, 'web');
-const outDir = join(root, 'test-results', 'on-the-go');
+const outDir = process.env.AIOS_VOICE_VISUAL_DIR || join(tmpdir(), 'on-the-go-' + process.pid);
 mkdirSync(outDir, { recursive: true });
 const subscriptions = [];
-const mime = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css' };
+const mime = { '.mjs':'text/javascript', '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css' };
 const readBody = (req) => new Promise((resolve) => {
   let body = '';
   req.on('data', (chunk) => { body += chunk; });
@@ -29,7 +30,7 @@ const server = createServer(async (req, res) => {
         prepare: async ({ requestMic } = {}) => ({ audio: true, mic: requestMic ? true : null }),
         prepareUpdate: async () => {
           if (window.__holdPreparation) await new Promise(resolve => { window.__releasePreparation = resolve; });
-          return { preparationId: 'ready-fixture', expiresAt: Date.now() + 60000 };
+          return { summary: 'V25、V26、V27 全部实测完毕。已选定 V25 并上线，开机默认使用这一版。', preparationId: 'ready-fixture', expiresAt: Date.now() + 60000 };
         },
         start: async (options) => { window.__onTheGoCalls.push(options); },
         stop: () => {},
@@ -50,11 +51,22 @@ const server = createServer(async (req, res) => {
     res.end('{"ok":true}');
     return;
   }
+  if (url.pathname === '/aios/api/voice/threads') {
+    res.writeHead(200, { 'content-type':'application/json' });
+    res.end(JSON.stringify({threads:[{id:'s_old',project:'AIOS',title:'Report readiness'}],agenda:[{sessionId:'s_old'}]})); return;
+  }
   if (url.pathname === '/aios/api/voice/start') {
-    for await (const _ of req) { /* drain */ }
+    const b = JSON.parse(await readBody(req));
+    assert.equal(b.source, 'project-assistant');
+    assert.equal(b.preparationId, 'fixture');
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ voiceId: 'fixture', say: 'The briefing is already ready. Review the new voice layout.', listen: true,
-      current: { sessionId: 's_old', project: 'AIOS', module: 'Voice Assistant', workstream: 'Report readiness', n: 1, total: 1 } }));
+    res.end(JSON.stringify({ voiceId: 'fixture', preparationId:'fixture', confirmationRequired:true, streamInput:true, priority:'Ready for review', say: 'The briefing is already ready. Review the new voice layout.', listen: true,
+      current: { reportId:12, sessionId: 's_old', project: 'AIOS', module: 'Voice Assistant', workstream: 'Report readiness', n: 1, total: 1 } }));
+    return;
+  }
+  if (url.pathname === '/aios/omni-input.js') {
+    res.writeHead(200, { 'content-type':'text/javascript' });
+    res.end('export function listenOmni({signal}) { return new Promise(resolve=>signal.addEventListener("abort",()=>resolve({text:""}))) }');
     return;
   }
   let relative = url.pathname.replace(/^\/aios\/?/, '');
@@ -162,15 +174,16 @@ try {
     return { beforeAccept: window.__onTheGoCalls.length, beforeReady: window.__onTheGo.onTheGoState() };
   });
   assert.equal(callOffer.beforeReady.incoming, null, 'no call interrupts the operator while its briefing or audio is still generating');
-  assert.equal(await page.locator('[data-voice-update-call], .vm-ongo').count(), 0);
+  assert.equal(await page.locator('dialog.va').count(), 0);
   await page.evaluate(() => { window.__holdPreparation = false; window.__releasePreparation(); });
   await page.waitForFunction(() => window.__onTheGo.onTheGoState().incoming);
   callOffer.offered = await page.evaluate(() => window.__onTheGo.onTheGoState());
   await page.locator('[data-voice-update-call]').waitFor();
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('dialog.va-call')).backgroundColor === 'rgb(20, 26, 31)');
   await page.screenshot({ path: join(outDir, 'incoming-call-desktop.png') });
   await page.setViewportSize({ width: 390, height: 844 });
-  const callBox = await page.locator('.voice-update-call-card').boundingBox();
-  assert.ok(callBox && callBox.x >= 0 && callBox.x + callBox.width <= 390 && callBox.y >= 0 && callBox.y + callBox.height <= 844,
+  const callBox = await page.locator('dialog.va-call').boundingBox();
+  assert.ok(callBox && callBox.x >= 0 && callBox.x + callBox.width <= 390 && callBox.y >= 0 && callBox.y + callBox.height <= 844 && callBox.height < 440,
     'the incoming call and both choices fit an iPhone PWA viewport');
   await page.screenshot({ path: join(outDir, 'incoming-call-phone.png') });
   await page.locator('[data-voice-call-accept]').click();
@@ -229,75 +242,37 @@ try {
   // Hold prepared playback open while inspecting the live briefing. Decoding the placeholder
   // blob as real audio races these assertions against the microphone retry state on CI.
   await page.evaluate(async () => {
+    window.AudioContext = class { resume() { return Promise.resolve(); } };
     Object.defineProperty(window, 'Audio', { configurable: true, value: class {
       async play() { this.onplaying?.(); }
       pause() { this.onpause?.(); }
     } });
     const voice = await import('./voicemode.js');
-    void voice.startVoiceMode({ focusSessionId: 's_old', source: 'on-the-go-update',
-      preparedUpdate: { preparationId: 'fixture', say: 'The briefing is already ready. Review the new voice layout.', audioBlob: new Blob(['audio']) } });
+    window.closedUpdate = false;
+    window.update = voice.startVoiceMode({ focusSessionId: 's_old',
+      preparedUpdate: { preparationId: 'fixture', say: 'The briefing is already ready. Review the new voice layout.', segments:[{text:'The briefing is already ready.',start:0},{text:'Review the new voice layout.',start:5}],
+        audioBlob: new Blob(['audio']) } }).then(() => { window.closedUpdate = true; });
   });
-  await page.locator('.vm-ongo[data-state=speaking] .ongo-report').waitFor();
-  assert(await page.locator('.vm-ongo .vm-interrupt').isVisible());
-  assert.equal(await page.locator('.vm-ongo .ongo-kicker').textContent(), 'VOICE ASSISTANT');
-  assert.equal(await page.locator('.vm-ongo .ongo-label').first().textContent(), 'BRIEFING');
-  assert.match(await page.locator('.vm-ongo .ongo-context').textContent(), /Voice Assistant.*Report readiness/i,
-    'the ready report immediately orients the operator to the exact module and workstream');
-  assert.equal(await page.locator('.vm-ongo .ongo-segment.current').count(), 1,
-    'the exact sentence currently being spoken has a visible marker');
-  assert.equal(await page.locator('.vm-ongo .ongo-segment.current').evaluate(el => getComputedStyle(el).display), 'inline',
-    'reading highlights never force punctuation into separate report rows');
-  assert.equal(await page.locator('.vm-ongo .ongo-heard').count(), 1,
-    'the operator response region is always present, even before speech is recognized');
-  assert.equal(await page.locator('.vm-ongo .vm-interrupt').textContent(), 'Speak now',
-    'the live briefing has an explicit touch interruption fallback');
-  assert.match(await page.locator('.vm-ongo .vm-heard').textContent(), /words|Listening/i);
-  assert.equal(await page.locator('.vm-ongo .ongo-delivery').count(), 1,
-    'the briefing includes a dedicated delivery-receipt region');
-  assert.equal(await page.locator('.vm-ongo .vm-orb').count(), 0,
-    'the on-the-go briefing does not reuse the manual Voice orb presentation');
-  await page.evaluate(() => {
-    document.querySelector('.vm-ongo').dataset.state = 'speaking';
-    document.querySelector('.vm-ongo .vm-interrupt').hidden = false;
-    document.querySelector('.vm-state').textContent = 'Speaking…';
-    document.querySelector('.ongo-title').textContent = 'aios/supercalm';
-    document.querySelector('.ongo-context').textContent = 'Voice Assistant · report quality · Codex';
-    const sources = document.querySelector('.ongo-sources');
-    sources.hidden = false;
-    sources.innerHTML = '<span class="ongo-source">Voice conversation plan</span><span class="ongo-source">Browser audit</span>';
-    document.querySelector('.vm-prog-label').textContent = '2 of 3';
-    document.querySelector('.vm-bar > i').style.width = '66%';
-    document.querySelector('.vm-said').innerHTML = [
-      '<span class="ongo-segment done">The goal was to simplify Voice Assistant and Needs You.</span>',
-      '<span class="ongo-segment current">Update: the brief is shorter and the current sentence stays highlighted.</span>',
-      '<span class="ongo-segment">I need your input: review the new layout.</span>',
-    ].join('');
-    document.querySelector('.ongoing-heard-label').textContent = 'YOUR LAST RESPONSE';
-    const heard = document.querySelector('.vm-heard');
-    heard.classList.remove('empty');
-    heard.textContent = '“Keep the report short and make my response easy to find.”';
-  });
-  const desktopBox = await page.locator('.ongo-shell').boundingBox();
-  assert.ok(desktopBox && desktopBox.x >= 0 && desktopBox.x + desktopBox.width <= 1280,
-    'the briefing is contained on desktop');
-  await page.screenshot({ path: join(outDir, 'desktop.png') });
-  await page.setViewportSize({ width: 390, height: 844 });
-  const mobileFit = await page.evaluate(() => ({
-    pageWidth: document.documentElement.scrollWidth,
-    viewport: innerWidth,
-    stop: document.querySelector('.vm-ongo .vm-stop')?.getBoundingClientRect().toJSON(),
-    interrupt: document.querySelector('.vm-ongo .vm-interrupt')?.getBoundingClientRect().toJSON(),
-    heard: document.querySelector('.vm-ongo .ongo-heard')?.getBoundingClientRect().toJSON(),
-  }));
-  assert.ok(mobileFit.pageWidth <= mobileFit.viewport, 'the briefing does not overflow an iPhone viewport');
-  assert.ok(mobileFit.stop && mobileFit.stop.top >= 0 && mobileFit.stop.bottom <= 844,
-    'the end-assistant control remains reachable on iPhone');
-  assert.ok(mobileFit.interrupt && mobileFit.interrupt.top >= 0 && mobileFit.interrupt.bottom <= 844,
-    'the speak-now interruption control remains reachable on iPhone');
-  assert.ok(mobileFit.heard && mobileFit.heard.top >= 0 && mobileFit.heard.bottom <= 844,
-    'the operator response remains visible without scrolling on iPhone');
-  await page.screenshot({ path: join(outDir, 'phone.png') });
-  await page.evaluate(async () => (await import('./voicemode.js')).stopVoiceMode());
+  const dialog = page.locator('dialog.va[data-phase=speaking]');
+  await dialog.locator('.va-feed mark').waitFor();
+  assert.equal(await page.evaluate(() => window.closedUpdate), false);
+  assert.match(await dialog.locator('header strong').innerText(), /Voice Assistant/);
+  assert.match(await dialog.locator('#va-thread option:checked').innerText(), /AIOS.*Report readiness/);
+  assert.equal(await dialog.locator('article').count(), 1);
+  assert.equal(await dialog.locator('[data-start]').innerText(), 'Interrupt');
+  assert.equal(await dialog.locator('[data-now]').isVisible(), false);
+  for (const [name,width,height] of [['desktop',1280,820],['phone',390,844],['landscape',844,390]]) {
+    await page.setViewportSize({width,height});
+    await page.screenshot({path:join(outDir,name+'.png')});
+    for (const selector of ['[data-close]','[data-start]','[data-stop]','form textarea']) {
+      const box = await dialog.locator(selector).boundingBox();
+      assert.ok(box && box.x>=0 && box.y>=0 && box.x+box.width<=width+1 && box.y+box.height<=height+1, name+' '+selector);
+    }
+  }
+  await dialog.locator('[data-close]').click();
+  await page.evaluate(() => window.update);
+  assert.equal(await page.evaluate(() => window.closedUpdate), true);
+  assert.equal(await page.locator('dialog.va').count(), 0);
 } finally {
   await browser.close();
   await new Promise((resolve) => server.close(resolve));

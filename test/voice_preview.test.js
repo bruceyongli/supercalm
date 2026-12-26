@@ -64,8 +64,8 @@ assert.match(vps[0].url, /api\/session\/s_vp\/shot\/voice-desktop-1700000000009\
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 assert.match(read('src/voice.js'), /prepareVoicePreview\(it\.sessionId\)/, 'the voice loop pre-captures for the presented item');
 assert.match(read('src/server.js'), /'\.\/voice_preview\.js'/, 'voice_preview is a loaded feature module');
-assert.match(read('web/voicemode.js'), /vm-preview-panel/, 'the overlay has the visual-check panel');
-assert.match(read('web/voicemode.js'), /voice-preview\?prepare=1/, 'a tap warms the capture too');
+assert.match(read('web/voice-assistant.js'), /data-visual/, 'the overlay has the visual-check panel');
+assert.match(read('web/voice-assistant.js'), /voice-preview.*\?prepare=1/, 'a tap warms the capture too');
 
 console.log('voice_preview.test ok');
 process.exit(0); // the voice_preview import chain pulls in sessions.js/server.js (poll timers) — exit explicitly

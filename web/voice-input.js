@@ -7,13 +7,6 @@ const SHORT_INTENT = new Set([
   '好', '不', '停', '是', '对', '继续', '下一个',
 ]);
 
-export const VOICE_CAPTURE_DEFAULTS = Object.freeze({
-  threshold: 0.045,
-  silenceMs: 1800,
-  graceMs: 8000,
-  minSpeechMs: 500,
-});
-
 function normalized(value) {
   return String(value || '')
     .toLowerCase()

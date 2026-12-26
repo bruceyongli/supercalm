@@ -243,20 +243,22 @@ try {
   }, report.id);
   const until = async predicate => { for (let i = 0; i < 200; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); } throw new Error('fixture did not settle'); };
   await until(() => trace.some(item => item.event === 'model'));
-  assert.equal(await page.locator('[data-voice-update-call], .vm-ongo').count(), 0, 'model generation cannot display an incoming call');
+  assert.equal(await page.locator('dialog.va').count(), 0, 'model generation cannot display an incoming call');
   releaseModel();
   await until(() => trace.some(item => item.event === 'tts'));
-  assert.equal(await page.locator('[data-voice-update-call], .vm-ongo').count(), 0, 'text readiness alone cannot display a call before its audio is ready');
+  assert.equal(await page.locator('dialog.va').count(), 0, 'text readiness alone cannot display a call before its audio is ready');
   releaseAudio();
   await page.locator('[data-voice-call-accept]').waitFor();
   assert.equal(await page.evaluate(() => window.__plays), 0, 'prewarming never starts report playback');
   const before = trace.length;
   const startResponse = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/api/voice/start'));
   await page.locator('[data-voice-call-accept]').click();
-  const startedVoice = await (await startResponse).json();
-  await page.locator('.vm-ongo .ongo-report').waitFor();
+  const accepted = await (await startResponse).json();
+  assert.equal(accepted.confirmationRequired, true);
+  assert.ok(accepted.preparationId);
+  await page.locator('dialog.va .va-feed').waitFor();
   await page.waitForFunction(() => window.__plays > 1);
-  assert.match(await page.locator('.vm-ongo .vm-said').textContent(), /prepared before the call appears/);
+  assert.match(await page.locator('dialog.va article[data-author=Omni] p').textContent(), /prepared before the call appears/);
   assert.equal(trace.length, before, 'Accept invokes /voice/start but no second LLM or TTS generation');
   assert.ok(handlers.some(item => item.path.endsWith('/voice/prepare') && item.status === 200));
   assert.ok(handlers.some(item => item.path.endsWith('/voice/start') && item.status === 200));
@@ -273,6 +275,9 @@ try {
   // language preference as every mic surface, then feed its accepted Chinese transcript to the real
   // conversation handler. Only the remote speech/model providers are deterministic private fixtures;
   // language pinning, transcript guards, source resolution, dialogue and turn persistence are real.
+  // Exercise the independent HTTP turn API in its own voice session.
+  const startedVoice = await (await fetch(base + 'api/voice/start', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ focusSessionId:'s_voice_fixture', source:'manual', realtime:true }) })).json();
   const bilingualTrace = await page.evaluate(async ({ voiceId, wav }) => {
     const common = await import('./common.js');
     const { voiceTranscriptDisposition } = await import('./voice-input.js');

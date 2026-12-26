@@ -1,13 +1,13 @@
+import { wave, ensureVoiceStyle } from './voice-surface.js';
 import { createPreview, mediaPager } from './common.js';
 import { isPlaybackEcho, extractVoiceInterruption } from './voice-interruption.js';
 import { assistantIntent, invalidAgentPrompt } from './assistant-intent.js';
 import { listenOmni } from './omni-input.js';
-import { unlockAudio, voiceAudioContext, newPlayback, speakConversation, speakSmart, stopAllPlayback } from './tts-player.js';
+import { speechTextRange, unlockAudio, voiceAudioContext, newPlayback, speakConversation, speakSmart, stopAllPlayback } from './tts-player.js';
 import { voiceTranscriptDisposition } from './voice-input.js';
 
 const icon = paths => '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
 const mic = icon('<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/>');
-const wave = icon('<path d="M3 10v4m4-9v14m5-17v20m5-15v10m4-7v4"/>');
 const film = icon('<rect x="2" y="5" width="13" height="14" rx="3"/><path d="m15 10 7-4v12l-7-4"/>');
 const placeholder = glyph => 'data:image/svg+xml,' + encodeURIComponent(glyph
   .replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ')
@@ -131,12 +131,8 @@ function voiceDetails(root, signal) {
   };
 }
 
-export function openAssistant({ focusSessionId, reportTs, controller }) {
-  if (!document.getElementById('va-style')) {
-    const css = document.createElement('link');
-    css.id = 'va-style'; css.rel = 'stylesheet'; css.href = new URL('./voice-assistant.css', import.meta.url);
-    document.head.append(css);
-  }
+export function openAssistant({ focusSessionId, reportTs, preparedUpdate, controller }) {
+  ensureVoiceStyle();
   const root = document.createElement('dialog');
   root.className = 'va'; root.setAttribute('aria-label', 'Voice Assistant');
   root.innerHTML = layout;
@@ -288,7 +284,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
           if (handle && root.dataset.phase === 'speaking') {
             endCapture();
             handle.mediaPaused = true;
-            pausedVoice = voiceAudioContext();
+            pausedVoice = handle.preparedPlayer || voiceAudioContext();
             pausedVoice.suspend().catch(() => { if (media === player) player.pause(); });
           } else if (!pausedVoice) {
             const resume = handsFree;
@@ -408,7 +404,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       if (await speakCue(title)) void resumeListening();
     }
   }
-  async function reset(opening = false, resume = handsFree) {
+  async function reset(opening = false, resume = handsFree, prepared) {
     const token = ++revision;
     halt(); release(); lastSpoken = ''; acted = false;
     details.reset();
@@ -421,7 +417,8 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     busy = true; controls();
     phase('loading', 'Connecting…');
     try {
-      const next = await api('start', { source: 'project-assistant', focusSessionId: selected, reportTs: historical });
+      const next = await api('start', { source: 'project-assistant', focusSessionId: selected, reportTs: historical,
+        preparationId: prepared?.preparationId }, signal);
       if (signal.aborted || revision !== token) { api('stop', { voiceId: next.voiceId }).catch(() => {}); return; }
       if (!next.confirmationRequired || !next.voiceId) throw Error('Refresh to use the new assistant.');
       session = next;
@@ -432,12 +429,52 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       ready(); controls();
       if (!next.streamInput) phase('idle', 'Type to talk', 'Streaming microphone input is unavailable.');
       handsFree = resume && next.streamInput && !document.hidden && !input.value;
-      if (opening) void ask('', true);
+      if (prepared) void playUpdate(prepared);
+      else if (opening) void ask('', true);
       else if (handsFree) void listen();
     } catch (error) {
       if (signal.aborted || revision !== token) return;
       busy = false; failure(error);
       start.textContent = 'Reconnect'; start.hidden = false;
+    }
+  }
+  async function playUpdate(prepared) {
+    const text = session.say;
+    if (!text || !prepared.audioBlob || session.preparationId !== prepared.preparationId) {
+      failure(Error('The update changed. Reopen the current report.'));
+      return;
+    }
+    const token = ++step, playback = handle = newPlayback();
+    const line = currentMessage = message('Omni', text);
+    lastSpoken = text;
+    playback.generationDone = true;
+    showArtifacts(line, session.artifacts);
+    let offset = 0;
+    details.connected('Prepared audio');
+    speaking();
+    try {
+      await speakSmart(text, playback, {
+        preparedAudio: prepared.audioBlob, preparedNative: prepared.nativeSpeech, preparedSegments: prepared.segments,
+        onSegment({ text: phrase, total }) {
+          if (signal.aborted || token !== step || total < 2) return;
+          const range = speechTextRange(text, phrase, offset);
+          if (!range) return;
+          offset = range.end;
+          const mark = document.createElement('mark');
+          mark.textContent = text.slice(range.start, offset);
+          line.replaceChildren(text.slice(0, range.start), mark, text.slice(offset));
+        },
+      });
+    } catch (error) {
+      if (step === token && !signal.aborted) failure(error);
+    } finally {
+      line.textContent = text;
+      if (step === token && !signal.aborted) {
+        playback.stop(); handle = currentMessage = null;
+        if (handsFree) void listen();
+        else if (root.dataset.phase !== 'error') ready();
+        controls();
+      }
     }
   }
   function dismissCard() {
@@ -726,7 +763,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       const playback = handle; handle = null;
       playback.stop(); details.finish();
       if (currentMessage) {
-        record('Omni (interrupted)', currentMessage.textContent);
+        if (!playback.preparedPlayer) record('Omni (interrupted)', currentMessage.textContent);
         node(currentMessage.parentNode, 'small', 'Interrupted');
         currentMessage = null;
       }
@@ -947,7 +984,8 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     if (selected && !threads.some(item => item.id === selected)) thread.append(new Option(selected, selected));
     thread.value = selected; thread.disabled = false;
     index = route.push({ id: selected, ts: historical }) - 1;
-    void reset(true, true);
+    void reset(true, true, preparedUpdate);
+    preparedUpdate = null;
   }).catch(error => {
     if (signal.aborted) return;
     thread.replaceChildren(new Option(selected || 'General · No project', selected || ''));
