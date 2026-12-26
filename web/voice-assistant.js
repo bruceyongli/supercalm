@@ -6,6 +6,10 @@ import { voiceTranscriptDisposition } from './voice-input.js';
 const icon = paths => '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
 const mic = icon('<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/>');
 const wave = icon('<path d="M3 10v4m4-9v14m5-17v20m5-15v10m4-7v4"/>');
+const film = icon('<rect x="2" y="5" width="13" height="14" rx="3"/><path d="m15 10 7-4v12l-7-4"/>');
+const placeholder = glyph => 'data:image/svg+xml,' + encodeURIComponent(glyph
+  .replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ')
+  .replace('currentColor', '#9dd3c6').replace('0 0 24 24', '-34 -16 92 78'));
 const arrow = icon('<path d="M12 20V4m-7 7 7-7 7 7"/>');
 const layout = '<header><strong>' + wave + 'Voice Assistant</strong>'
   + '<button data-next hidden>Next topic →</button><button data-clear title="Clear this conversation">Clear</button>'
@@ -61,7 +65,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
   const metrics = root.querySelectorAll('.va-metrics b');
   const { signal } = controller;
   let session, revision = 0, step = 0, capture, handle, commit, handsFree = false, busy = false;
-  let currentMessage, retry, lastSpoken = '', selected = focusSessionId, historical = reportTs;
+  let currentMessage, retry, media, pausedVoice, lastSpoken = '', selected = focusSessionId, historical = reportTs;
   const phase = (state, title, detail = '') => {
     root.dataset.phase = state;
     $('h2').textContent = title;
@@ -90,7 +94,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     input.placeholder = pending ? 'Confirm, cancel or keep discussing…' : 'Or type a question…';
     start.hidden = busy || listening || (session && !session.streamInput);
     start.textContent = working ? 'Interrupt' : session ? 'Unmute mic' : 'Reconnect';
-    stop.hidden = !listening && !working;
+    stop.hidden = !listening && !working && !media;
     stop.textContent = listening ? 'Mute mic' : 'Stop';
     now.hidden = !commit || !currentMessage?.textContent;
     send.disabled = busy || !session || listening || working || !input.value.trim();
@@ -125,12 +129,80 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       node(details, 'p', source.excerpt);
     }
   }
+  function showArtifacts(line, files) {
+    if (!files?.length || !selected || !line.isConnected) return;
+    feed.querySelector('.va-files')?.remove();
+    const strip = node(line.parentNode, 'div', '');
+    strip.className = 'va-files';
+    strip.setAttribute('role', 'group');
+    strip.setAttribute('aria-label', 'Report files');
+    for (const { kind, path } of files) {
+      const card = node(strip, 'div', '');
+      const base = 'api/session/' + encodeURIComponent(selected) + '/file?path=' + encodeURIComponent(path) + '&';
+      const name = path.split('/').pop();
+      const link = node(card, 'a', '');
+      link.href = base + 'open=1'; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.title = name;
+      const preview = node(link, 'span', '');
+      if (kind === 'image') {
+        const img = node(preview, 'img', '');
+        img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.fetchPriority = 'low';
+        img.onerror = () => { preview.textContent = 'Preview unavailable'; };
+        // The raw route serves SVG as text. Use the authorized rendered preview.
+        img.src = /\.svg$/i.test(path) ? link.href : base + 'raw=1';
+      } else if (kind === 'audio' || kind === 'video') {
+        preview.remove();
+        const player = document.createElement(kind);
+        card.prepend(player);
+        player.controls = true; player.playsInline = true; player.preload = 'none';
+        if (kind === 'video') player.poster = placeholder(film);
+        else player.style.backgroundImage = 'url("' + placeholder(wave) + '")';
+        player.setAttribute('aria-label', name);
+        player.onplay = () => {
+          if (signal.aborted || busy || document.hidden || !card.isConnected) { player.pause(); return; }
+          if (player.paused || media === player) return;
+          if (media) media.pause();
+          // Keep the stream and its queued speech intact while a clip plays.
+          if (handle && root.dataset.phase === 'speaking') {
+            handle.mediaPaused = true;
+            pausedVoice = voiceAudioContext();
+            pausedVoice.suspend().catch(() => { if (media === player) player.pause(); });
+          } else if (!pausedVoice) {
+            const resume = handsFree;
+            halt(); handsFree = resume;
+          }
+          media = player;
+          phase('media', 'Playing ' + kind, 'Microphone paused'); controls();
+        };
+        player.onpause = player.onended = () => {
+          if (media !== player || !player.paused) return;
+          media = null;
+          if (pausedVoice) {
+            const active = handle;
+            pausedVoice.resume().then(() => {
+              if (active && !pausedVoice) active.mediaPaused = false;
+            }).catch(() => { if (active && handle === active) stopTurn(); });
+            pausedVoice = null;
+            if (handle) { phase('speaking', 'Speaking', 'Microphone paused'); controls(); return; }
+          }
+          ready(); controls();
+          if (handsFree) void listen();
+        };
+        player.onerror = () => {
+          player.pause(); player.replaceWith(preview); preview.textContent = 'Preview unavailable';
+        };
+        player.src = base + 'raw=1';
+      } else preview.textContent = name.split('.').pop().toUpperCase();
+      node(link, 'span', name);
+    }
+  }
   function halt() {
     step++; handsFree = false;
+    media?.pause(); media = null;
     capture?.abort(); capture = null; commit = null;
     handle?.stop(); handle = null;
+    pausedVoice?.resume().catch(() => {}); pausedVoice = null;
     if (currentMessage) {
-      if (currentMessage.textContent) node(currentMessage.parentNode, 'small', 'Stopped');
+      if (currentMessage.textContent || currentMessage.parentNode.querySelector('.va-files')) node(currentMessage.parentNode, 'small', 'Stopped');
       else currentMessage.parentNode.remove();
       currentMessage = null;
     }
@@ -266,7 +338,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     return handsFree && !document.hidden;
   }
   async function resumeListening() {
-    if (!handsFree || document.hidden || signal.aborted) return;
+    if (!handsFree || media || document.hidden || signal.aborted) return;
     if (pending) {
       // A fixed cue never reads a confirmation command back into the microphone.
       const zh = /[\p{Script=Han}]/u.test(feed.querySelector('article[data-author=You]:last-of-type p')?.textContent || lastSpoken);
@@ -307,7 +379,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     phase('working', draft ? 'Drafting…' : opening ? 'Preparing briefing…' : 'Thinking…');
     const playback = handle = newPlayback();
     controls();
-    let partial;
+    let partial, files;
     try {
       const result = await speakConversation(playback, { voiceId: session.voiceId, userText: text, opening, draft,
         onStage: data => {
@@ -318,6 +390,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
         },
         onContext: data => {
           if (!valid()) return;
+          files = data.artifacts;
           if (data.threads) metrics[0].textContent = formatTime(performance.now() - began);
           context(answer, data); phase('working', 'Thinking…');
         },
@@ -326,12 +399,14 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
           const pinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 68;
           if (!answer.textContent) metrics[1].textContent = formatTime(performance.now() - began);
           answer.append(document.createTextNode(delta));
-          if (pinned) follow();
+          if (pinned && !opening) follow();
         },
         onStarted: () => {
           if (!valid()) return;
           metrics[2].textContent = formatTime(performance.now() - began);
           phase('speaking', 'Speaking', 'Microphone paused');
+          // Start low-priority previews only after the first audio frame.
+          showArtifacts(answer, files); files = null;
         },
         onReconnecting: () => { if (valid()) phase('working', 'Reconnecting…', 'Keeping your place.'); },
         onPartial: error => { partial = error; },
@@ -370,11 +445,11 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
       if (resume) { handsFree = true; retry.textContent = 'Retry briefing'; }
     } finally {
       playback.stop();
-      if (valid()) { handle = null; controls(); void resumeListening(); }
+      if (valid()) { handle = null; controls(); void resumeListening(); showArtifacts(answer, files); }
     }
   }
   async function listen() {
-    if (!session || !session.streamInput || capture || handle || signal.aborted || document.hidden) return;
+    if (!session || !session.streamInput || capture || handle || media || signal.aborted || document.hidden) return;
     const token = ++step, ctrl = capture = new AbortController();
     const valid = () => step === token && !signal.aborted;
     let draft;
@@ -451,7 +526,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     void ask('Draft a prompt for the agent from our discussion. Use the language of my last request.', false, true, true);
   };
   function typing() {
-    if (capture || handle) { halt(); phase('idle', 'Mic muted', 'Type your reply below.'); }
+    if (capture || handle || media) { halt(); phase('idle', 'Mic muted', 'Type your reply below.'); }
     handsFree = false;
   }
   editor.oninput = () => { typing(); controls(); };
@@ -462,6 +537,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
   $('form').onsubmit = event => {
     event.preventDefault();
     if (send.disabled) return;
+    if (media) halt();
     unlockAudio();
     const text = input.value.trim();
     input.value = ''; input.style.height = '';
@@ -483,7 +559,7 @@ export function openAssistant({ focusSessionId, reportTs, controller }) {
     if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) controller.abort();
   };
   root.addEventListener('keydown', e => e.stopPropagation());
-  document.addEventListener('visibilitychange', () => { if (document.hidden && (capture || handle)) stopTurn(); }, { signal });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && (capture || handle || media)) stopTurn(); }, { signal });
   window.addEventListener('pagehide', () => controller.abort(), { signal });
   signal.addEventListener('abort', () => { revision++; halt(); release(); root.close(); root.remove(); }, { once: true });
   root.showModal();

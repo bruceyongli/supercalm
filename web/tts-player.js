@@ -231,13 +231,14 @@ function speakStream(text, h, extra = {}, onSlow, onSegment, onPartial, live = {
     let readingDone = false, playing = false, finished = false, played = 0;
     let pcmQueue = null, native = false, nativeDone = false, unregisterStop = () => {};
     const capMs = Math.max(90000, 20000 + (text.length * 130) / ttsRate());
-    const expire = () => {
+    const expire = (absolute = false) => {
+      if (h.mediaPaused && !absolute) { cap = setTimeout(expire, capMs); return; }
       const error = Object.assign(new Error('tts stream timeout'), { noFallback: native || !!live.path });
       if (played) onPartial?.(error);
       finish(played ? undefined : error);
     };
     let cap = setTimeout(expire, capMs);
-    const absoluteCap = live.path ? setTimeout(expire, 360000) : null;
+    const absoluteCap = live.path ? setTimeout(() => expire(true), 360000) : null;
     const slow = onSlow ? setTimeout(() => { if (!played && !finished) { try { onSlow(); } catch {} } }, 4500) : null; // still no audio → "spark is slow"
     const finish = (err) => {
       if (finished) return;
@@ -286,7 +287,7 @@ function speakStream(text, h, extra = {}, onSlow, onSegment, onPartial, live = {
               const context = getStreamContext(); await context.resume();
               if (finished || h.stopped) return;
               if (context.state !== 'running') throw new Error('native playback unavailable');
-              pcmQueue = createPcmQueue(context, { voice: live.voice || extra.voice, onSegment,
+              pcmQueue = createPcmQueue(context, { voice: live.voice || extra.voice, onSegment, isPaused: () => h.mediaPaused,
                 onStarted: () => { if (!played) live.onStarted?.(); played = 1; }, onEmpty: () => { if (readingDone) finish(); } });
               h.setRate = value => pcmQueue.setRate(value);
             }

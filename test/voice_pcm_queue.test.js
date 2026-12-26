@@ -54,4 +54,15 @@ late.push({ ...frame(1, 'Next sentence.'), phrase_index: 1, frame_index: 0 });
 assert.ok(Math.abs(sources.at(-1).when - context.currentTime - .45) < 1e-8,
   'late phrase cadence is Omni’s shared policy, not an AIOS-specific sound fix');
 late.stop();
+const briefing = createPcmQueue(context, { isPaused: () => context.state === 'suspended' });
+await briefing.write(frame(0));
+const beforeClip = sources.length;
+context.state = 'suspended';
+const duringClip = briefing.write(frame(1));
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(sources.length, beforeClip, 'do not enqueue on a suspended audio clock');
+context.state = 'running';
+await duringClip;
+assert.equal(sources.length, beforeClip + 1, 'continue with the same frame after the clip');
+briefing.stop();
 console.log('voice_pcm_queue.test ok');

@@ -35,6 +35,28 @@ dialog.va::backdrop { background:#04080bb8; backdrop-filter:blur(5px) }
 .va-feed summary { cursor:pointer; font-size:12px }
 .va-feed details a { color:#d7ece7; display:block; margin:10px 0 3px }
 .va-feed details p { margin-top:3px }
+.va-files {
+  display:flex; gap:10px; overflow-x:auto; scroll-snap-type:x proximity;
+  padding:3px 0 5px; margin-top:10px; scrollbar-width:thin; scrollbar-color:#425059 transparent;
+  --preview:clamp(98px,17dvh,148px);
+}
+.va-files>div { flex:1 0 min(198px,84%); min-width:0; scroll-snap-align:start }
+.va-files a { color:#c2d9d7; display:block; text-decoration:none; font-size:13px }
+.va-files a:hover { color:white }
+.va-files a span:last-child { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; padding:6px 3px }
+.va-files a span:last-child::before { content:'↗'; float:right; margin-left:6px; color:var(--accent) }
+.va-files :is(a span:not(:last-child),audio,video) {
+  display:grid; place-items:center; width:100%; height:var(--preview); border-radius:10px;
+  color:var(--quiet); background-color:#20292e; overflow:hidden;
+}
+.va-files :is(video,audio) { display:block }
+.va-files audio { padding:0 5px; background-repeat:no-repeat; background-size:100% 100% }
+.va-feed article:has(.va-files)>p { white-space:normal }
+.va-files img { width:100%; height:var(--preview); object-fit:contain }
+@media(max-width:620px) {
+  .va-files>div { flex-basis:83% }
+  .va-files { --preview:clamp(100px,21dvh,180px) }
+}
 .va-empty { text-align:center; margin:clamp(8px,10dvh,94px) auto 12px; max-width:365px }
 .va-empty strong { font-size:19px; font-weight:550; letter-spacing:-.4px }
 .va-empty p { margin:8px 0 13px; color:var(--quiet) }

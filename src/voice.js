@@ -1,6 +1,7 @@
 import { DB_PATH } from './config.js';
 import { createHistorySearch, projectLookup } from './voice_history.js';
 import { projectConversation } from './voice_gateway_context.js';
+import { briefingArtifacts, spokenReport } from './voice_artifacts.js';
 import { route, json, readJson, readBody } from './server.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -1191,9 +1192,11 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
     if (!alive()) return;
     if (item.sessionId && !inScope(item.sessionId)) throw Error('The selected session moved. Please select it again.');
     const sources = (result?.sources || []).filter(s => inScope(s.sessionId));
-    job.append('context', { sources, threads: result?.threads, limited: result?.limited, incomplete: evidence.incomplete,
+    const report = evidence.reportContext || (!item.reportTs && item.latestReport) || '';
+    const artifacts = body.opening ? briefingArtifacts(report, item.sessionId) : [];
+    job.append('context', { sources, artifacts, threads: result?.threads, limited: result?.limited, incomplete: evidence.incomplete,
       unavailable: !!search && !result });
-    const payload = projectConversation({ item, evidence, history: vs.history, question, opening: body.opening, draft: body.draft, sources });
+    const payload = projectConversation({ item, evidence, history: vs.history, question, opening: body.opening, draft: body.draft, sources, artifacts });
     let audioStarted = false, out;
     const relay = { signal: ctrl.signal, emit(name, data) {
       if (name === 'audio') audioStarted = true;
@@ -1206,13 +1209,15 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
       out = await relayOmniConversation({ ...payload, reply_reconnect: !body.opening && !body.draft && !sources.length }, relay);
     } catch (error) {
       if (!alive() || audioStarted || job.text || error.retry?.code !== 'llm_unavailable') throw error;
-      const report = evidence.reportContext || (!item.reportTs && item.latestReport) || '';
-      const excerpt = sanitizeForSpeech(body.opening ? report : sources[0]?.excerpt).slice(0, 245).trim();
-      const zh = /[\p{Script=Han}]/u.test(question || excerpt);
+      const excerpt = sanitizeForSpeech(body.opening ? spokenReport(report) : sources[0]?.excerpt).slice(0, 245).trim();
+      const zh = /[\p{Script=Han}]/u.test(question || excerpt || report);
       let line;
       if (body.draft) line = zh ? '暂时连不上本地模型。请手动编辑指令，确认后才会发送。'
         : 'The local model is unavailable. Edit your prompt before confirming.';
       else if (body.opening && !item.sessionId) line = 'No recent items need review. Which project should we discuss?';
+      else if (body.opening && artifacts.length) line = zh
+        ? (excerpt ? excerpt + ' ' : '') + '相关文件就在下方。你想先看哪一项？'
+        : (excerpt ? excerpt + ' ' : '') + 'The report files are below. Which part should we discuss?';
       else if (!excerpt) throw error;
       else if (body.opening) line = zh ? '最新报告：' + excerpt + '。你想先讨论哪一点？'
         : 'From the latest report. ' + excerpt + ' Which part should we discuss first?';

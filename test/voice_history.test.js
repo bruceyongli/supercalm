@@ -5,6 +5,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHistorySearch, projectLookup } from '../src/voice_history.js';
 import { projectConversation } from '../src/voice_gateway_context.js';
+import { briefingArtifacts, spokenReport } from '../src/voice_artifacts.js';
+
+const report = 'Ready. ![Chart](方案%20A.svg) [same](./方案%20A.svg) [listen](samples/take.wav) ' +
+  '[video](sandbox:/mnt/data/test.mp4) [doc](report.html) [outside](https://example.org/ignore.jpg) ' +
+  '[other](/Users/bb1/aios/data/local-continuations/s_other/artifacts/old.pdf) [blocked](../secret.png) ' +
+  '[api](/aios/api/session/file.png) [bad](file%00name.png) example.jpg\n\n```\n[snippet](example.mp3)\n```';
+const artifacts = briefingArtifacts(report, 's_test');
+assert.deepEqual(artifacts, [
+  { kind: 'image', path: '方案 A.svg' }, { kind: 'audio', path: 'samples/take.wav' },
+  { kind: 'video', path: '/mnt/data/test.mp4' }, { kind: 'document', path: 'report.html' },
+]);
+assert.equal(briefingArtifacts(report, null).length, 0);
+assert.equal(briefingArtifacts(Array.from({length: 20}, (_, i) => '[file](' + i + '.png)').join(' '), 's_test').length, 8);
+assert.equal(spokenReport('Done. [test](<my video (2).mp4>)').trim(), 'Done.');
+const opening = projectConversation({ item: { sessionId: 's_test' }, evidence: { reportContext: report },
+  question: '', opening: true, history: [], sources: [], artifacts });
+assert.match(opening.system, /image, audio, video, document/);
+assert.doesNotMatch(opening.history[0].content, /take.wav|test.mp4|方案%20/);
 
 const folder = mkdtempSync(join(tmpdir(), 'voice-history-'));
 const path = join(folder, 'history.db');

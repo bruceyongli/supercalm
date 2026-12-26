@@ -9,7 +9,7 @@ export function nativePcmSamples(encoded) {
   } }).getChannelData(0);
 }
 
-export function createPcmQueue(context, { voice, onSegment, onStarted, onEmpty } = {}) {
+export function createPcmQueue(context, { voice, onSegment, onStarted, onEmpty, isPaused } = {}) {
   let player, base = 0, stopped = false, sealed = false;
   const seen = new Set(), markers = new Set();
   const announce = marker => {
@@ -29,7 +29,9 @@ export function createPcmQueue(context, { voice, onSegment, onStarted, onEmpty }
         await player.drained();
         player = null; base = data.index;
       }
-      while (!stopped && player && player.until - context.currentTime > 55)
+      // Omni rejects enqueue on a suspended audio clock. Keep the next frame
+      // in order while the listener plays a report clip.
+      while (!stopped && (isPaused?.() || (player && player.until - context.currentTime > 55)))
         await new Promise(resolve => setTimeout(resolve, 100));
       if (!stopped) queue.push(data);
     },

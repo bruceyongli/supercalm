@@ -618,7 +618,9 @@ try {
     { stdio: 'ignore' }).status, 0);
   store.createSession({ id: target, project_id: 'p_voice_fixture', tool: 'codex', tmux: target, status: 'waiting' });
   store.updateSession(target, { title: 'Launch plan', category: 'decision' });
-  store.addMessage(target, 'out', 'agent', 'Release blocked. Should we use the Juniper palette?');
+  writeFileSync(join(scratch, '方案 A.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#283639"/><path d="M20 150 L90 70 L160 108 L300 30" fill="none" stroke="#8cd3c1" stroke-width="6"/></svg>');
+  writeFileSync(join(scratch, 'review.wav'), wavFromPcm(Buffer.alloc(24000 * 6)));
+  store.addMessage(target, 'out', 'agent', 'Release blocked. Should we use the Juniper palette?\n![Chart](方案%20A.svg) [Review](review.wav) [Demo](demo.mp4) [External](https://example.org/ignore.jpg)');
   const assistant = await browser.newPage({ viewport: { width: 1280, height: 820 } });
   assistant.setDefaultTimeout(10000);
   await assistant.addInitScript(() => {
@@ -645,9 +647,18 @@ try {
   const shot = async name => {
     if (process.env.AIOS_VOICE_VISUAL_DIR) await dialog.screenshot({ path: join(process.env.AIOS_VOICE_VISUAL_DIR, name + '.png') });
   };
+  await assistant.waitForFunction(() => document.querySelector('.va-files img')?.naturalWidth === 320);
+  const files = dialog.locator('.va-files');
+  assert.equal(await files.locator('a').count(), 3);
+  assert.equal(await files.locator('audio,video').evaluateAll(list => list.every(p => p.paused && !p.autoplay && p.preload === 'none')), true);
   await shot('va-ready');
+  await files.locator('audio').evaluate(player => player.play());
+  await assistant.waitForFunction(() => document.querySelector('.va').dataset.phase === 'media');
+  assert.equal(await assistant.evaluate(() => window.__assistantTracks[0].readyState), 'ended');
+  await files.locator('audio').evaluate(player => player.pause());
+  await assistant.waitForFunction(() => window.__assistantTracks.length === 2 && window.__assistantTracks[1].readyState === 'live');
   await dialog.locator('form textarea').fill('What was the Juniper decision?');
-  assert.equal(await assistant.evaluate(() => window.__assistantTracks[0].readyState), 'ended', 'typing releases the mic immediately');
+  assert.equal(await assistant.evaluate(() => window.__assistantTracks.at(-1).readyState), 'ended', 'typing releases the mic immediately');
   await dialog.locator('form textarea').press('Enter');
   await dialog.locator('article details summary').first().click();
   assert.match(await dialog.locator('details').first().innerText(), /graphite with a mint/);
@@ -655,6 +666,7 @@ try {
   await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Ready when you are');
   assert.match(await dialog.locator('article[data-author=Omni]').last().innerText(), /graphite for the Juniper panel/);
   assert.equal(await dialog.locator('article[data-author=You]').count(), 1);
+  assert.equal(await files.count(), 1);
   await shot('va-answer');
   await assistant.setViewportSize({ width: 390, height: 844 });
   await assistant.waitForTimeout(350);
@@ -673,6 +685,7 @@ try {
   await dialog.locator('[data-next]').click();
   await assistant.waitForFunction(() => document.querySelector('.va h2')?.textContent === 'Ready when you are');
   assert.equal(await dialog.locator('#va-thread').inputValue(), 's_dismiss_second');
+  assert.equal(await files.count(), 0);
   await dialog.locator('[data-dismiss]').click();
   await dialog.locator('[data-cancel]').click();
   assert.equal(store.messagesFor('s_dismiss_second').at(-1).read_at, null);
@@ -698,7 +711,7 @@ try {
   assert.equal(trace.findLast(row => row.event === 'live-conversation').projectHistory, false);
   assert.equal(trace.findLast(row => row.event === 'live-conversation').route, 'local-only');
   await dialog.locator('[data-start]').click();
-  await assistant.waitForFunction(() => window.__assistantTracks.length === 2);
+  await assistant.waitForFunction(() => window.__assistantTracks.length === 3);
   await dialog.locator('[data-close]').click();
   assert.ok(await assistant.evaluate(() => window.__assistantTracks.every(t => t.readyState === 'ended')));
   assert.equal(await dialog.count(), 0);
