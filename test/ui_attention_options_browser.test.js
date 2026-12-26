@@ -8,7 +8,7 @@ import { parseSessionLog } from '../src/story.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const webRoot = join(root, 'web');
-const outDir = join(root, 'test-results', 'attention-options');
+const outDir = join(process.env.AIOS_JOB_TMPDIR || join(root, 'test-results'), 'attention-options');
 mkdirSync(outDir, { recursive: true });
 
 const now = Date.now();
@@ -370,6 +370,10 @@ try {
   const phoneRefreshResponse = phone.waitForResponse((response) => response.url().endsWith('/api/phone/home'));
   await phone.locator('#refresh-needs').click();
   await phoneRefreshResponse;
+  // Headers can arrive while the old cards are still mounted. The refresh
+  // toast is rendered with the new list and its click handlers.
+  await phone.locator('.toast').filter({ hasText: 'Needs you refreshed' }).waitFor();
+  await phone.locator('#refresh-needs:enabled').waitFor();
   assert.equal(homeRequests, phoneRequestsBeforeRefresh + 1, 'phone Refresh fetches the authoritative Needs-you projection');
   assert.equal(await phone.locator('.needcard[data-open="s_opt"] .needq').count(), 2, 'phone Needs you renders the complete option prompt');
   const [cardBox, actionsBox] = await Promise.all([
