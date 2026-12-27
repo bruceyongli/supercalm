@@ -559,11 +559,12 @@
 /* History stays inside the reading gutter. A bar's hit area never changes
    when the adjacent marks grow, and the preview floats over the page. */
 .story-panel .story-timeline {
-  position:absolute; left:5px; top:50%; transform:translateY(-50%); z-index:7;
+  position:absolute; left:5px; top:12px; bottom:12px; z-index:7;
+  display:flex; flex-direction:column; justify-content:center; pointer-events:none;
   --rail:30px; --inset:7px; --pitch:12px; width:var(--rail);
 }
 .story-timeline .story-bars {
-  position:relative; max-height:min(50vh,360px); overflow:auto; scrollbar-width:none;
+  position:relative; min-height:0; max-height:100%; pointer-events:auto; overflow:auto; scrollbar-width:none;
   overscroll-behavior:contain; overflow-anchor:none; touch-action:pan-y;
 }
 .story-timeline .story-bars::-webkit-scrollbar { display:none }
@@ -591,7 +592,7 @@
 .story-timeline .story-more:is(:hover,:focus-visible)::before { border-color:white }
 .story-timeline .story-more[data-wait]::before { border:1px dotted var(--story-mint); border-radius:50% }
 .story-timeline .story-peek {
-  position:absolute; left:calc(100% + 7px); width:min(330px,100cqw - 56px);
+  position:absolute; pointer-events:auto; left:calc(100% + 7px); width:min(330px,100cqw - 56px);
   padding:10px 11px; border-radius:13px; background:#292b2f; border:1px solid #3c3e43;
   box-shadow:0 8px 24px #0004; color:#f2f3f4; box-sizing:border-box;
 }

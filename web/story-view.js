@@ -1275,6 +1275,34 @@ function render(previews) {
     feed = panelEl.querySelector('.story-feed');
     feed.refreshMatches = installStoryFind(panelEl, feed);
     if (panelEl.classList.contains('story-panel')) attachTimeline(panelEl, feed);
+    // At the top (including a short first page) the browser emits no scroll
+    // event. Handle explicit intent there, never layout/observer notifications.
+    let pullStart, lastPull = -Infinity;
+    const pull = () => {
+      if (!visibleFeed(feed) || feed !== panelEl?.querySelector('.story-feed') || feed.scrollTop > 2) return;
+      const now = performance.now();
+      if (now - lastPull >= 280 && !historyLoading) {
+        lastPull = now;
+        void loadEarlierStory();
+      }
+    };
+    feed.addEventListener('wheel', e => {
+      if (trimmed && feed.scrollTop <= 2 && e.deltaY < 0 && !e.ctrlKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        // A short page can become scrollable before the wheel's default action.
+        // Do not apply that same delta to the newly prepended content.
+        if (e.cancelable) e.preventDefault();
+        pull();
+      }
+    }, { passive: false });
+    feed.addEventListener('touchstart', e => {
+      pullStart = e.touches.length === 1 ? e.touches[0].clientY : null;
+    }, { passive: true });
+    feed.addEventListener('touchmove', e => {
+      if (e.touches.length === 1 && pullStart != null && e.touches[0].clientY - pullStart > 24) {
+        pullStart = null;
+        pull();
+      }
+    }, { passive: true });
     feed.addEventListener('scroll', () => {
       if (!visibleFeed(feed) || feed !== panelEl?.querySelector('.story-feed')) return;
       // Our own restoration generates a scroll event too. It must not change reading intent or page
@@ -1284,7 +1312,7 @@ function render(previews) {
       const previous = rememberFeedScroll(feed);
       // Only an intentional upward scroll fetches history. Initial paint, a short feed or a timer
       // must not recursively pull the entire transcript. One gesture/request loads one exchange.
-      if (feedTop < previous && feedTop < 100) void loadEarlierStory();
+      if (feedTop < previous && feedTop < 100 && !historyLoading) { lastPull = performance.now(); void loadEarlierStory(); }
     }, { passive: true });
   }
   const totals = panelEl.querySelector('[data-story-rollup]');
@@ -1464,6 +1492,8 @@ export async function loadEarlierStory(count = 1) {
   if (!trimmed || !historyCursor || historyLoading || !panelEl) return;
   const mySid = sid, cursor = historyCursor, identity = storyIdentity;
   const generation = storyGeneration, signal = storyAbort.signal;
+  const feed = panelEl.querySelector('.story-feed');
+  if (visibleFeed(feed) && feed.scrollTop <= 2) rememberFeedScroll(feed);
   historyLoading = true; historyError = '';
   render();
   try {
@@ -1473,6 +1503,7 @@ export async function loadEarlierStory(count = 1) {
     const responseIdentity = responseStoryIdentity(r.meta);
     if (responseIdentity !== identity) return; // a resumed CLI's old page must not enter its new story
     events = mergeStoryEvents(r.events || [], events); // newest/live versions win over historical copies
+    if (r.meta?.cursor === cursor) throw Error('History cursor did not advance');
     historyCursor = r.meta?.cursor || null;
     trimmed = !!historyCursor;
     rounds++;
@@ -1666,7 +1697,7 @@ async function catchUpStory(flight) {
     reconcileEchoes();
     const next = r.meta?.cursor;
     const reached = older.some(e => (e.ts || 0) <= gap.until) || !next || next === gap.cursor;
-    if (rounds === 1) { historyCursor = next || null; trimmed = !!historyCursor; }
+    if (rounds === 1 && !historyLoading) { historyCursor = next || null; trimmed = !!historyCursor; }
     catchup = reached ? null : { ...gap, cursor: next };
     render();
   }
@@ -1714,7 +1745,7 @@ async function refreshStoryNow({ quiet, flight }) {
       // 1-round window no longer clears the history the user already had loaded.
       events = mergeStoryEvents(events, incoming);
     }
-    if (rounds === 1) { historyCursor = r.meta?.cursor || null; trimmed = !!r.meta?.trimmed; }
+    if (rounds === 1 && !historyLoading) { historyCursor = r.meta?.cursor || null; trimmed = !!historyCursor; }
     if (r.meta?.readInputIds?.length) {
       const read = new Set(r.meta.readInputIds);
       events = events.map(event => read.has(event.inputMessageId) ? { ...event, delivery: 'read' } : event);
@@ -1750,7 +1781,8 @@ async function refreshStoryNow({ quiet, flight }) {
 }
 
 function pauseStoryRequests() {
-  storyAbort.abort(); storyAbort = new AbortController(); refreshFlight = null; catchupFlight = null; historyLoading = false;
+  storyAbort.abort(); storyAbort = new AbortController(); refreshFlight = null; catchupFlight = null;
+  if (historyLoading) { historyLoading = false; lastSig = ''; }
 }
 export function setStoryActive(active) {
   if (active) {

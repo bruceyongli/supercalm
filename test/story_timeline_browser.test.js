@@ -25,9 +25,10 @@ for (const [engine,width] of [[chromium,1240],[webkit,820],[chromium,390]]) {
         const n = Number(url.searchParams.get('cursor') || 41);
         const compact = url.searchParams.has('outline');
         requests.push([n,compact]);
-        const rows = n === 41 ? [turn(41)] : Array.from({length:20},(_,i)=>turn(n-19+i));
+        const size = Math.min(n, Number(url.searchParams.get('rounds') || 1));
+        const rows = Array.from({length:size},(_,i)=>turn(n-size+1+i));
         const events = compact ? rows.map(([q,,a])=>({...q,reply:a.body})) : rows.flat();
-        const cursor = n===41 ? '40' : n===40 ? '20' : null;
+        const cursor = n > size ? String(n-size) : null;
         return route.fulfill({json:{sessionId:'s_turns',events,status:'waiting',meta:{file:'/turns.jsonl',source:'transcript',cursor,trimmed:!!cursor}}});
       }
       if (/^\/[\w-]+\.(js|css)$/.test(path)) return route.fulfill({
@@ -55,6 +56,34 @@ for (const [engine,width] of [[chromium,1240],[webkit,820],[chromium,390]]) {
     assert.equal(await page.locator('.story-tick').count(),21);
     assert(!await card.isVisible());
     await snap('rest');
+    // A short first page cannot emit a native scroll event. The first
+    // upward gesture still needs to materialize history, without shrinking
+    // the outline even transiently while that page and the live poll overlap.
+    await page.evaluate(() => {
+      window.sizes = [21];
+      new MutationObserver(() => sizes.push(document.querySelectorAll('.story-tick').length))
+        .observe(document.querySelector('.story-bars'), {childList:true});
+    });
+    await page.mouse.move(width/2,200);
+    if (mobile) {
+      const touch = await page.context().newCDPSession(page);
+      for (const [type,y] of [['touchStart',300],['touchMove',394],['touchEnd',0]]) {
+        await touch.send('Input.dispatchTouchEvent',{type,touchPoints:y?[{x:180,y}]:[]});
+      }
+    } else await page.mouse.wheel(0,-360);
+    await page.waitForFunction(()=>document.querySelectorAll('[data-kind=you]').length === 2);
+    await page.evaluate(()=>story.refreshStory());
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('.story-tick').count(),21);
+    await feed.evaluate(f=>{ f.scrollTop = 0; });
+    if (await feed.evaluate(f=>f.scrollHeight<=f.clientHeight)) {
+      await page.waitForTimeout(320);
+      await page.mouse.wheel(0,-360);
+    }
+    await page.waitForFunction(()=>document.querySelectorAll('[data-kind=you]').length === 3);
+    assert.equal(await page.locator('.story-tick').count(),21);
+    assert.ok(await page.evaluate(()=>sizes.every(n=>n>=21)));
+    await page.waitForTimeout(220);
     const before = await feed.evaluate(f=>f.scrollTop);
     if (mobile) await button.tap(); else await button.hover();
     await card.waitFor();
@@ -66,7 +95,7 @@ for (const [engine,width] of [[chromium,1240],[webkit,820],[chromium,390]]) {
     if (mobile) await save.tap(); else await save.click();
     assert.equal(await save.getAttribute('aria-pressed'),'true');
     if (mobile) await card.locator('.story-go').tap(); else await button.click();
-    await page.waitForFunction(()=>document.querySelectorAll('[data-kind=you]').length === 21);
+    await page.waitForFunction(()=>document.querySelectorAll('[data-kind=you]').length === 23);
     const top = () => page.locator('[data-kind=you]').filter({hasText:'ABCDEF'}).evaluate(el=>el.getBoundingClientRect().top);
     await page.waitForTimeout(120);
     assert.ok(Math.abs(await top()-20)<2, 'jump places the original prompt near the top');
@@ -75,8 +104,11 @@ for (const [engine,width] of [[chromium,1240],[webkit,820],[chromium,390]]) {
     assert(!await card.isVisible());
     await page.evaluate(()=>story.refreshStory());
     assert.ok(Math.abs(await top()-20)<2);
+    await page.setViewportSize({width,height:480});
     await page.locator('.story-more').click();
     await page.waitForFunction(()=>document.querySelectorAll('.story-tick').length===41);
+    assert.ok((await bars.boundingBox()).height >= 450, 'long rail uses the available panel height');
+    assert.equal(await page.locator('.story-tick').count(),41);
     const old = await bars.evaluate(b=>b.scrollTop);
     assert(old>0);
     if (engine===chromium && !mobile) {

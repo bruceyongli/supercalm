@@ -112,11 +112,16 @@ export function installTimeline({ panel, feed, sessionId, signal, key, state, ou
     label();
     try {
       const page = await outline(cursor);
-      if (!valid() || !page || token !== loading || state().cursor !== cursor || identity !== state().identity) return;
-      preview = { cursor, items:page.events, more:!!page.meta?.cursor };
+      if (!valid() || !page || token !== loading || identity !== state().identity) return;
+      preview = { cursor, items:page.events, next:page.meta?.cursor || null };
       refresh();
     } catch { /* The earlier-turn button still loads a normal page on demand. */ }
-    finally { if (loading === token) { loading = null; label(); } }
+    finally {
+      if (loading === token) {
+        loading = null;
+        if (valid()) label();
+      }
+    }
   }
   async function expand() {
     if (!visible() || expanding || state().loading || !state().cursor) return;
@@ -153,7 +158,9 @@ export function installTimeline({ panel, feed, sessionId, signal, key, state, ou
     if (identity !== source) {
       close(); selection++; preview = loading = null; initial = true; source = identity;
     }
-    if (preview && preview.cursor !== cursor) {
+    // A normal prepend advances one round while the outline spans twenty.
+    // Keep the unmaterialized turns until their actual rows replace them.
+    if (preview && (!cursor || cursor === preview.next)) {
       preview = null;
       initial = !expanding;
     }
@@ -166,21 +173,33 @@ export function installTimeline({ panel, feed, sessionId, signal, key, state, ou
       turns.set(id,item);
       return item;
     }
-    for (const e of preview?.items || []) if (e.kind === 'you' && !e.indent) add(e,null);
+    const outlined = new Map();
+    for (const e of preview?.items || []) if (e.kind === 'you' && !e.indent) {
+      const item = add(e,null);
+      if (e.messageId) outlined.set(e.messageId,item.id);
+    }
     let turn;
     for (const row of feed.children) {
       const e = row._storyEvent;
       if (!e || e.indent) continue;
-      if (e.kind === 'you' && !/^\s*\[supervisor\]/i.test(e.body || e.text || e.title || '')) turn = add(e,row);
+      if (e.kind === 'you' && !/^\s*\[supervisor\]/i.test(e.body || e.text || e.title || '')) {
+        const previous = outlined.get(e.messageId);
+        if (previous && previous !== key(e)) turns.delete(previous);
+        turn = add(e,row);
+      }
       else if (turn && (e.kind === 'report' || e.kind === 'note' && !turn.reply)) turn.reply = excerpt(e.body || e.text || e.title);
+    }
+    if (preview && preview.cursor !== cursor && ![...turns.values()].some(item => !item.row)) {
+      preview = null;
+      initial = !expanding;
     }
     const oldHeight = bars.scrollHeight, oldTop = bars.scrollTop;
     const first = buttons.values().next().value, offset = first?.offsetTop;
     const next = new Map();
-    more.hidden = !cursor || (preview && !preview.more && preview.items.length > 0);
+    more.hidden = !cursor || (preview && !preview.next && preview.items.length > 0);
     nav.hidden = !cursor && turns.size < 2;
     let prev = more;
-    for (const item of turns.values()) {
+    for (const item of [...turns.values()].sort((a,b) => a.ts - b.ts)) {
       let b = buttons.get(item.id);
       if (!b) {
         b = document.createElement('button');
@@ -223,7 +242,14 @@ export function installTimeline({ panel, feed, sessionId, signal, key, state, ou
   };
   nav.onpointerenter = e => { if (e.pointerType !== 'touch' && initial) void readPreview(); };
   nav.onpointerleave = e => { clicked = pointer = null; if (e.pointerType !== 'touch') close(); };
+  let pullY;
   bars.onpointerdown = e => { touch = e.pointerType === 'touch'; };
+  bars.addEventListener('touchstart', e => { pullY = e.touches.length === 1 ? e.touches[0].clientY : null; }, {passive:true});
+  bars.addEventListener('touchmove', e => {
+    if (pullY == null || bars.scrollTop > 2 || e.touches.length !== 1 || e.touches[0].clientY - pullY < 24) return;
+    pullY = null;
+    void earlier();
+  }, {passive:true});
   bars.onclick = e => {
     const b = e.target.closest('.story-tick');
     if (!b) return;
@@ -233,8 +259,9 @@ export function installTimeline({ panel, feed, sessionId, signal, key, state, ou
   bars.onwheel = e => {
     if (e.deltaY >= 0 || bars.scrollTop > 2 || more.hidden) return;
     const time = performance.now();
-    if (time - lastWheel > 350 || !lastWheel) void earlier();
+    if (lastWheel && time - lastWheel <= 350) return;
     lastWheel = time;
+    void earlier();
   };
   bars.onscroll = () => {
     if (pointer) peek(document.elementFromPoint(pointer.x,pointer.y)?.closest('.story-tick'));
