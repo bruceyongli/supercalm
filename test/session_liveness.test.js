@@ -18,7 +18,10 @@ const racing = createSessionLiveness({ run: async () => ++reads === 1
   ? new Promise(resolve => { releaseOld = resolve; }) : 'new-pane' });
 const oldPoll = racing.inventory();
 assert.equal(await racing.probe('new-pane'), 'alive', 'explicit resume does not join an older poll observation');
-releaseOld(''); await oldPoll;
+const restart = await racing.inventory({ fresh: true });
+assert.ok(restart.names.has('new-pane'), 'restart inventory sees a pane created after a pending poll began');
+releaseOld('');
+assert.equal((await oldPoll).names.has('new-pane'), false, 'the delayed poll actually observed the old state');
 for (const code of ['EAGAIN', 'EMFILE', 'ENFILE', 'ENOMEM', 1, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER']) {
   failure = Object.assign(new Error('upstream-secret-must-not-leak'), { code, stderr: 'resource busy' });
   assert.equal(await liveness.probe('live-one'), 'unknown');

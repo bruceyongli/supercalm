@@ -2296,7 +2296,9 @@ async function recoverMissingSession(s) {
 // it must not turn the last operator/agent state into a deliberate stop. Existing panes are adopted by
 // this boot; missing working/waiting panes are relaunched with the same conversation and visible state.
 export async function discover() {
-  const inventory = await sessionLiveness.inventory();
+  // Reconciliation can retire a partial launch or replace a missing pane.
+  // Never base those decisions on a poll that began before discovery.
+  const inventory = await sessionLiveness.inventory({ fresh: true });
   discoveryDeferred = !inventory.known;
   if (!inventory.known) return { deferred: true }; // retry without killing/relaunching anything
   const alive = inventory.names;

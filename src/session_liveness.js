@@ -21,7 +21,8 @@ export function createSessionLiveness({ run, clock = Date.now, onError = () => {
       return { known: false, reason };
     }
   }
-  function inventory() {
+  function inventory({ fresh = false } = {}) {
+    if (fresh) return read();
     if (!flight) flight = read().finally(() => { flight = null; });
     return flight;
   }
