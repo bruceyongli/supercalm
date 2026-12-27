@@ -112,7 +112,7 @@ function workspaceEvents(Native, changes) {
 export function connectWorkspace() {
   const https = window.fetch.bind(window);
   const changes = new EventTarget();
-  let link, current, retry, paused = false;
+  let link, current, retry, failures = 0, paused = false;
   window.supercalmDirectRtt = async () => {
     const active = link;
     if (!active || active.signal.aborted) return null;
@@ -159,51 +159,65 @@ export function connectWorkspace() {
       https(new URL('./vendor/omni/capture-worklet.js', import.meta.url))]);
   }
   async function start() {
-    if (paused || current) return;
+    if (paused || current || document.hidden) return;
     clearTimeout(retry);
     status('Connecting WebRTC · using HTTPS');
     const ctrl = new AbortController();
-    let pc, heartbeat, last = Date.now();
+    let pc, heartbeat, disconnected, last = Date.now(), phase = 'WebRTC setup failed';
+    const udpIssue = () => link ? 'UDP connection lost' : phase;
     const close = (reason = 'direct path unavailable') => {
       if (ctrl.signal.aborted) return;
-      clearTimeout(deadline); clearInterval(heartbeat);
+      clearTimeout(deadline); clearInterval(heartbeat); clearTimeout(disconnected);
       ctrl.abort(); pc?.close(); current = null;
       if (link) select(null);
       status('HTTPS fallback · ' + reason);
-      if (!paused) retry = setTimeout(start, 60000);
+      if (!paused && !document.hidden) {
+        const delay = Math.min(60000, 3000 * 2 ** Math.min(failures++, 5));
+        retry = setTimeout(start, delay);
+      }
     };
-    const deadline = setTimeout(close, 16000);
+    const deadline = setTimeout(() => close(phase), 16000);
     current = close;
     try {
       pc = newPeer();
       const control = pc.createDataChannel('control');
-      control.onclose = () => close();
+      control.onclose = () => close(udpIssue());
       pc.onconnectionstatechange = () => {
-        if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) close();
+        clearTimeout(disconnected);
+        if (pc.connectionState === 'disconnected') {
+          // A brief Wi-Fi handoff can recover on the same authenticated pair.
+          disconnected = setTimeout(() => close(udpIssue()), 3000);
+        } else if (['failed', 'closed'].includes(pc.connectionState)) close(udpIssue());
       };
       const offer = await gather(pc);
+      phase = 'Signaling unavailable';
       const response = await https('/aios/api/direct/offer', {
         method: 'POST', headers: { 'content-type': 'application/json', 'X-AIOS-Pairing': '1', 'X-Supercalm-Direct': '1' },
         body: JSON.stringify(offer), signal: ctrl.signal, redirect: 'error', cache: 'no-store',
       });
       if (!response.ok) return close('setup ' + response.status);
       const { proof, answer } = await response.json();
-      control.onopen = () => control.send(proof);
+      // Do not publish addresses. Only distinguish discovery from a failed
+      // connectivity check. A LAN path can work without a public mapping.
+      phase = / typ srflx\b/.test(answer.sdp) ? 'UDP connection failed' : 'No public UDP mapping on host';
+      control.onopen = () => { phase = 'Direct path verification failed'; control.send(proof); };
       control.onmessage = ({ data }) => {
         if (ctrl.signal.aborted) return;
         last = Date.now();
         if (link) return;
         clearTimeout(deadline);
+        failures = 0;
         select({ pc, signal: ctrl.signal });
         status('WebRTC direct · UDP · ' + data);
         heartbeat = setInterval(() => {
-          if (Date.now() - last > 25000 || control.readyState !== 'open') close();
+          if (Date.now() - last > 25000 || control.readyState !== 'open') close('No direct heartbeat');
           else control.send('ping');
         }, 8000);
       };
       await pc.setRemoteDescription(answer);
-    } catch { close(); }
+    } catch { close(phase); }
   }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) start(); });
   window.addEventListener('pagehide', () => { paused = true; clearTimeout(retry); current?.(); });
   window.addEventListener('pageshow', () => { paused = false; start(); });
   window.addEventListener('online', start);

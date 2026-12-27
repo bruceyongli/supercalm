@@ -18,7 +18,7 @@ export function allowed(method, path) {
 // STUN discovers a public mapping only. Never supply TURN credentials or accept
 // a relay, VPN or TCP candidate, even if it is the only working network.
 export function newPeer() {
-  return new RTCPeerConnection({ iceServers: [{ urls: 'stun:derp1.tailscale.com:3478' }] });
+  return new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }] });
 }
 export function directAddress(ip) {
   return typeof ip === 'string' && (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip) || /^[\da-f]+:[\da-f:]+$/i.test(ip))

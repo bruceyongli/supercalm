@@ -109,6 +109,10 @@ try {
   assert.equal(await page.evaluate(async () => (await fetch('api/version')).headers.get('x-supercalm-transport')), null);
   assert.equal(await page.evaluate(async () => (await fetch('api/session/s_fixture/story')).text()), 'story');
   assert.equal(directOffers, 1);
+  await page.waitForFunction(() => window.supercalmTransport.startsWith('WebRTC direct'), null, { timeout: 22000 });
+  assert.equal(directOffers, 2, 'a lost peer reconnects automatically without a page reload');
+  assert.equal(await page.evaluate(async () => (await fetch('api/version')).headers.get('x-supercalm-transport')), 'webrtc');
+  assert.equal(writes, 2, 'reconnection does not replay writes');
   console.log('direct_peer_browser.test ok');
 } finally {
   await browser.close();

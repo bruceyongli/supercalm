@@ -136,24 +136,29 @@ const microphoneInput = createOmniInput({
   },
 });
 
-function inputFailure(res, error) {
+function inputFailure(res, error, stage) {
+  if (error.status === 429) {
+    // Record only the failing operation and admission class, never speech.
+    const reason = error.asrBacklog ? 'asr_backlog' : error.retry?.code || 'local_capacity';
+    console.warn('[aios] voice input busy', new Date().toISOString(), stage, reason, error.retryAfterMs || 0);
+  }
   if (error.retryAfterMs) res.setHeader('Retry-After', Math.ceil(error.retryAfterMs / 1000));
   json(res, error.status || 503, { error: error.message, noFallback: true,
     ...(error.asrBacklog ? { detail: { code: 'asr_backlog' } } : {}) });
 }
 route('POST', '/api/voice/input/sessions', async (req, res) => {
   try { json(res, 200, await microphoneInput.start(JSON.parse((await readBody(req, 64000)).toString('utf8') || '{}'))); }
-  catch (error) { inputFailure(res, error); }
+  catch (error) { inputFailure(res, error, 'start'); }
 });
 for (const [method, action] of [['POST', 'audio'], ['POST', 'commit'], ['DELETE', '']]) {
   route(method, '/api/voice/input/sessions/:id' + (action ? '/' + action : ''), async (req, res, { id }) => {
     try { json(res, 200, await microphoneInput.control(id, method, action, JSON.parse((await readBody(req, 64000)).toString('utf8') || '{}'))); }
-    catch (error) { inputFailure(res, error); }
+    catch (error) { inputFailure(res, error, action || 'stop'); }
   });
 }
 route('GET', '/api/voice/input/sessions/:id/events', async (req, res, { id }) => {
   try { await microphoneInput.events(id, new URL(req.url, 'http://aios.local').searchParams.get('after') || '0', res); }
-  catch (error) { if (!res.headersSent) json(res, error.status || 503, { error: error.message }); else res.destroy(); }
+  catch (error) { if (!res.headersSent) inputFailure(res, error, 'events'); else res.destroy(); }
 });
 // Lazy expiry keyed on LAST TOUCH, run on every voice endpoint — a createdAt-based sweep would kill
 // a live long pass mid-conversation, and a timer-only sweep left abandoned sessions until the next /start.

@@ -24,6 +24,25 @@ const opening = projectConversation({ item: { sessionId: 's_test' }, evidence: {
 assert.match(opening.system, /image, audio, video, document/);
 assert.doesNotMatch(opening.history[0].content, /take.wav|test.mp4|方案%20/);
 
+// The opening follows the report, even if the owner wrote in another language.
+const update = { item: { sessionId: 's_test' }, history: [], sources: [],
+  evidence: { requestContext: 'Ship this release.', reportContext: '中文报告保留用户可见的变化。'.repeat(70) } };
+const brief = projectConversation({ ...update, opening: true, question: '' });
+assert.match(brief.text, /请用中文/);
+assert.match(brief.system, /meaningful measurement/);
+assert.doesNotMatch(brief.system, /under 40 words/);
+const english = projectConversation({ ...update, opening: true, question: '',
+  evidence: { requestContext: '请发布最新功能。', reportContext: 'The export now preserves the original dates.' } });
+assert.match(english.text, /language of the selected report/);
+for (const question of ['你给我说一个长一点的报告呢', 'Walk me through the full report.']) {
+  const expanded = projectConversation({ ...update, opening: false, question,
+    sources: [{ ts: 0, title: 'Other project history', excerpt: 'unrelated'.repeat(100) }] });
+  assert.match(expanded.system, /5–7 sentences/);
+  assert.ok(expanded.history[0].content.indexOf('Selected report:') < expanded.history[0].content.indexOf('Related project history'));
+  assert.ok(Buffer.byteLength(expanded.text + expanded.system + expanded.history[0].content) <= 5550);
+}
+assert.doesNotMatch(projectConversation({ ...update, question: 'How fast?', opening: false }).system, /5–7/);
+
 const folder = mkdtempSync(join(tmpdir(), 'voice-history-'));
 const path = join(folder, 'history.db');
 const db = new DatabaseSync(path);

@@ -12,10 +12,10 @@ try {
   page.setDefaultTimeout(9000);
   await page.route('**/*', route => {
     const file = new URL(route.request().url()).pathname.slice(1);
-    if (!file) return route.fulfill({ contentType:'text/html', body:'<link rel="stylesheet" href="styles.css"><button id="run">Voice</button>' });
+    if (!file) return route.fulfill({ contentType:'text/html', body:'<meta charset="utf-8"><link rel="stylesheet" href="styles.css"><button id="run">Voice</button>' });
     if (!/^[\w./-]+\.(?:m?js|css)$/.test(file) || file.includes('..')) return route.abort();
     let body = readFileSync('web/' + file, 'utf8');
-    if (file === 'omni-input.js') body = 'export async function listenOmni(opts) { window.mics++; opts.installCommit(()=>{}); return new Promise(resolve=>{window.say=async text=>{await opts.beforeRecognition(); if(window.occupied) throw Error("voice slot is occupied"); opts.onPartial(text); resolve({text})}}) }';
+    if (file === 'omni-input.js') body = 'export async function listenOmni(opts) { window.mics++; opts.installCommit(()=>{}); return new Promise((resolve,reject)=>{window.busyMic=()=>reject(Object.assign(Error("Voice stream HTTP 429"),{status:429})); window.say=async text=>{await opts.beforeRecognition(); if(window.occupied) throw Error("voice slot is occupied"); opts.onPartial(text); resolve({text})}}) }';
     if (file === 'tts-player.js') body = body.replace('export async function speakSmart(', 'export async function speakSmart(cue) { window.cues.push(cue); } async function unusedSmart(');
     return route.fulfill({ body, contentType:file.endsWith('css') ? 'text/css' : 'text/javascript' });
   });
@@ -151,6 +151,16 @@ try {
   await say('Wait, how many documents were translated into English?');
   assert.equal(await page.evaluate(() => calls.filter(c => c.method === 'cancel').length), 1);
   assert.equal((await actions()).length, 2);
+  const beforeBusy = await page.evaluate(() => ({ count: mics, questions: calls.filter(c => c.method === 'converse').length }));
+  await page.evaluate(() => busyMic());
+  await page.getByRole('button', { name: 'Retry mic' }).waitFor();
+  assert.equal(await page.locator('.va h2').textContent(), 'Voice input busy');
+  assert.doesNotMatch(await page.locator('.va').innerText(), /HTTP 429/);
+  assert.equal(await page.evaluate(() => mics), beforeBusy.count, 'busy creation waits for an explicit retry');
+  await page.getByRole('button', { name: 'Retry mic' }).click();
+  await listening();
+  assert.equal(await page.evaluate(() => mics), beforeBusy.count + 1);
+  assert.equal(await page.evaluate(() => calls.filter(c => c.method === 'converse').length), beforeBusy.questions);
   assert.deepEqual(errors, []);
   console.log('Default hands-free interruption, revisions, defer, back, send and dismiss passed.');
 } finally { await browser.close(); }

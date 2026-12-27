@@ -71,7 +71,7 @@ function voiceDetails(root, signal) {
     reconnect.hidden = !fallback;
     $('network').textContent = direct ? 'Direct UDP · round-trip time'
       : status.startsWith('Connecting') ? 'Connecting WebRTC · HTTPS request time'
-      : fallback ? 'Direct unavailable · HTTPS request time' : http + ' request time';
+      : fallback ? status.split(' · ')[1] || 'Direct unavailable' : http + ' request time';
     let ms;
     try {
       if (direct) ms = await window.supercalmDirectRtt?.();
@@ -176,6 +176,7 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
   const { signal } = controller;
   const details = voiceDetails(root, signal);
   let session, revision = 0, step = 0, capture, handle, commit, handsFree = false, busy = false;
+  let micBusy = false;
   let currentMessage, retry, media, pausedVoice, lastSpoken = '', selected = focusSessionId, historical = reportTs;
   const phase = (state, title, detail = '') => {
     root.dataset.phase = state;
@@ -183,7 +184,9 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
     $('[data-status]').textContent = detail;
     $('.va-level i').style.transform = 'scaleX(0)';
   };
+  const showBusyMic = () => phase('error', 'Voice input busy', 'Try again and repeat your question, or type it here.');
   const ready = () => {
+    if (micBusy) return showBusyMic();
     phase('idle', 'Ready when you are', historical ? 'Using the selected report and earlier history.'
       : selected ? 'Search is limited to this project.' : 'General conversation without project history.');
     $('.va-empty p').textContent = selected
@@ -206,7 +209,7 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
     editor.readOnly = applying || working;
     input.placeholder = pending ? 'Confirm, cancel or keep discussing…' : 'Or type a question…';
     start.hidden = busy || (listening && !working) || (session && !session.streamInput);
-    start.textContent = working ? 'Interrupt' : session ? 'Unmute mic' : 'Reconnect';
+    start.textContent = working ? 'Interrupt' : !session ? 'Reconnect' : micBusy ? 'Retry mic' : 'Unmute mic';
     stop.hidden = !listening && !working && !media;
     stop.textContent = listening && !working ? 'Mute mic' : 'Stop';
     now.hidden = !commit || working || !currentMessage?.textContent || currentMessage.parentNode.dataset.author !== 'You';
@@ -329,6 +332,7 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
     controls();
   }
   function halt() {
+    micBusy = false;
     step++; handsFree = false;
     media?.pause(); media = null;
     endCapture();
@@ -655,6 +659,7 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
   }
   async function ask(text, opening = false, existing, draft = false) {
     if (!session || capture || handle || (!text && !opening)) return;
+    micBusy = false;
     const token = ++step, began = performance.now();
     const valid = () => !signal.aborted && step === token;
     retry?.remove(); retry = null;
@@ -853,6 +858,20 @@ export function openAssistant({ focusSessionId, reportTs, preparedUpdate, contro
       controls(); void respond(words, draft);
     } catch (error) {
       if (!valid()) return;
+      if (error.status === 429) {
+        // Admission was denied. Do not replay captured audio or treat a
+        // partial transcript as an instruction, even during a confirmation.
+        handsFree = false;
+        micBusy = true;
+        if (draft) {
+          if (currentMessage === draft) currentMessage = null;
+          if (draft.textContent) node(draft.parentNode, 'small', 'Not sent');
+          else draft.parentNode.remove();
+        }
+        if (handle) phase('speaking', 'Speaking', 'Voice input busy. Retry the mic after this reply.');
+        else showBusyMic();
+        return;
+      }
       if (handle) {
         handsFree = false;
         phase('speaking', 'Speaking', 'Microphone unavailable. Tap Interrupt to retry.');
