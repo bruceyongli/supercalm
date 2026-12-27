@@ -63,10 +63,11 @@ try {
         cleanups.push(req.postDataJSON());
         return json({state:'scanning',quick:true,id:'first'});
       }
-      if (path === 'api/session/s_main/scratch') {
-        if (cleanups.length && !saved.receipt) {
-          saved.receipt = true;
-          return json({state:'done',quick:true,id:'first',removed:3,estimated:134217728,available:10*1024**3,skipped:[]});
+      if (path === 'api/session/s_main/scratch' || path === 'api/session/s_main/scratch/scan') {
+        if (path.endsWith('/scan')) saved.scanned = true;
+        if (cleanups.length && !saved.scanned) {
+          return json({state:'done',quick:true,id:'first',removed:3,estimated:134217728,available:10*1024**3,
+            skipped:[{path:'qa/profile',reason:'busy'}]});
         }
         return json({state:'ready', id:'review', device:'bb2', handles:true,available:10*1024**3,
           checked_at:Date.now(),totals:{profile:3221225472,other:1048576000},largest:[['learn645',3221225472]],
@@ -230,10 +231,13 @@ try {
       assert.match(await page.locator('.scratch-note').innerText(),/128.0 MiB/);
       assert.deepEqual(cleanups,[{confirm:true}]);
       assert.deepEqual(await geometry(),before);
-      await page.locator('[data-note-close]').click();
+      await page.locator('[data-note-review]').click();
+      assert.match(await page.locator('.scratch-files').innerText(), /1 skipped/);
+      await page.locator('[data-close-review]').click();
       await page.locator('#session-more').click();
       await menu.locator('[data-review-files]').click();
       await page.locator('.scratch-files [data-category]').waitFor();
+      assert.equal(saved.scanned,true,'Review opens a new inventory even after skipped files');
       await snap(page.locator('.scratch-files'),'files');
       await page.locator('[data-category]').selectOption('profile');
       await page.locator('[data-review-confirm]').click();

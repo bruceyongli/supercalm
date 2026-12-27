@@ -126,9 +126,13 @@ try {
   assert.equal(freshQuick.rows.find(r=>r.path==='quick/profile').reason,'');
   assert(await exists(cache));
   const clear = () => quick.quick(id,{confirm:true,includeState:true,selection:[{mode:'profile'}]});
-  const started = clear();
-  assert.equal(started.state,'cleaning');
-  assert.equal(clear().id,started.id);
+  const { withDiskSlot } = await import('../src/disk_storage.js');
+  await withDiskSlot(() => withDiskSlot(async () => {
+    const started = clear();
+    assert.equal(started.state,'cleaning');
+    assert.equal(started.quick,true);
+    assert.equal(clear().id,started.id);
+  }));
   const result = await wait(quick);
   assert.equal(result.quick,true);
   assert(result.removed > 0);

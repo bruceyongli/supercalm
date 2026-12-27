@@ -131,7 +131,7 @@ function summary(data) {
     }
     case 'done': {
       const result = data.removed ? 'Removed ' + data.removed + ' · ' + formatDiskBytes(data.estimated) + ' estimated'
-        : data.skipped.length ? 'Nothing removed' : 'No unused caches to clear';
+        : data.skipped.length || data.errors ? 'Nothing removed' : 'No unused caches to clear';
       return result + (data.skipped.length ? ' · ' + data.skipped.length + ' skipped' : '')
         + (data.errors ? ' · Scan incomplete' : '') + ' · ' + formatDiskBytes(data.available) + ' free';
     }
@@ -173,7 +173,7 @@ function cleanupController(id, title, quick, open, update) {
       const data = action ? await post(path + '/' + action,payload) : await api(path);
       if (stopped) return;
       requesting = false;
-      if (review && modal && !running(data.state) && data.state !== 'ready' && !data.skipped?.length)
+      if (review && modal && !running(data.state) && data.state !== 'ready')
         return run('scan');
       show(data);
       if (running(data.state)) timer = setTimeout(() => run(), 1800);

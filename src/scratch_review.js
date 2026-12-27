@@ -110,10 +110,10 @@ export function createScratchReview({ age = 86400, autoAge = 3 * 86400, sample =
     owner(id);
     const p = plans.get(id);
     if (p && p.state === 'ready' && p.expires > Date.now()) {
-      return launch(p, 'cleaning', async () => {
-        p.quick = true;
-        return clearCaches(id, p, p);
-      });
+      // Publish the operation type even while waiting for a disk slot so
+      // duplicate clicks join this job instead of reporting a review conflict.
+      const plan = { ...p, quick:true };
+      return launch(plan, 'cleaning', () => clearCaches(id, plan, plan));
     }
     return startScan(id, true);
   }

@@ -75,6 +75,11 @@ try {
   assert.equal(full.body.results[0].deleted, true); assert.equal(store.getSession('s_disk_deleted'), undefined);
   assert.equal(await exists(deleted.artifacts), false); assert.equal(await readFile(join(project, 'keep-code'), 'utf8'), 'important code');
   await fixture('s_disk_running'); store.updateSession('s_disk_running', { status: 'working' });
+  const scratch = '/api/session/s_disk_running/scratch';
+  const plain = await fetch(base + scratch + '/quick', { method:'POST', body:'{"confirm":true}' });
+  assert.equal(plain.status, 415, 'a simple cross-origin form request cannot start cleanup');
+  assert.equal((await post(scratch + '/quick', { confirm:'true' })).status, 409);
+  assert.equal((await (await fetch(base + scratch)).json()).state, 'idle');
   assert.equal((await post('/api/product/storage/plan', { sessions: ['s_disk_running'] })).status, 409);
   await fixture('s_disk_recovering'); store.updateSession('s_disk_recovering', { desired_status: 'working' });
   assert.equal((await post('/api/product/storage/plan', { sessions: ['s_disk_recovering'] })).status, 409);

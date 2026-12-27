@@ -135,6 +135,12 @@ try {
     assert.deepEqual(await quick.boundingBox(),fixed);
     await page.waitForFunction(()=>document.querySelector('[data-review-body]').textContent.includes('Removed 2'));
     assert.deepEqual(await page.locator('[data-storage-projects]').boundingBox(),below);
+    await page.route('**/scratch/quick', route => route.fulfill({json:{
+      state:'done',quick:true,removed:0,errors:1,skipped:[],available:58*1024**3
+    }}),{times:1});
+    await quick.click();
+    await card.getByText(/Nothing removed · Scan incomplete/).waitFor();
+    assert.deepEqual(await page.locator('[data-storage-projects]').boundingBox(),below);
     await card.locator('[data-review-files]').click();
     const inspector = page.locator('.scratch-files[open]');
     await page.locator('[data-all]').click();
