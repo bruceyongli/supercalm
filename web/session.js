@@ -3122,7 +3122,7 @@ function renderSettings(s, tmeta) {
     const description = pending.error || ('Next: '+pending.model+' · '+pending.effort+'. '+(why[pending.reason]||'Waiting for Codex to confirm.'));
     html += '<span class="setting" role="status">'+escapeHtml(description)+'</span><button type="button" data-cancel-settings>'+
       (pending.error?'Dismiss':'Cancel change')+'</button>';
-    if (pending.state==='unavailable') html += '<button type="button" data-reopen-codex>Reopen with installed Codex</button>';
+    if (pending.state==='unavailable' && !s.codex_via_proxy) html += '<button type="button" data-reopen-codex>Reopen with installed Codex</button>';
     const token = requestScope.capture();
     if (!pending.error) settingsRefreshTimer=setTimeout(()=>{if(requestScope.isCurrent(token)) loadSettings();},4000);
   }

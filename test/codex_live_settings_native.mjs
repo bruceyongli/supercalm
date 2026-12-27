@@ -7,16 +7,38 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:http';
-import { applyLiveSettings } from '../src/codex_live_settings.js';
+import { applyLiveSettings, settingsFrame } from '../src/codex_live_settings.js';
 const exec = promisify(execFile);
 const root = await mkdtemp(join(tmpdir(), 'aios-native-settings-'));
 const socket = 'aios-native-settings-' + process.pid;
 const tmux = (...args) => exec('tmux', ['-L', socket, ...args], {timeout:6000});
-let posts = 0;
-const server = createServer((req,res) => {
-  if (req.method === 'POST') posts++;
-  res.writeHead(req.method === 'POST' ? 418 : 200, {'content-type':'application/json'});
-  res.end(req.method === 'POST' ? '{"error":{"message":"No generation in settings fixture"}}' : '{"data":[]}');
+let posts = 0, turns = 0, finishTurn;
+const server = createServer(async (req,res) => {
+  if (req.method !== 'POST') return res.end('{"data":[]}');
+  let raw='';
+  for await (const chunk of req) raw+=chunk;
+  const body=JSON.parse(raw);
+  posts++;
+  // Codex can request a title in parallel. Only hold the operator's actual turn.
+  const turn=body.input?.some(i=>i.role==='user' && i.content?.some(c=>c.text==='Test a running turn.'));
+  assert(!body.input?.some(i=>i.role==='user' && i.content?.some(c=>c.text?.startsWith('/model '))));
+  if (turn) turns++;
+  const item = {id:'msg_fixture',type:'message',role:'assistant',status:'completed',
+    content:[{type:'output_text',text:'Turn finished intact.',annotations:[]}]};
+  const response = {id:'resp_fixture',object:'response',status:'in_progress',output:[]};
+  res.writeHead(200,{'content-type':'text/event-stream'});
+  const send = event => res.write('data: '+JSON.stringify(event)+'\n\n');
+  send({type:'response.created',response});
+  const complete = () => {
+    assert(!res.destroyed,'the original stream was interrupted');
+    send({type:'response.output_item.added',output_index:0,item});
+    send({type:'response.output_text.delta',item_id:item.id,output_index:0,content_index:0,delta:item.content[0].text});
+    send({type:'response.output_item.done',output_index:0,item});
+    send({type:'response.completed',response:{...response,status:'completed',output:[item],usage:{input_tokens:1,output_tokens:1,total_tokens:2}}});
+    res.end();
+  };
+  if (turn) finishTurn=complete;
+  else complete();
 });
 await new Promise(r => server.listen(0,'127.0.0.1',r));
 try {
@@ -48,19 +70,36 @@ try {
     }
     throw Error(version+' fixture timeout: '+screen.trim().slice(-2400));
   }
-  await until(s=>/› .+/.test(s)&&/gpt-6\.2-sol/i.test(s)&&!/Trust this folder\?/.test(s),20000);
+  await until(s=>/› .+/.test(s)&&/gpt-6\.2[ -]sol/i.test(s)&&!/Trust this folder\?/.test(s),20000);
+  const identity=async()=>(await tmux('display-message','-p','-t','fixture','#{pane_id}|#{pane_pid}|#{session_created}')).stdout;
+  const original=await identity();
   const control=async (target,expected='confirmed')=>{
     const applied=await applyLiveSettings(target, {screen:capture, unchanged:()=>true, start:()=>{},
       type:text=>tmux('send-keys','-t','fixture','-l','--',text), enter:()=>tmux('send-keys','-t','fixture','Enter')});
     assert.equal(applied,expected,version+' '+(await capture()).trim().slice(-1500));
   };
   await control({model:'gpt-6.2-sol',effort:'medium'});
-  const result = await until(s=>/gpt-6\.2-sol.{0,18}medium/i.test(s),6500);
+  const result = await until(s=>/gpt-6\.2[ -]sol.{0,18}medium/i.test(s),6500);
   console.log(JSON.stringify({version,effortReceipt:result.trim().split('\n').filter(l=>/medium|set model|reasoning/i.test(l)).slice(-5),posts}));
   await control({model:desired,effort:'xhigh'},omit?'unavailable':'confirmed');
-  const switched=await until(s=>s.toLowerCase().includes(omit?"model '"+desired+"' is unavailable":desired+' xhigh')&&!/› \/model/.test(s),6500);
+  const switched=await until(s=>s.toLowerCase().replace(/(gpt-[\d.]+) (astra|sol|terra|luna)\b/g,'$1-$2').includes(omit?"model '"+desired+"' is unavailable":desired+' xhigh')&&!/› \/model/.test(s),6500);
   console.log(JSON.stringify({version,modelReceipt:switched.trim().split('\n').filter(l=>/astra|set model/i.test(l)).slice(-5),posts}));
   assert.equal(posts,0,'a control command must never become a user prompt');
+  if (!omit) {
+    await tmux('send-keys','-t','fixture','-l','--','Test a running turn.');
+    await delay(200);
+    await tmux('send-keys','-t','fixture','Enter');
+    await until(s=>finishTurn && /esc to interrupt/i.test(s),8000);
+    const target={model:desired,effort:'medium'};
+    await control(target,'waiting');
+    assert(!/› \/model/.test(await capture()));
+    finishTurn();
+    await until(s=>s.includes('Turn finished intact.') && settingsFrame(s).ready,8000);
+    await control(target);
+    assert.equal(turns,1,'no replay of the original prompt');
+    console.log('PASS running turn completed intact, then effort changed in place');
+  }
+  assert.equal(await identity(),original,'the same CLI process must handle all changes');
 } finally {
   await tmux('kill-server').catch(()=>{}); server.closeAllConnections(); await new Promise(r=>server.close(r));
   await rm(root,{recursive:true,force:true,maxRetries:3,retryDelay:100});

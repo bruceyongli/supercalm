@@ -32,7 +32,7 @@ const localLog=${JSON.stringify(join(data,'device-files','terminal',sid+'.log'))
 if(a[0]==='list-panes')console.log('fixture-codex|%42|'+Number(attached)+'|0|1|1');
 if(a[0]==='display-message')console.log(a.at(-1)==='#{pane_pipe}'?Number(attached):a.at(-1).includes('|')?'%42|10|123|codex':'codex');
 if(a[0]==='pipe-pane'&&a.at(-1).includes(localLog)){fs.appendFileSync(localLog,'live output after disconnect'); fs.writeFileSync(k+'.pipe','1');}
-if(a[0]==='capture-pane')console.log((s.notice||'')+'\\n'+(s.busy?'• Working (esc to interrupt)\\n':'')+'\\n› '+(s.draft||'Ask Codex to do anything')+'\\n\\n  '+s.model+' '+s.effort+' · /project');
+if(a[0]==='capture-pane')console.log((s.notice||'')+'\\n'+(s.busy?'• Working (esc to interrupt)\\n':'')+'\\n› '+(s.draft||'Ask Codex to do anything')+'\\n\\n  '+(s.label||s.model)+' '+s.effort+' · /project');
 if(a[0]==='kill-session'||a[0]==='new-session'||a[0]==='send-keys'){
   fs.appendFileSync(k,JSON.stringify(a)+'\\n');
   if(a[0]==='send-keys'){
@@ -64,8 +64,11 @@ if(a[0]==='kill-session'||a[0]==='new-session'||a[0]==='send-keys'){
   await assert.rejects(lstat(mount),{code:'ENOENT'});
   // The failed non-live change must not persist or acknowledge even on retry.
   const before=store.getSession(sid), newAutonomy=before.autonomy==='ask'?'auto':'ask';
+  assert.equal((await post('settings',{autonomy:newAutonomy})).status,409,'busy Codex cannot be replaced');
+  await setPane({...state,busy:false});
   for(let i=0;i<2;i++){ const res=await post('settings',{autonomy:newAutonomy}); assert.equal(res.status,503);
     assert.equal(store.getSession(sid).autonomy,before.autonomy); }
+  await setPane(state);
   const queued=await post('settings',{effort:'medium'});
   assert.equal(queued.status,202,JSON.stringify(await queued.clone().json()));
   assert.equal((await queued.json()).applied,'queued'); assert.equal(store.getSession(sid).effort,'high');
@@ -99,6 +102,34 @@ if(a[0]==='kill-session'||a[0]==='new-session'||a[0]==='send-keys'){
   assert.equal((await (await fetch(base+sid+'/log?segment=original')).json()).bytes,0);
   await assert.rejects(lstat(mount),{code:'ENOENT'});
   assert.deepEqual(await readFile(attachment.path),png);
+  // Device and continuation sessions force the provider bridge even for GPT.
+  // Use the 0.180 status line and the original high -> medium change.
+  await post('settings',{cancelPending:true});
+  const proxy={...state,model:'gpt-6.3-astra',label:'GPT-6.3 Astra'};
+  store.updateSession(sid,{codex_via_proxy:1,model:proxy.model,effort:'high'});
+  await setPane(proxy);
+  await writeFile(calls,'');
+  assert.equal((await post('settings',{model:proxy.model,effort:'medium',autonomy:newAutonomy})).status,409);
+  const deferred=await post('settings',{effort:'medium'});
+  assert.equal(deferred.status,202);
+  assert.equal((await deferred.json()).native_settings.reason,'working');
+  assert.equal((await post('settings',{model:proxy.model,effort:'medium'})).status,202);
+  assert.equal(store.getSession(sid).effort,'high');
+  assert.deepEqual(await keys(),[]);
+  await setPane({...proxy,busy:false,draft:'keep this draft'}); await delay(2000);
+  assert.deepEqual(await keys(),[]);
+  await setPane({...proxy,busy:false});
+  for(let i=0;i<100&&store.getSession(sid).effort!=='medium';i++) await delay(100);
+  const after=store.getSession(sid);
+  assert.equal(after.effort,'medium'); assert.equal(after.model,proxy.model);
+  assert.equal(after.codex_via_proxy,1); assert.equal(after.codex_uuid,before.codex_uuid); assert.equal(after.tmux,before.tmux);
+  assert.deepEqual((await keys()).map(a=>a.at(-1)),['/model gpt-6.3-astra --reasoning=medium','Enter']);
+  assert(!store.eventsFor(sid,100).some(e=>e.type==='resume'));
+  store.updateSession(sid,{model:'gpt-5.5',fast_mode:0});
+  await setPane({...state,model:'gpt-5.5'});
+  assert.equal((await post('settings',{fastMode:true})).status,409);
+  assert.equal(store.getSession(sid).fast_mode,0);
+  assert.equal((await keys()).length,2,'busy fast mode must not send keys');
   console.log('PASS offline registered storage: upload 201, both image previews 200, owner checks, original session only, queued -> native receipt, failed relaunch not saved');
 } finally {
   store?.db.close(); await rm(root,{recursive:true,force:true});

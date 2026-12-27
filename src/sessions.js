@@ -2565,7 +2565,7 @@ async function pollOnce() {
     }
     await enforceUsageLimit(s, entry).catch((e) => console.error('[aios] usage limit check failed:', e.message));
     const snap = await snapshot(entry.id);
-    if (s.tool === 'codex' && !s.codex_via_proxy) {
+    if (s.tool === 'codex' && isNativeModel('codex', s.model || TOOLS.codex.model)) {
       const observed = settingsFrame(snap);
       if (observed.model && !['default','auto'].includes(observed.effort)) entry.nativeSettings = {model:observed.model,effort:observed.effort};
     }
@@ -5007,18 +5007,40 @@ route('POST', '/api/session/:id/storage-resume', async (req, res, { id: sid }) =
   } catch (error) { json(res, error.status || 409, { error: error.message, code: error.code }); }
 });
 
+async function identifyCodexPane(tmuxName) {
+  const key=(await tmux('display-message','-p','-t',tmuxName,'#{pane_id}|#{pane_pid}|#{session_created}|#{pane_current_command}')).trim();
+  const match=/^(%\d+)\|\d+\|\d+\|codex(?:-[\w.-]+)?$/i.exec(key);
+  return match && {key,target:match[1]};
+}
+
+// Settings outside the model queue (permissions, provider, /fast) must
+// never interrupt a turn or consume a draft. Recheck just before replacement.
+function withIdleCodex(s, action) {
+  return serializeAgentInput(s.tmux, async () => {
+    assertExecutionAvailable(s.id);
+    if (remoteSession(s)) throw Object.assign(Error('Use the terminal on the execution device.'),{status:409});
+    const stamp = terminalInputRevisions.get(s.tmux);
+    const original = await identifyCodexPane(s.tmux);
+    const guard = async () => {
+      const pane = await identifyCodexPane(s.tmux);
+      if (!pane || pane.key !== original?.key || !settingsFrame(await tmux('capture-pane','-p','-J','-t',pane.target)).ready ||
+          stamp !== terminalInputRevisions.get(s.tmux) || store.getSession(s.id)?.tmux !== s.tmux)
+        throw Object.assign(Error('Wait for Codex to finish and leave the terminal input empty before changing this setting.'),{status:409});
+    };
+    await guard();
+    return action(guard);
+  });
+}
+
 const nativeSettings = createCodexSettingsQueue({db:store.db,session:store.getSession,
-  identify:async tmuxName=>{
-    const key=(await tmux('display-message','-p','-t',tmuxName,'#{pane_id}|#{pane_pid}|#{session_created}|#{pane_current_command}')).trim();
-    const match=/^(%\d+)\|\d+\|\d+\|codex(?:-[\w.-]+)?$/i.exec(key);
-    return match && {key,target:match[1]};
-  },
+  identify:identifyCodexPane,
   screen:p=>tmux('capture-pane','-p','-J','-t',p), type:(p,text)=>tmux('send-keys','-t',p,'-l','--',text),
   enter:p=>tmux('send-keys','-t',p,'Enter'), revision:name=>terminalInputRevisions.get(name)||0,
   available:s=>{
     const current=store.getSession(s.id);
     return current?.tmux===s.tmux && current.tool==='codex' && !remoteSession(current) && !current.execution_dormant
-      && !current.codex_via_proxy && ['working','waiting'].includes(current.desired_status) && !pendingResumes.has(s.id) && !storageMaintenanceFor(s.id);
+      && isNativeModel('codex',current.model || TOOLS.codex.model)
+      && ['working','waiting'].includes(current.desired_status) && !pendingResumes.has(s.id) && !storageMaintenanceFor(s.id);
   },
   commit:(sid,patch)=>{
     const old=store.getSession(sid);
@@ -5028,7 +5050,7 @@ const nativeSettings = createCodexSettingsQueue({db:store.db,session:store.getSe
     const entry=reg.get(sid); if (entry) entry.nativeSettings=patch;
   }, changed:()=>bus.emit('changed')});
 function settingsResponse(s) {
-  const observed = !s.codex_via_proxy && ['working','waiting'].includes(s.status) && reg.get(s.id)?.nativeSettings;
+  const observed = ['working','waiting'].includes(s.status) && reg.get(s.id)?.nativeSettings;
   return {...decorate(observed ? {...s,...observed} : s), native_settings:nativeSettings.get(s.id)};
 }
 
@@ -5073,7 +5095,9 @@ async function changeSessionSettings(req, res, sid) {
   const changed = [];
   if (b.autonomy && AUTONOMY_LEVELS.includes(b.autonomy) && b.autonomy !== s.autonomy) { patch.autonomy = b.autonomy; changed.push('autonomy'); }
   const nextModel = cleanModelId(b.model);
-  const onlyNativeSelection = s.tool === 'codex' && !s.codex_via_proxy && Object.keys(b).length > 0
+  // The proxy changes the provider, not the running Codex TUI. A /model
+  // command inside this exact pane keeps its transport and conversation.
+  const onlyNativeSelection = s.tool === 'codex' && Object.keys(b).length > 0
     && Object.keys(b).every(k=>k==='model'||k==='effort');
   const wantedModel = nextModel || (onlyNativeSelection && (pending?.model || observed?.model)) || s.model || T.model;
   const efforts = effortsForModel(s.tool, wantedModel);
@@ -5119,6 +5143,10 @@ async function changeSessionSettings(req, res, sid) {
         ...(applied==='failed'?{error:nativeSettings.get(sid)?.error}:{})});
     } catch(e) {return json(res,e.status || 503,{error:e.message});}
   }
+  // An unsupported model, a mixed patch or an implicit fast-mode reset must
+  // never turn an effort selection into a forced restart of a live process.
+  if (alive && s.tool === 'codex' && (b.effort || changed.includes('effort')) && changed.length)
+    return json(res,409,{error:'Cannot apply this reasoning change live. Change reasoning separately on a supported Codex model. The terminal was kept.'});
   if (pending && !alive && onlyNativeSelection && ['exited', 'error'].includes(s.status)) await nativeSettings.cancel(s);
   else if (pending) return json(res,409,{error:'Cancel the pending Codex change before changing other run settings.'});
   if (!changed.length) return json(res, 200, { ...settingsResponse(s), applied: 'none' });
@@ -5128,14 +5156,19 @@ async function changeSessionSettings(req, res, sid) {
   try {
     if (alive && needsRelaunch) {
       if (pendingResumes.has(sid)) return json(res,409,{error:'A session restart is already in progress. Settings were not changed.'});
-      result = await resume(sid, { force: true, [settingsForRelaunch]:patch });
+      const relaunch = guard => resume(sid, { force: true, [settingsForRelaunch]:patch, [nativeReopenGuard]:guard });
+      result = s.tool === 'codex' ? await withIdleCodex(s,relaunch) : await relaunch();
       applied = 'relaunched';
     } else if (alive) {
       let sent = 0;
       for (const k of changed) {
         const activeModel = patch.model || s.model;
         if (s.tool === 'claude' && k === 'effort' && activeModel && !isNativeModel('claude', activeModel)) continue;
-        await sendText(s.tmux, T.live[k](patch[k])); // live, no restart
+        const command = T.live[k](patch[k]);
+        const receipt = s.tool === 'codex'
+          ? await withIdleCodex(s, () => sendTextUnlocked(s.tmux,command))
+          : await sendText(s.tmux,command);
+        if (!receipt.accepted) return json(res,409,{error:'The terminal did not accept the settings command.'});
         sent++;
       }
       applied = sent ? 'live' : 'stored';
