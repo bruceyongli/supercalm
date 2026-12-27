@@ -236,8 +236,22 @@ try {
   assert.equal(await mark('s_done').evaluate(el => getComputedStyle(el, '::after').animationName), 'none');
   await page.emulateMedia({ reducedMotion:'reduce' });
   assert.equal(await motion(), 'none');
-  assert.equal(await decision.evaluate(el => getComputedStyle(el, '::before').content), '"!"');
+  for (const id of ['s_done', 's_reply', 's_opt', 's_work']) {
+    const info = await mark(id).evaluate(el => {
+      const dot = getComputedStyle(el), ring = getComputedStyle(el, '::after');
+      return [dot.width, dot.height, dot.borderRadius, getComputedStyle(el, '::before').content,
+        ring.borderTopStyle, ring.animationName];
+    });
+    assert.deepEqual(info, ['6px','6px','50%','none', ['s_opt','s_reply'].includes(id) ? 'solid' : 'none','none']);
+  }
   await page.emulateMedia({ reducedMotion:'no-preference' });
+  const title = page.locator('[data-dk-sess][data-sid="s_opt"] b');
+  const beforeCleaning = await title.boundingBox();
+  await decision.evaluate(el => el.closest('[data-dk-sess]').setAttribute('data-cleaning', ''));
+  assert.equal(await motion(), 'cleanup-rotate', 'a background job owns the single outer ring');
+  assert.deepEqual(await title.boundingBox(), beforeCleaning);
+  await decision.evaluate(el => el.closest('[data-dk-sess]').removeAttribute('data-cleaning'));
+  assert.equal(await motion(), 'rail-request');
   const workingDot = page.locator('[data-dk-sess][data-sid="s_work"] .dk-dot');
   const dotStyle = await workingDot.evaluate((dot) => {
     const style = getComputedStyle(dot);

@@ -87,8 +87,31 @@
 #dk-side .dk-sess-l2:not(:has(.dk-sess-proj)) { display: none }
 #dk-side .dk-dot { width: 6px; height: 6px; flex: 0 0 6px; animation: none; outline: none; border: 0; box-shadow: none; background: #737d89 }
 #dk-side .dk-dot.ok { background: var(--rail-accent) }
-#dk-side .dk-dot.warn, #dk-side [data-attention] .dk-dot { background: var(--rail-amber) }
+#dk-side .dk-dot.warn { background: var(--rail-amber) }
 #dk-side .dk-dot.error { background: var(--rail-red) }
+
+/* One fixed dot. Only a request for input gets a breathing ring. */
+#dk-side .dk-dot[data-indicator] { position:relative; border-radius:50% }
+#dk-side .dk-dot[data-indicator=quiet] { background:transparent }
+#dk-side .dk-dot[data-indicator=waiting] { background:var(--rail-dim) }
+#dk-side .dk-dot:is([data-indicator=starting],[data-indicator=retrying]) { background:#98b1c8 }
+#dk-side .dk-dot[data-indicator=decision] { color:var(--rail-amber); background:currentColor }
+#dk-side .dk-dot[data-indicator=action] { color:var(--rail-red); background:currentColor }
+/* While cleaning, reserve the single outer ring for the progress arc.
+   Keeping the quiet dot transparent also lets that arc remain visible. */
+#dk-side .dk-sess:not([data-cleaning]) .dk-dot:is([data-indicator=decision],[data-indicator=action])::after {
+  content:''; position:absolute; inset:-3px; border:1px solid currentColor;
+  border-radius:50%; opacity:.72; pointer-events:none;
+}
+@media (prefers-reduced-motion:no-preference) {
+  #dk-side .dk-sess:not([data-cleaning]) .dk-dot:is([data-indicator=decision],[data-indicator=action])::after {
+    animation:rail-request 3.2s ease-in-out infinite;
+  }
+}
+@keyframes rail-request {
+  0%,100% { transform:scale(.94); opacity:.78 }
+  50% { transform:scale(1.24); opacity:.32 }
+}
 #dk-side .rail-line [data-rail-actions] { opacity: 0; position: absolute; top: calc((var(--rail-row) - 28px)/2); right: 5px; width: 28px; height: 28px }
 #dk-side .rail-line:is(:hover,:focus-within) [data-rail-actions], #dk-side [data-rail-actions][aria-expanded=true] { opacity: 1 }
 #dk-side .rail-line:is(:hover,:focus-within,:has([aria-expanded=true])) .dk-sess-age { opacity: 0 }
@@ -143,15 +166,12 @@
   content: attr(data-count); font: 550 11px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
 }
 #dk-side .dk-helper-alerts { flex: none; flex-wrap: nowrap; max-width: none; margin: 0; gap: var(--helper-gap) }
-#dk-side .dk-helper-alerts button { min-width: 28px; color: var(--rail-amber); background: transparent }
+#dk-side .dk-helper-alerts button { min-width: 28px; gap:5px; color: var(--rail-amber); background: transparent }
 #dk-side .dk-helper-alerts button::before {
-  content: ''; width: 13px; height: 13px; background: currentColor;
-  mask: url("data:image/svg+xml,%3Csvg viewBox='0 0 20 20' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M4 14h12l-1.5-2.5V8a4.5 4.5 0 0 0-9 0v3.5zM8.5 16.5q1.5 2 3 0M10 2v1' fill='none' stroke='black' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  content:''; width:5px; height:5px; border-radius:50%; background:currentColor;
 }
-#dk-side .dk-helper-alerts button[data-helper-blocked] { color: var(--rail-red); background: transparent }
-#dk-side .dk-helper-alerts button[data-helper-blocked]::before {
-  mask-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 20 20' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M7 2h6l5 5v6l-5 5H7l-5-5V7zM10 6v5m0 3v.1' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E");
-}
+#dk-side .dk-helper-alerts button[data-needs-input]::before { outline:1px solid currentColor; outline-offset:2px }
+#dk-side .dk-helper-alerts button[data-helper-blocked] { color: var(--rail-red) }
 #dk-side .dk-helper-alerts button:is(:hover,:focus-visible) { background: #efb55342; color: #ffda9c }
 #dk-side .dk-helper-alerts button[data-helper-blocked]:is(:hover,:focus-visible) { background: #ff857840; color: #ffcbbe }
 #dk-side .dk-agent-group:has(> .dk-agent-helpers > summary:hover) > .rail-family-line [data-rail-actions] { opacity: 1 }
@@ -244,41 +264,6 @@ body.session-page:has(#session-shell:not(.from-phone) [data-rail-toggle]) #dk-ex
   body.session-page:not(.dk-collapsed) #session-shell [data-rail-toggle] { display: none }
 }
 
-/* Keep the 6px slot stable. The larger marks and halo paint outside it. */
-#dk-side .dk-dot[data-indicator] { position:relative; font-style:normal }
-#dk-side [data-indicator=quiet] { visibility:hidden }
-#dk-side .dk-dot:is([data-indicator=decision],[data-indicator=action],[data-indicator=review],[data-indicator=retrying]) { background:transparent }
-#dk-side .dk-dot[data-indicator]::before {
-  position:absolute; inset:-3px; display:grid; place-items:center; border-radius:50%;
-  font:750 10px/1 system-ui,sans-serif; color:var(--rail-bg);
-}
-#dk-side .dk-dot[data-indicator=decision]::before { content:"!"; background:var(--rail-amber) }
-#dk-side .dk-dot[data-indicator=action]::before { content:"!"; background:var(--rail-red) }
-#dk-side .dk-dot[data-indicator=blocked]::before { content:"−"; background:var(--rail-red); font-size:12px }
-#dk-side .dk-dot[data-indicator=error]::before { content:"×"; background:var(--rail-red); font-size:12px }
-#dk-side .dk-dot[data-indicator=review]::before {
-  content:''; inset:-2px auto auto 0; width:4px; height:8px;
-  border:solid var(--rail-accent); border-width:0 2px 2px 0; border-radius:0; transform:rotate(45deg);
-}
-#dk-side .dk-dot[data-indicator=retrying]::before { content:"↻"; color:var(--rail-amber); font-size:14px }
-#dk-side .dk-dot[data-indicator=starting] { background:transparent; box-shadow:0 0 0 1.5px #9fbddd }
-#dk-side .dk-dot[data-indicator=waiting] { background:transparent; box-shadow:0 0 0 1.5px var(--rail-dim) }
-#dk-side .dk-dot[data-indicator=exited] { border-radius:1px }
-#dk-side .dk-helper-alerts [data-helper-needs][data-needs-input]::before {
-  content:"!"; mask:none; border-radius:50%; width:12px; height:12px; text-align:center;
-  font:750 10px/12px system-ui,sans-serif; color:var(--rail-bg); background:var(--rail-amber)
-}
-@media (prefers-reduced-motion:no-preference) {
-  #dk-side .dk-dot:is([data-indicator=decision],[data-indicator=action])::after {
-    content:''; position:absolute; inset:-3px; border:1px solid var(--rail-amber); border-radius:50%;
-    animation:rail-request 2.8s ease-out infinite; pointer-events:none;
-  }
-  #dk-side .dk-dot[data-indicator=action]::after { border-color:var(--rail-red) }
-}
-@keyframes rail-request {
-  0% { transform:scale(1); opacity:.8 }
-  65%,100% { transform:scale(1.72); opacity:0 }
-}
 #dk-side .dk-sess-l1 { gap: 10px; padding-left: 3px; }
 #dk-side .dk-sess[aria-current] .dk-sess-l1 b { font-weight: 620; }
 
