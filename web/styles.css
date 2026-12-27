@@ -3261,11 +3261,29 @@ body.map-expanded-open { overflow: hidden; }
   width:max-content; margin:0 auto; border-radius:22px; color:#d0e0df;
   background:#172124ef; font:13px/1.4 system-ui; font-variant-numeric:tabular-nums;
 }
-.preview-surface > .media-pager { position:absolute; bottom:max(9px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); z-index:4; }
-.preview-surface:has(> .media-pager):has(video) > .media-pager { bottom:68px }
+/* Keep the gallery stage stable even for tiny screenshots. Both sets of
+   controls sit in the margins. Fullscreen keeps the entire viewport. */
+.preview-surface:not(.full,.preview-inline):has(> .media-pager) {
+  --gallery-edge:calc(64px + max(env(safe-area-inset-top,0px),env(safe-area-inset-bottom,0px)));
+  --preview-height:max(1px,100dvh - 2 * var(--gallery-edge));
+  height:var(--preview-height); display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); align-items:center;
+}
+.preview-surface > .media-pager {
+  position:absolute; top:calc(100% + 7px); left:50%; transform:translateX(-50%); z-index:4;
+  border-radius:26px; opacity:0; pointer-events:none; transition:opacity .15s;
+}
+.preview-surface:is(.full,.preview-inline) > .media-pager { top:auto; bottom:max(10px,env(safe-area-inset-bottom)) }
+.preview-surface:is(.full,.preview-inline):has(video) > .media-pager { bottom:calc(68px + env(safe-area-inset-bottom,0px)) }
+.preview-surface.show-tools > .media-pager,.preview-surface > .media-pager:has(:focus-visible) {
+  opacity:1; pointer-events:auto;
+}
 .preview-surface > .media-pager button, .va-files > .media-pager button, .pdf-reader > .media-pager button {
   display:grid; place-items:center; cursor:pointer; font:20px/1 system-ui; border:none;
   color:#a5d4cb; width:42px; height:40px; padding:0; border-radius:50%; background:none;
 }
 .media-pager button:hover { background:#ffffff12 }
+.preview-surface > .media-pager button {
+  width:68px; height:50px; font-size:24px; border-radius:25px; touch-action:manipulation;
+}
+.preview-surface > .media-pager button:is(:hover,:focus-visible) { background:#ffffff12; color:white }
 .media-pager output { min-width:5ch; text-align:center; color:inherit; }

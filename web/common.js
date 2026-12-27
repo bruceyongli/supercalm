@@ -686,6 +686,7 @@ export function createPreview(title, { parent = document.body, inline = false, c
   };
   surface.onpointerleave = event => {
     if (event.pointerType === 'touch') return;
+    if (surface.querySelector(':scope > .media-pager')) return;
     // Allow crossing the narrow gap to the floating controls.
     clearTimeout(timeout);
     timeout = setTimeout(hide, 300);
@@ -709,6 +710,7 @@ export function createPreview(title, { parent = document.body, inline = false, c
     catch { if (surface.isConnected) setFull(true); } // e.g. iPhone or restricted embedding
   };
   surface.onkeydown = event => {
+    if (['ArrowLeft','ArrowRight'].includes(event.key) && surface.querySelector(':scope > .media-pager')) reveal();
     if (event.key !== 'Escape' || !surface.classList.contains('full')) return;
     event.preventDefault();
     if (document.fullscreenElement === surface) void document.exitFullscreen();
@@ -746,12 +748,16 @@ export function createPreview(title, { parent = document.body, inline = false, c
     let outside = false;
     dialog.onpointermove = event => {
       if (event.target !== dialog || event.pointerType === 'touch') return;
+      if (surface.querySelector(':scope > .media-pager')) return reveal();
       // Moving out of an embedded document can skip the surface entirely.
       const rect = bar.getBoundingClientRect();
       if (event.clientY >= rect.top && event.clientY <= rect.bottom &&
           event.clientX >= rect.left && event.clientX <= rect.right) reveal();
     };
-    dialog.onpointerdown = e => { outside = !!blank(e.target); };
+    dialog.onpointerdown = e => {
+      outside = !!blank(e.target);
+      if (!outside && surface.querySelector(':scope > .media-pager')) reveal();
+    };
     dialog.onclick = e => { if (outside && blank(e.target)) close(); outside = false; };
     dialog.showModal();
   } else {
@@ -770,13 +776,20 @@ export function mediaPager(host, total, initial, select, kind = 'media') {
   nav.setAttribute('aria-label', kind === 'page' ? 'PDF pages' : 'Images and videos');
   nav.innerHTML = '<button type="button">←</button><output aria-live="polite"></output><button type="button">→</button>';
   const [prev, next] = nav.querySelectorAll('button');
+  const count = nav.querySelector('output');
+  // Reserve the widest count, including the change from 9 to 10.
+  if (host.classList.contains('preview-surface')) count.style.minWidth = (2 * String(total).length + 3) + 'ch';
   prev.setAttribute('aria-label', 'Previous ' + kind);
   next.setAttribute('aria-label', 'Next ' + kind);
-  const update = () => { nav.querySelector('output').textContent = (index + 1) + ' / ' + total; };
+  const update = () => { count.textContent = (index + 1) + ' / ' + total; };
   function move(delta) {
     index = (index + delta + total) % total;
     update();
     select(index);
+    // WebKit leaves focus outside the gallery after a pointer click. Keep
+    // subsequent arrow keys inside the modal, without moving keyboard focus.
+    if (host.classList.contains('preview-surface') && !host.contains(document.activeElement))
+      host.querySelector('.preview-content')?.focus({preventScroll:true});
   }
   prev.onclick = () => move(-1);
   next.onclick = () => move(1);
