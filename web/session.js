@@ -16,6 +16,7 @@ import { fitTerminalGrid } from './terminal-layout.js';
 import { installTerminalScrolling, terminalScrollMode, terminalHasNativeLatest, terminalLatestVisible } from './terminal-scroll.js';
 import { mountFilePreview, previewPdf, previewWorkbook } from './file-preview.js';
 import { attachmentDraft, captureTransferredFiles, COMPOSER_FILE_LIMIT, missingMediaBytes, previewDescriptor } from './composer-files.js';
+import { installSessionCleanup } from './scratch-review.js';
 import { installSessionHandoff } from './session-handoff.js';
 import { groupedModelOptions, modelOptionLabel } from './model-select.js';
 import { installSessionViewportSync } from './session-viewport.js';
@@ -89,10 +90,16 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
           <span class="session-actions">
             <button class="btn ghost sm session-more" id="session-more" type="button" title="Session actions" aria-label="Session actions" aria-expanded="false">•••</button>
             <span class="session-actions-menu" id="session-actions-menu" role="menu" hidden>
-              <span class="workspace-label" id="session-rollup" hidden></span>
-              <span class="status-txt" id="s-status"></span>
+              <span class="session-menu-meta">
+                <span class="workspace-label" id="session-rollup" hidden></span>
+                <span class="status-txt" id="s-status"></span>
+              </span>
               <button type="button" id="session-voice" role="menuitem"><b>Voice Assistant</b><span>Ask Omni about this project</span></button>
               <button type="button" id="session-pin" role="menuitem"><b>Pin session</b></button>
+              <span class="session-cleanup-row">
+                <button type="button" data-quick-clean role="menuitem"><b>Clear caches</b><span>Browser &amp; build · idle 24h+</span></button>
+                <button type="button" data-review-files role="menuitem" aria-label="Review temporary files">Review</button>
+              </span>
               <button type="button" data-copy-session="link" role="menuitem"><b>Copy session link</b></button>
               <button type="button" data-copy-session="id" role="menuitem"><b>Copy session ID</b><code></code></button>
               <span class="session-copy-result" data-copy-result role="status"></span>
@@ -344,6 +351,7 @@ if ('ResizeObserver' in window) {
   headerObserver.observe(shell.querySelector('header'));
 }
 
+installSessionCleanup($('#session-actions-menu'), id, _sig);
 const openHandoff = installSessionHandoff($('#session-actions-menu'), id, _sig);
 $('#session-voice').onclick = async () => {
   const { startVoiceMode } = await import('./voicemode.js');
@@ -1082,7 +1090,7 @@ for (const button of shell.querySelectorAll('.main-tabs [data-main-view]:not([da
 $('#side-tabs').addEventListener('click', e => { if (e.target.closest('[data-tab]')) closeWorkspaceMenu(); });
 window.addEventListener('aios:story-rollup', ({ detail }) => {
   if (detail?.sessionId !== id) return;
-  $('#session-rollup').textContent = detail.text;
+  $('#session-rollup').title = $('#session-rollup').textContent = detail.text;
   $('#session-rollup').hidden = !detail.text;
 }, { signal:_sig });
 peerReview.onclick = () => {

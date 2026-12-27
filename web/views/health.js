@@ -53,35 +53,6 @@ const HEALTH_CSS = `
       .storage-table td:nth-child(n+3) { white-space:nowrap; }
       .storage-table input { width:20px; height:20px; }
       .storage-section .health-row a { min-width:0; overflow-wrap:anywhere; }
-      .scratch-review { margin:16px 0; border-block:1px solid #29333d; padding:4px 0 14px; font:13px/1.5 system-ui,sans-serif; color:#d8e2ea; color-scheme:dark }
-      [data-scratch-review] { scroll-margin-top:72px }
-      .scratch-review .health-meta,.scratch-top span { color:#9eafbe; font-size:12px }
-      .scratch-top,.scratch-line,.scratch-picker,.scratch-legend { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:10px 0 }
-      .scratch-top,.scratch-legend { flex-wrap:wrap }
-      .scratch-top h3 { margin:0; font-size:15px; font-weight:580 }
-      .scratch-picker select { flex:1; width:0; text-overflow:ellipsis; min-width:0 }
-      .scratch-review button { cursor:pointer }
-      .scratch-review [data-policy] { margin:10px 0 16px; accent-color:#83c4b6 }
-      .scratch-review [data-policy] input { margin:0 5px 0 0; vertical-align:middle }
-      .scratch-review input[type=search] { width:100%; background:#0f141b; border:1px solid #2e3947; color:#dce4eb; padding:8px; border-radius:6px; margin-top:10px }
-      .scratch-review .health-info { color:#d6b277 }
-      .scratch-review button:is([data-review-scan],[data-review-confirm]) { background:#1a3534; color:#a6ded2; border-color:#31514e; padding-inline:14px }
-      .scratch-review button:hover:enabled { border-color:#84bcb2 }
-      .scratch-review summary { font-size:12px; color:#bac8d4 }
-      .scratch-bar { display:flex; height:8px; overflow:hidden; border-radius:4px }
-      .scratch-bar i,.scratch-legend span::before { background:#77b7aa }
-      .scratch-bar i:nth-child(2),.scratch-legend span:nth-child(2)::before { background:#829bb7 }
-      .scratch-bar i:last-child,.scratch-legend span:last-child::before { background:#384552 }
-      .scratch-legend { justify-content:flex-start; font-size:12px; color:#a5b5c2; gap:5px 16px }
-      .scratch-legend span::before { content:''; display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px }
-      .scratch-line b,.scratch-legend b { color:#dce4eb; font-variant-numeric:tabular-nums; white-space:nowrap; font-weight:500 }
-      .scratch-line { margin:0; padding:8px 5px; font-size:12px; border-bottom:1px solid #202a35 }
-      .scratch-line span { flex:1; min-width:0; overflow-wrap:anywhere }
-      .scratch-line small { display:block; color:#95a7b7; font-size:11px }
-      .scratch-line input { accent-color:#83c4b6; width:16px; height:16px; margin:0; flex:none }
-      label.scratch-line { cursor:pointer }
-      label.scratch-line:is(:hover,:has(input:checked)) { background:#18272c }
-      .scratch-review [data-candidates] { margin-block:8px; max-height:min(34dvh,355px); overflow:auto; overscroll-behavior:contain }
       .resource-table { table-layout:fixed; }
       .resource-table th:first-child { width:54%; }
       .resource-with-disk th:first-child { width:42%; }

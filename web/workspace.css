@@ -113,6 +113,9 @@
 #workspace-menu button b, #session-actions-menu button b { font-weight: 550; }
 #workspace-menu button span, #session-actions-menu button span { color: var(--muted); font: 12px/1.35 var(--ui); }
 #session-actions-menu button.danger { color: #ffac9e; }
+#session-actions-menu .session-menu-meta { display:flex; align-items:center; height:32px; overflow:hidden }
+#session-actions-menu .session-menu-meta :is(#session-rollup,#s-status) { padding:4px 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0 }
+#session-shell.story-mode .session-menu-meta:has(#session-rollup[hidden])::before { content:'Session actions'; color:var(--muted); padding:0 10px; font-size:12px }
 #session-actions-menu #s-status { font: 12px/1.5 var(--ui); padding: 4px 10px; display: block; }
 #session-shell.story-mode #session-actions-menu #s-status { display: none; }
 #workspace-menu .workspace-label, #session-toolbar .workspace-label, #composer-add-menu .workspace-label {

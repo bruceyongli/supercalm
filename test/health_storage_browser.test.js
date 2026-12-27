@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright';
 
-const assets = new Map(['views/health.js', 'health-storage.js', 'scratch-review.js', 'health-resources.js', 'common.js', 'session-indicator.js', 'provider-issue.js', 'markdown-inline.js', 'file-reference.js']
+const assets = new Map(['views/health.js', 'scratch-review.css', 'health-storage.js', 'scratch-review.js', 'health-resources.js', 'common.js', 'session-indicator.js', 'provider-issue.js', 'markdown-inline.js', 'file-reference.js']
   .map(name => [`/${name}`, readFileSync(new URL(`../web/${name}`, import.meta.url))]));
 const component = { label: 'Terminal log', path: '/private/fixture/logs/s_killed.log', exclusive_bytes: 4096, bytes: 4096 };
 const rows = [
@@ -16,7 +16,7 @@ const liveStorage = { available: true, migrated_roots: 0, planned_roots: 12,
 let scan = 1, scanning = false, storageCalls = 0, capacityCalls = 0, cleanupCalls = [], planCalls = [], resourceCalls = 0;
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://127.0.0.1').pathname;
-  if (assets.has(path)) { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(assets.get(path)); return; }
+  if (assets.has(path)) { res.writeHead(200, { 'content-type': path.endsWith('.css') ? 'text/css' : 'text/javascript' }); res.end(assets.get(path)); return; }
   let body = ''; for await (const chunk of req) body += chunk;
   const json = data => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
   if (path === '/api/product/resources') { resourceCalls++; return json({ state: 'ready', checked_at: resourceCalls, errors: [],
@@ -43,6 +43,11 @@ const server = createServer(async (req, res) => {
     rows:[{index:0,kind:'profile',path:'learn645/accept/R3-keep/sel-chinese/profile',bytes:290000000,cache:48000000,newest:Date.now()-2*86400000},
     {index:1,kind:'profile',path:'scoreqa/map637.chrome',bytes:331000000,cache:55000000,newest:Date.now()-3*86400000},
     {index:2,kind:'profile',path:'<script>unsafe</script>',bytes:111562021568,cache:0,reason:'recent',newest:Date.now()}] });
+  if (path === '/api/session/s_running/scratch/quick') {
+    assert.deepEqual(JSON.parse(body), {confirm:true});
+    await new Promise(r=>setTimeout(r,150));
+    return json({ state:'done', quick:true,removed:2,estimated:103000000,available:58*1024**3,skipped:[] });
+  }
   if (path === '/api/session/s_running/scratch/cleanup') {
     const payload = JSON.parse(body);
     assert.deepEqual(payload,{plan:'scan-1',selection:[{index:0,mode:'profile'}],confirm:true,includeState:true});
@@ -58,7 +63,7 @@ const server = createServer(async (req, res) => {
     return json({ results: [{ id: 's_killed', ok: true }], estimated_bytes: 4096, net_available_change_bytes: -2 * 1024 ** 3,
       capacity_after: { available_bytes: 18 * 1024 ** 3 }, note: 'Confirmed cleanup receipt.' });
   }
-  res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<!doctype html><meta name="viewport" content="width=device-width"><style>body{margin:0}.shell{display:flex}aside{width:280px;flex-shrink:0}#view{flex:1;min-width:0}main{margin:0 auto}@media(max-width:800px){aside{display:none}}</style><div class="shell"><aside></aside><main id="view"></main></div><script type="module">window.errors=[];addEventListener('unhandledrejection',e=>window.errors.push(String(e.reason)));window.health=await import('/views/health.js');window.health.init(document.querySelector('#view'));</script>`);
+  res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/scratch-review.css"><style>body{margin:0}.shell{display:flex}aside{width:280px;flex-shrink:0}#view{flex:1;min-width:0}main{margin:0 auto}@media(max-width:800px){aside{display:none}}</style><div class="shell"><aside></aside><main id="view"></main></div><script type="module">window.errors=[];addEventListener('unhandledrejection',e=>window.errors.push(String(e.reason)));window.health=await import('/views/health.js');window.health.init(document.querySelector('#view'));</script>`);
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch({ headless: true });
@@ -120,27 +125,39 @@ try {
     assert.equal(cleanupCalls.at(-1).confirm, true);
     assert.deepEqual(planCalls.at(-1), { sessions: ['s_killed'], mode: 'delete' });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, 'no whole-page horizontal overflow');
-    const inspector = page.locator('[data-scratch-review]');
+    const card = page.locator('[data-scratch-review]');
+    const quick = card.locator('[data-quick-clean]');
+    await quick.scrollIntoViewIfNeeded();
+    const fixed = await quick.boundingBox(), below = await page.locator('[data-storage-projects]').boundingBox();
+    if (process.env.SCRATCH_SHOTS) await card.screenshot({path:process.env.SCRATCH_SHOTS+'/health-'+viewport.width+'.png'});
+    await quick.click();
+    assert(await quick.isDisabled());
+    assert.deepEqual(await quick.boundingBox(),fixed);
+    await page.waitForFunction(()=>document.querySelector('[data-review-body]').textContent.includes('Removed 2'));
+    assert.deepEqual(await page.locator('[data-storage-projects]').boundingBox(),below);
+    await card.locator('[data-review-files]').click();
+    const inspector = page.locator('.scratch-files[open]');
     await page.locator('[data-all]').click();
     assert.match(await inspector.innerText(), /2 of 2 selected/);
     assert.equal(await inspector.locator('[data-candidates] script').count(),0);
     assert.equal(await inspector.locator('[data-candidates] input').count(),2);
     await inspector.locator('[data-category]').selectOption('profile');
-    assert(await inspector.locator('[data-review-confirm]').isDisabled());
+    assert.equal(await inspector.locator('[data-review-confirm]').innerText(),'Review all');
     await inspector.locator('[data-path-filter]').fill('learn645');
     await inspector.locator('[data-all]').click();
     assert.match(await inspector.innerText(), /1 of 1 selected/);
     await inspector.locator('[data-path-filter]').fill('');
-    assert(await inspector.locator('[data-review-confirm]').isDisabled());
+    assert.equal(await inspector.locator('[data-review-confirm]').innerText(),'Review all');
     await inspector.locator('[data-candidates] input').first().check();
     if (process.env.SCRATCH_SHOTS) await inspector.screenshot({path:process.env.SCRATCH_SHOTS+'/review-'+viewport.width+'.png'});
     await inspector.locator('[data-review-confirm]').click();
     assert(await page.locator('[data-remove]').isDisabled());
     await page.locator('[data-dismiss]').click();
     await inspector.locator('[data-review-confirm]').click();
-    await page.locator('.storage-confirm[open] input').check();
+    await page.locator('.scratch-confirm[open] input').check();
     await page.locator('[data-remove]').click();
     await page.waitForFunction(()=>document.querySelector('[data-review-body]').textContent.includes('Removed 1'));
+    await page.locator('[data-close-review]').click();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
     const resourceReads = resourceCalls;
     await page.evaluate(() => { window.health.teardown(); document.querySelector('#view').innerHTML = '<div id="next">Next view</div>'; window.dispatchEvent(new Event('focus')); });

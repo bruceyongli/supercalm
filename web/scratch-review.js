@@ -6,207 +6,313 @@ const labels = { cache:'Browser cache only', profile:'Entire test profiles', bui
 const reasons = { recent:'Changed within 24h', protected:'Protected', busy:'In use', unknown:'Usage unknown', changed:'Changed', 'changed-or-partial':'Changed or partially removed' };
 const post = (path, body) => api(path, { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body) });
 
-export function mountScratchReview(host, size) {
+export function formatDiskBytes(bytes) {
+  if (!Number.isFinite(Number(bytes))) return '—';
+  const n = Number(bytes);
+  for (const [unit, scale] of [['TiB', 1024 ** 4], ['GiB', 1024 ** 3], ['MiB', 1024 ** 2], ['KiB', 1024]])
+    if (n >= scale) return `${(n / scale).toFixed(1)} ${unit}`;
+  return `${Math.round(n)} B`;
+}
+
+const cacheBytes = rows => rows.reduce((n,r) => n + (r.kind === 'build' ? r.bytes : r.cache || 0), 0);
+const running = state => ['scanning','cleaning'].includes(state);
+
+function renderFiles(body, data, title, submit) {
+  const size = formatDiskBytes;
+  const total = Object.values(data.totals).reduce((a,b) => a+b,0);
+  const eligible = data.rows.filter(r => !r.reason);
+  const kept = data.rows.filter(r => r.reason);
+  const groups = Object.keys(labels).map(mode => {
+    const rows = eligible.filter(r => mode === 'cache' ? r.cache : r.kind === mode);
+    const bytes = sum(rows, mode === 'cache' ? 'cache' : 'bytes');
+    return { mode, rows, bytes };
+  }).filter(g => g.bytes);
+  const protectedBytes = total - sum(eligible);
+  const parts = [cacheBytes(eligible), sum(eligible)-cacheBytes(eligible), protectedBytes];
+  const names = ['Caches','Needs review','Kept'];
+  body.innerHTML = `<div class="scratch-top"><b>${size(total)} in tmp</b><span>${esc(data.device)} · ${size(data.available)} free · ${new Date(data.checked_at).toLocaleTimeString()}</span></div>
+    <div class="scratch-bar">${parts.map(n=>`<i style="width:${100*n/(total||1)}%"></i>`).join('')}</div>
+    <div class="scratch-legend">${parts.map((n,i)=>`<span>${names[i]} <b>${size(n)}</b></span>`).join('')}</div>
+    ${!data.handles ? '<p class="health-info">Open files could not be verified. Cleanup is unavailable.</p>' : ''}
+    ${data.errors ? `<p class="health-info">${data.errors} unreadable or changing locations. Totals are incomplete.</p>` : ''}
+    <div class="health-meta">Temporary browser profiles · ${data.rows.filter(r=>r.kind==='profile').length} found · ${size(data.totals.profile || 0)} total · ${eligible.filter(r=>r.kind==='profile').length} ready for review</div>
+    <details><summary>Largest items in tmp</summary>${data.largest.map(([name,n])=>`<div class="scratch-line"><span>${esc(name)}</span><b>${size(n)}</b></div>`).join('')}</details>
+    <details><summary>Why files are kept · ${size(protectedBytes)}</summary>
+      ${Object.entries(reasons).map(([key,label]) => {
+        const rows = kept.filter(r=>r.reason===key);
+        return rows.length ? `<div class="scratch-line"><span>${label} · ${rows.length}</span><b>${size(sum(rows))}</b></div>` : '';
+      }).join('')}
+      ${[['protected','Managed or marked folders'],['media','Other media'],['other','Unclassified files']].map(([key,label])=>data.totals[key] ? `<div class="scratch-line"><span>${label}</span><b>${size(data.totals[key])}</b></div>`:'').join('')}
+      <p class="health-meta">A .aios-keep file protects its folder. Links, Git trees and managed jobs are excluded from this cleanup.</p>
+    </details>
+    ${groups.length ? `<div class="scratch-picker"><select aria-label="Cleanup category" data-category>${groups.map(g=>`<option value="${g.mode}">${labels[g.mode]} · ${size(g.bytes)}</option>`).join('')}</select></div>
+      <div class="health-meta" data-mode-note></div><div class="scratch-picker"><input type="search" data-path-filter placeholder="Filter by path" aria-label="Filter temporary paths"><button data-all>Select all</button></div><div data-candidates></div>
+      <div class="scratch-top scratch-footer"><span data-choice></span><button data-review-confirm disabled>Review cleanup</button></div>` : '<p>No eligible temporary files found.</p>'}`;
+  if (!groups.length) return;
+  const category = body.querySelector('[data-category]'), list = body.querySelector('[data-candidates]');
+  const all = body.querySelector('[data-all]'), review = body.querySelector('[data-review-confirm]');
+  const filter = body.querySelector('[data-path-filter]');
+  let group, field, matches;
+  const chosen = new Set();
+  function update() {
+    review.disabled = !matches.length;
+    review.textContent = chosen.size ? 'Review selected' : filter.value ? 'Review matches' : 'Review all';
+    all.disabled = !matches.length;
+    all.textContent = chosen.size && chosen.size === matches.length ? 'Clear all' : filter.value ? 'Select matches' : 'Select all';
+    body.querySelector('[data-choice]').textContent = chosen.size
+      ? `${chosen.size} of ${matches.length} selected · ${size(sum([...chosen],field))}`
+      : `${matches.length} items · ${size(sum(matches, field))}`;
+  }
+  function selectGroup() {
+    chosen.clear();
+    group = groups.find(g => g.mode === category.value);
+    field = group.mode === 'cache' ? 'cache' : 'bytes';
+    const note = body.querySelector('[data-mode-note]');
+    note.classList.toggle('health-info',group.mode === 'profile');
+    note.textContent = {
+      cache:'Only HTTP, code and graphics caches. Keeps sign-ins, IndexedDB and offline data.',
+      profile:'Includes the cache above, test sign-ins, IndexedDB and offline data. Choose only disposable test profiles.',
+      build:'Only recognized compiler and build caches. Next builds may take longer.',
+      recording:'Only Playwright video.webm and trace.zip in test output directories. Save required evidence first.'
+    }[group.mode];
+    matches = group.rows.filter(r => r.path.toLowerCase().includes(filter.value.trim().toLowerCase()));
+    list.innerHTML = matches.map((r,i)=>`<label class="scratch-line"><input type="checkbox" value="${i}"><span>${esc(r.path)}<small>${new Date(r.newest).toLocaleString()}</small></span><b>${size(r[field])}</b></label>`).join('');
+    list.scrollTop = 0;
+    update();
+  }
+  category.onchange = () => { filter.value = ''; selectGroup(); };
+  filter.oninput = selectGroup;
+  list.onchange = e => {
+    const row = matches[Number(e.target.value)];
+    if (e.target.checked) chosen.add(row); else chosen.delete(row);
+    update();
+  };
+  all.onclick = () => {
+    const check = chosen.size !== matches.length;
+    chosen.clear();
+    list.querySelectorAll('input').forEach((el,i) => { el.checked = check; if (check) chosen.add(matches[i]); });
+    update();
+  };
+  review.onclick = () => {
+    const mode = group.mode;
+    const targets = chosen.size ? [...chosen] : matches;
+    const selection = targets.map(r=>({ index:r.index, mode }));
+    const dialog = document.createElement('dialog');
+    dialog.className = 'scratch-confirm scratch-ui';
+    dialog.innerHTML = `<h2>Remove ${mode === 'cache' ? 'browser caches' : labels[mode].toLowerCase()}?</h2>
+      <div class="storage-path">${esc(title)}</div>
+      <p>${targets.length} selected · approximately ${size(sum(targets,field))}. Disk space actually freed may differ.</p>
+      <p class="health-meta">${esc(body.querySelector('[data-mode-note]').textContent)} Changed or busy items will be skipped.</p>
+      <div class="storage-confirm-paths">${targets.map(r=>`<div class="storage-path">${esc(r.path)} · ${size(r[field])}</div>`).join('')}</div>
+      <label><input type="checkbox"> ${mode === 'profile' ? 'I accept permanent loss of the selected profiles and their local data.' : 'I understand this cannot be undone.'}</label>
+      <div class="storage-confirm-actions"><button data-dismiss>Cancel</button><button data-remove disabled>Remove selected</button></div>`;
+    body.append(dialog);
+    const button = dialog.querySelector('[data-remove]');
+    dialog.querySelector('input').onchange = e=> { button.disabled = !e.target.checked; };
+    dialog.querySelector('[data-dismiss]').onclick = ()=>dialog.close();
+    dialog.onclose = e=>e.target.remove();
+    button.onclick = () => {
+      button.disabled = true;
+      dialog.close();
+      submit({plan:data.id,selection,confirm:true,includeState:mode==='profile'});
+    };
+    dialog.showModal();
+  };
+  selectGroup();
+}
+function summary(data) {
+  switch (data.state) {
+    case 'scanning': return data.quick ? 'Finding unused caches… You can keep working.' : 'Scanning temporary files… You can keep working.';
+    case 'cleaning': return data.quick ? 'Clearing unused caches…' : 'Rechecking and removing your selection…';
+    case 'ready': {
+      if (data.handles === false) return 'Cannot verify open files. Rescan before cleaning.';
+      const rows = data.rows.filter(r => !r.reason);
+      return formatDiskBytes(cacheBytes(rows)) + ' in caches · ' + formatDiskBytes(sum(rows)) + ' total eligible';
+    }
+    case 'done': {
+      const result = data.removed ? 'Removed ' + data.removed + ' · ' + formatDiskBytes(data.estimated) + ' estimated'
+        : data.skipped.length ? 'Nothing removed' : 'No unused caches to clear';
+      return result + (data.skipped.length ? ' · ' + data.skipped.length + ' skipped' : '')
+        + (data.errors ? ' · Scan incomplete' : '') + ' · ' + formatDiskBytes(data.available) + ' free';
+    }
+    case 'failed': return data.error;
+    default: return 'Review files to see sizes or remove entire test profiles.';
+  }
+}
+
+// One controller belongs to exactly one session. Only read requests are polled.
+// The executor owns the job after the first click, even if this view unmounts.
+function cleanupController(id, title, quick, open, update) {
+  const path = 'api/session/' + encodeURIComponent(id) + '/scratch';
+  let stopped = false, timer, modal, current, requesting = false;
+  function show(data) {
+    current = data;
+    quick.disabled = running(data.state);
+    update(data);
+    if (!modal) return;
+    const body = modal.querySelector('[data-review-body]');
+    modal.querySelector('[data-review-scan]').disabled = running(data.state);
+    if (data.state === 'ready') {
+      renderFiles(body, data, title(), payload => run('cleanup', payload));
+    } else {
+      body.innerHTML = `<div class="scratch-message" role="status">${esc(summary(data))}</div>`;
+      if (data.state === 'done') {
+        const delta = data.net;
+        if (Number.isFinite(delta)) body.insertAdjacentHTML('beforeend', `<p>Net change in free space ${delta < 0 ? '−' : '+'}${formatDiskBytes(Math.abs(delta))}</p>`);
+        if (data.skipped.length) body.insertAdjacentHTML('beforeend', `<details><summary>Skipped or incomplete</summary>${data.skipped.map(r=>`<div class="storage-path">${esc(r.path)} · ${esc(reasons[r.reason] || r.reason)}</div>`).join('')}</details>`);
+      }
+    }
+  }
+  async function run(action = '', payload = {}, review = false) {
+    if (stopped || requesting) return;
+    clearTimeout(timer);
+    requesting = true;
+    quick.disabled = true;
+    if (action) show({state:action === 'cleanup' ? 'cleaning' : 'scanning',quick:action === 'quick'});
+    try {
+      const data = action ? await post(path + '/' + action,payload) : await api(path);
+      if (stopped) return;
+      requesting = false;
+      if (review && modal && !running(data.state) && data.state !== 'ready' && !data.skipped?.length)
+        return run('scan');
+      show(data);
+      if (running(data.state)) timer = setTimeout(() => run(), 1800);
+    } catch (error) {
+      requesting = false;
+      if (!stopped) show({state:'failed', error:error.message});
+    }
+  }
+  function review(receipt = false) {
+    if (modal || stopped) return;
+    modal = document.createElement('dialog');
+    modal.className = 'scratch-ui scratch-files';
+    modal.setAttribute('aria-label','Session temporary files');
+    modal.innerHTML = `<div class="scratch-top scratch-heading"><div><b>Temporary files</b><small>${esc(title())}</small></div>
+      <button data-review-scan disabled>Rescan</button><button aria-label="Close" data-close-review>×</button></div>
+      <div data-review-body>Checking session…</div>`;
+    document.body.append(modal);
+    modal.querySelector('[data-close-review]').onclick = () => modal.close();
+    modal.querySelector('[data-review-scan]').onclick = () => run('scan');
+    modal.addEventListener('click', e => {
+      if (e.target !== modal) return;
+      const r = modal.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) modal.close();
+    });
+    modal.onclose = () => { modal.remove(); modal = null; };
+    modal.showModal();
+    if (current && (running(current.state) || receipt && current.state === 'done')) show(current);
+    else if (current?.state === 'ready' && current.expires > Date.now()) show(current);
+    else run('',{},true);
+  }
+  quick.onclick = () => run('quick',{confirm:true});
+  open.onclick = () => review();
+  return { refresh: () => run(), review, dispose() {
+    stopped = true;
+    clearTimeout(timer);
+    modal?.remove();
+    quick.onclick = open.onclick = null;
+  }};
+}
+
+export function installSessionCleanup(menu, id, signal) {
+  const quick = menu.querySelector('[data-quick-clean]'), open = menu.querySelector('[data-review-files]');
+  const title = () => [document.getElementById('session-title-value')?.textContent, id].filter(Boolean).join(' · ');
+  const note = document.createElement('div');
+  note.className = 'scratch-ui scratch-note';
+  note.innerHTML = '<span role="status"></span><button data-note-review>Details</button><button aria-label="Dismiss" data-note-close>×</button>';
+  let hide, dismissed = false, last;
+  const control = cleanupController(id, title, quick, open, data => {
+    const text = summary(data);
+    if (document.querySelector('.scratch-files[open]')) { note.remove(); last = ''; return; }
+    if (text === last) return;
+    last = text;
+    clearTimeout(hide);
+    if (!running(data.state)) dismissed = false;
+    if (data.state === 'ready' || data.state === 'idle' || dismissed) {
+      note.remove();
+      return;
+    }
+    note.querySelector('span').textContent = text;
+    note.toggleAttribute('data-busy', running(data.state));
+    if (!note.isConnected) document.body.append(note);
+    if (!running(data.state)) hide = setTimeout(() => note.remove(), 9000);
+  });
+  quick.addEventListener('click', () => { dismissed = false; last = ''; }, {capture:true, signal});
+  note.querySelector('[data-note-close]').onclick = () => { dismissed = true; note.remove(); };
+  note.querySelector('[data-note-review]').onclick = () => { note.remove(); control.review(true); };
+  signal.addEventListener('abort', () => { control.dispose(); clearTimeout(hide); note.remove(); }, {once:true});
+}
+
+export function mountScratchReview(host) {
   const requested = new URLSearchParams(location.search).get('scratch');
-  host.innerHTML = `<section class="scratch-review">
-    <div class="scratch-top"><h3>Session scratch</h3><span>All devices</span></div>
-    <div class="health-meta">Review temporary files while a session runs. Project source, saved outputs and uploads stay outside this scan.</div>
-    <input type="search" data-session-filter placeholder="Find a device, project or session" aria-label="Find a device, project or session" hidden>
-    <div class="scratch-picker"><select aria-label="Session to inspect" disabled><option>Loading sessions…</option></select>
-    <button data-review-scan disabled>Analyze</button></div>
-    <div data-policy hidden><label><input type="checkbox"> Auto-clean browser caches after 72 hours</label>
-    <div class="health-meta">Only for this session on this device, while waiting. Preserves browser data, builds and recordings. <span></span></div></div>
-    <div data-review-body aria-live="polite"></div>
-    </section>`;
-  const picker = host.querySelector('select'), scan = host.querySelector('[data-review-scan]');
-  const body = host.querySelector('[data-review-body]');
-  const policy = host.querySelector('[data-policy]'), auto = policy.querySelector('input');
+  host.innerHTML = `<section class="scratch-ui scratch-review">
+    <div class="scratch-top"><b>Session cleanup</b><label data-policy><input type="checkbox" disabled> Auto-clean after 72h</label></div>
+    <div class="scratch-picker"><input type="search" data-session-filter placeholder="Find a project or session" aria-label="Find a device, project or session" disabled>
+      <select aria-label="Session to inspect" disabled><option>Loading sessions…</option></select></div>
+    <div class="scratch-buttons"><button data-quick-clean disabled>Clear caches</button><button data-review-files disabled>Review files</button></div>
+    <div class="scratch-help">Clears browser and build caches unused for 24h. Keeps test data, recordings and saved files.</div>
+    <div data-review-body role="status"></div></section>`;
+  const picker = host.querySelector('select'), search = host.querySelector('[data-session-filter]');
+  const status = host.querySelector('[data-review-body]'), auto = host.querySelector('[data-policy] input');
+  const quick = host.querySelector('[data-quick-clean]'), open = host.querySelector('[data-review-files]');
+  let stopped = false, timer, control, saving = false;
+  function select() {
+    clearTimeout(timer);
+    control?.dispose();
+    saving = false;
+    auto.checked = false;
+    auto.disabled = quick.disabled = open.disabled = true;
+    if (!picker.value) { status.textContent = 'No matching sessions.'; return; }
+    status.textContent = 'Checking session…';
+    const target = picker.value;
+    const title = picker.selectedOptions[0].textContent;
+    control = cleanupController(target, () => title, quick, open, data => {
+      status.textContent = summary(data);
+      status.title = status.textContent;
+      open.disabled = false;
+      if (data.auto && !saving) {
+        auto.disabled = false;
+        auto.checked = data.auto.enabled;
+        auto.title = data.auto.last ? 'Last run · ' + formatDiskBytes(data.auto.last.estimated) + ' estimated' : 'Browser caches only, while waiting';
+      }
+    });
+    control.refresh();
+  }
   auto.onchange = async () => {
-    const enabled = auto.checked, token = generation;
-    if (enabled && !window.confirm('Enable automatic cache removal for ' + picker.selectedOptions[0].textContent +
-        '? Only HTTP, code and GPU caches of temporary test profiles unchanged for 72 hours will be removed.')) {
+    const enabled = auto.checked, target = control;
+    if (enabled && !window.confirm('Automatically remove unused browser caches after 72 hours while this session is waiting?\n' + picker.selectedOptions[0].textContent)) {
       auto.checked = false;
       return;
     }
-    auto.disabled = true;
+    saving = auto.disabled = true;
     try {
       const result = await post('api/session/' + encodeURIComponent(picker.value) + '/scratch/cache-policy', { enabled, confirm:true });
-      if (!stopped && token === generation) showPolicy(result);
+      if (!stopped && target === control) auto.checked = result.enabled;
     } catch (error) {
-      if (stopped || token !== generation) return;
-      auto.checked = !enabled;
-      auto.disabled = false;
-      policy.querySelector('span').textContent = error.message;
-    }
+      if (!stopped && target === control) { auto.checked = !enabled; status.textContent = error.message; }
+    } finally { if (!stopped && target === control) saving = auto.disabled = false; }
   };
-  function showPolicy(setting) {
-    policy.hidden = !setting;
-    if (!setting) return;
-    auto.disabled = false;
-    auto.checked = setting.enabled;
-    policy.querySelector('span').textContent = setting.last
-      ? 'Last check ' + new Date(setting.last.at).toLocaleString() + ' · ' + size(setting.last.estimated) + ' removed (estimated).' : '';
-  }
-  let stopped = false, generation = 0, timer, dialog;
-  function showError(error) {
-    body.textContent = error.message;
-    picker.disabled = scan.disabled = false;
-  }
-  async function load(action = '', payload = {}) {
-    const token = ++generation;
-    clearTimeout(timer);
-    const path = 'api/session/' + encodeURIComponent(picker.value) + '/scratch';
-    scan.disabled = true; policy.hidden = true;
-    if (action) body.textContent = action === 'scan' ? 'Starting inspection…' : 'Rechecking selected files…';
-    try {
-      const data = await (action ? post(path + '/' + action, payload) : api(path));
-      if (stopped || token !== generation) return;
-      showPolicy(data.auto);
-      if (['cleaning','scanning'].includes(data.state)) {
-        body.textContent = data.state === 'scanning' ? 'Measuring temporary files on the device… You can leave this page.' : 'Checking open files and removing unchanged selections…';
-        timer = setTimeout(() => load(), 2000);
-        return;
-      }
-      scan.disabled = false;
-      if (data.state === 'ready') return render(data);
-      if (data.state === 'done') {
-        const delta = data.net == null ? '' : ` · Net free space ${data.net < 0 ? '−' : '+'}${size(Math.abs(data.net))}`;
-        body.innerHTML = `<p>Removed ${data.removed} · ${size(data.estimated)} estimated${delta} · ${size(data.available)} available</p>` +
-          (data.skipped.length ? `<details><summary>${data.skipped.length} skipped or incomplete</summary>${data.skipped.map(r => `<div class="storage-path">${esc(r.path)} · ${esc(reasons[r.reason] || r.reason)}</div>`).join('')}</details>` : '');
-        return;
-      }
-      body.textContent = data.error || 'Analysis is read-only. Managed jobs keep their own retention rules.';
-    } catch (error) { if (!stopped && token === generation) showError(error); }
-  }
-
-  function render(data) {
-    const total = Object.values(data.totals).reduce((a,b) => a+b,0);
-    const eligible = data.rows.filter(r => !r.reason);
-    const kept = data.rows.filter(r => r.reason);
-    const groups = Object.keys(labels).map(mode => {
-      const rows = eligible.filter(r => mode === 'cache' ? r.cache : r.kind === mode);
-      const bytes = sum(rows, mode === 'cache' ? 'cache' : 'bytes');
-      return { mode, rows, bytes };
-    }).filter(g => g.bytes);
-    const protectedBytes = total - sum(eligible);
-    const parts = [sum(eligible,'cache'), sum(eligible)-sum(eligible,'cache'), protectedBytes];
-    const names = ['Browser cache','Other reviewable files','Kept'];
-    body.innerHTML = `<div class="scratch-top"><b>${size(total)} in tmp</b><span>${esc(data.device)} · ${size(data.available)} free · ${new Date(data.checked_at).toLocaleTimeString()}</span></div>
-      <div class="scratch-bar">${parts.map(n=>`<i style="width:${100*n/(total||1)}%"></i>`).join('')}</div>
-      <div class="scratch-legend">${parts.map((n,i)=>`<span>${names[i]} <b>${size(n)}</b></span>`).join('')}</div>
-      ${!data.handles ? '<p class="health-info">Open files could not be verified. Cleanup is unavailable.</p>' : ''}
-      ${data.errors ? `<p class="health-info">${data.errors} unreadable or changing locations. Totals are incomplete.</p>` : ''}
-      <div class="health-meta">Temporary browser profiles · ${data.rows.filter(r=>r.kind==='profile').length} found · ${size(data.totals.profile || 0)} total · ${eligible.filter(r=>r.kind==='profile').length} ready for review</div>
-      <details><summary>Largest items in tmp</summary>${data.largest.map(([name,n])=>`<div class="scratch-line"><span>${esc(name)}</span><b>${size(n)}</b></div>`).join('')}</details>
-      <details><summary>Why files are kept · ${size(protectedBytes)}</summary>
-        ${Object.entries(reasons).map(([key,label]) => {
-          const rows = kept.filter(r=>r.reason===key);
-          return rows.length ? `<div class="scratch-line"><span>${label} · ${rows.length}</span><b>${size(sum(rows))}</b></div>` : '';
-        }).join('')}
-        ${[['protected','Managed or marked folders'],['media','Other media'],['other','Unclassified files']].map(([key,label])=>data.totals[key] ? `<div class="scratch-line"><span>${label}</span><b>${size(data.totals[key])}</b></div>`:'').join('')}
-        <p class="health-meta">A .aios-keep file protects its folder. Links, Git trees and managed jobs are excluded from this cleanup.</p>
-      </details>
-      ${groups.length ? `<div class="scratch-picker"><select aria-label="Cleanup category" data-category>${groups.map(g=>`<option value="${g.mode}">${labels[g.mode]} · ${size(g.bytes)}</option>`).join('')}</select><button data-all>Select all</button></div>
-        <div class="health-meta" data-mode-note></div><input type="search" data-path-filter placeholder="Filter by folder or file name" aria-label="Filter temporary paths"><div data-candidates></div>
-        <div class="scratch-top"><span data-choice></span><button data-review-confirm disabled>Review cleanup</button></div>` : '<p>No eligible temporary files found.</p>'}`;
-    if (!groups.length) return;
-    const category = body.querySelector('[data-category]'), list = body.querySelector('[data-candidates]');
-    const all = body.querySelector('[data-all]'), review = body.querySelector('[data-review-confirm]');
-    const filter = body.querySelector('[data-path-filter]');
-    let group, field, matches;
-    const chosen = new Set();
-    function update() {
-      review.disabled = !chosen.size;
-      all.disabled = !matches.length;
-      all.textContent = chosen.size && chosen.size === matches.length ? 'Clear all' : filter.value ? 'Select matches' : 'Select all';
-      body.querySelector('[data-choice]').textContent = `${chosen.size} of ${matches.length} selected · ${size(sum([...chosen],field))}`;
-    }
-    function selectGroup() {
-      chosen.clear();
-      group = groups.find(g => g.mode === category.value);
-      field = group.mode === 'cache' ? 'cache' : 'bytes';
-      const note = body.querySelector('[data-mode-note]');
-      note.classList.toggle('health-info',group.mode === 'profile');
-      note.textContent = {
-        cache:'Only HTTP, code and graphics caches. Keeps sign-ins, IndexedDB and offline data.',
-        profile:'Includes the cache above, test sign-ins, IndexedDB and offline data. Choose only disposable test profiles.',
-        build:'Only recognized compiler and build caches. Next builds may take longer.',
-        recording:'Only Playwright video.webm and trace.zip in test output directories. Save required evidence first.'
-      }[group.mode];
-      matches = group.rows.filter(r => r.path.toLowerCase().includes(filter.value.trim().toLowerCase()));
-      list.innerHTML = matches.map((r,i)=>`<label class="scratch-line"><input type="checkbox" value="${i}"><span>${esc(r.path)}<small>${new Date(r.newest).toLocaleString()}</small></span><b>${size(r[field])}</b></label>`).join('');
-      list.scrollTop = 0;
-      update();
-    }
-    category.onchange = () => { filter.value = ''; selectGroup(); };
-    filter.oninput = selectGroup;
-    list.onchange = e => {
-      const row = matches[Number(e.target.value)];
-      if (e.target.checked) chosen.add(row); else chosen.delete(row);
-      update();
-    };
-    all.onclick = () => {
-      const check = chosen.size !== matches.length;
-      chosen.clear();
-      list.querySelectorAll('input').forEach((el,i) => { el.checked = check; if (check) chosen.add(matches[i]); });
-      update();
-    };
-    review.onclick = () => {
-      const mode = group.mode;
-      const selection = [...chosen].map(r=>({ index:r.index, mode }));
-      dialog = document.createElement('dialog');
-      dialog.className = 'storage-confirm';
-      dialog.innerHTML = `<h2>Remove ${labels[mode].toLowerCase()}?</h2>
-        <div class="storage-path">${esc(picker.selectedOptions[0].textContent)}</div>
-        <p>${chosen.size} selected · approximately ${size(sum([...chosen],field))}. Disk space actually freed may differ.</p>
-        <p class="health-meta">${esc(body.querySelector('[data-mode-note]').textContent)} Changed or busy items will be skipped.</p>
-        <div class="storage-confirm-paths">${[...chosen].map(r=>`<div class="storage-path">${esc(r.path)} · ${size(r[field])}</div>`).join('')}</div>
-        <label><input type="checkbox"> ${mode === 'profile' ? 'I accept permanent loss of the selected profiles and their local data.' : 'I understand this cannot be undone.'}</label>
-        <div class="storage-confirm-actions"><button data-dismiss>Cancel</button><button data-remove disabled>Remove selected</button></div>`;
-      document.body.append(dialog);
-      const button = dialog.querySelector('[data-remove]');
-      dialog.querySelector('input').onchange = e=> { button.disabled = !e.target.checked; };
-      dialog.querySelector('[data-dismiss]').onclick = ()=>dialog.close();
-      dialog.onclose = e=>e.target.remove();
-      button.onclick = () => {
-        button.disabled = true;
-        dialog.close();
-        load('cleanup',{plan:data.id,selection,confirm:true,includeState:mode==='profile'});
-      };
-      dialog.showModal();
-    };
-    selectGroup();
-  }
-  scan.onclick = () => load('scan');
-  picker.onchange = () => { body.textContent = ''; load(); };
+  picker.onchange = select;
   api('api/product/storage/scratch').then(({ sessions }) => {
     if (stopped) return;
-    const search = host.querySelector('[data-session-filter]');
-    search.hidden = sessions.length < 6;
-    function options(rows) {
-      picker.innerHTML = rows.map(s=>`<option value="${esc(s.id)}">${esc(s.device)} · ${esc(s.project)} / ${esc(s.title)} · ${esc(s.status)} · ${esc(s.id)}</option>`).join('');
-    }
-    search.oninput = () => {
-      clearTimeout(timer);
-      generation++;
-      const query = search.value.trim().toLowerCase();
-      const matches = sessions.filter(s=>[s.device,s.project,s.title,s.id].join(' ').toLowerCase().includes(query));
-      const previous = picker.value;
-      options(matches);
+    function options(matches, previous) {
+      picker.innerHTML = matches.map(s=>`<option value="${esc(s.id)}">${esc(s.device)} · ${esc(s.project)} / ${esc(s.title)} · ${esc(s.id)}</option>`).join('');
       if (matches.some(s=>s.id===previous)) picker.value = previous;
       picker.disabled = !matches.length;
-      scan.disabled = policy.hidden = true;
-      body.textContent = matches.length ? '' : 'No matching sessions.';
-      if (matches.length) timer = setTimeout(()=>load(),250);
-    };
-    options(sessions);
-    if (!sessions.length) { body.textContent = 'No sessions available.'; return; }
-    picker.disabled = false;
-    if (sessions.some(s=>s.id===requested)) {
-      picker.value = requested;
-      host.scrollIntoView({block:'start'});
     }
-    load();
-  }).catch(e => { if (!stopped) body.textContent = 'Session list unavailable. ' + e.message; });
-  return () => { stopped = true; clearTimeout(timer); dialog?.remove(); };
+    search.disabled = false;
+    search.oninput = () => {
+      control?.dispose();
+      clearTimeout(timer);
+      auto.disabled = quick.disabled = open.disabled = true;
+      control = null;
+      const query = search.value.trim().toLowerCase();
+      options(sessions.filter(s=>[s.device,s.project,s.title,s.id].join(' ').toLowerCase().includes(query)),picker.value);
+      timer = setTimeout(select,200);
+    };
+    options(sessions,requested);
+    if (requested && picker.value !== requested) picker.selectedIndex = -1;
+    select();
+  }).catch(e => { if (!stopped) status.textContent = 'Session list unavailable. ' + e.message; });
+  return () => { stopped = true; clearTimeout(timer); control?.dispose(); };
 }

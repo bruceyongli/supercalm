@@ -1,0 +1,88 @@
+/* Session and Health use the same review surface. Keep asynchronous messages
+   outside document flow in the workspace, and reserve their space in Health. */
+#session-actions-menu .session-cleanup-row { display:flex; align-items:center; gap:4px }
+#session-actions-menu [data-quick-clean] { flex:1; min-width:0 }
+#session-actions-menu [data-review-files] { width:auto; min-height:34px; margin-right:4px; border:1px solid #424a52; color:#b6d9d2; font-size:12px }
+#session-actions-menu [data-quick-clean]:disabled { opacity:.55; cursor:progress }
+.scratch-ui {
+  color-scheme:dark; font:13px/1.5 var(--ui,system-ui,sans-serif); color:#dee5ed;
+  font-variant-numeric:tabular-nums; accent-color:#92cebf; text-align:left; box-sizing:border-box;
+}
+.scratch-ui * { box-sizing:border-box }
+.scratch-ui :is(button,select,input[type=search]) { border:1px solid #38414b; color:inherit; border-radius:8px; background:#21272e; padding:7px 10px; min-height:36px; font:inherit }
+.scratch-ui button { cursor:pointer; font-weight:500; flex:none }
+.scratch-ui button:disabled { opacity:.5; cursor:default }
+.scratch-ui button:hover:enabled { background:#2d353c; border-color:#5b6e76 }
+.scratch-ui button:is([data-quick-clean],[data-review-confirm]) { color:#b1e7dc; background:#1e3936; border-color:#345851 }
+.scratch-ui button:is([data-quick-clean],[data-review-confirm]):hover:enabled { background:#264942; border-color:#56857d }
+.scratch-ui input[type=search],.scratch-ui select { min-width:0; flex:1; text-overflow:ellipsis; width:100%; background:#10151b }
+.scratch-ui button[data-remove] { color:#f5bb9f }
+.scratch-ui :is(button,select,input):focus-visible { outline:2px solid #83b8d4; outline-offset:1px }
+.scratch-top,.scratch-picker,.scratch-line,.scratch-buttons,.scratch-legend,.scratch-note { display:flex; align-items:center; gap:10px }
+.scratch-top,.scratch-line { justify-content:space-between }
+.scratch-review { margin:14px 0; padding:14px 0 0; border-block:1px solid #29333d }
+.scratch-review [data-policy] { font-size:12px; display:flex; gap:6px; align-items:center; color:#a5b8c4; cursor:pointer }
+.scratch-review [data-policy] input { margin:0 }
+.scratch-review .scratch-picker { display:grid; grid-template-columns:minmax(150px,1fr) minmax(0,2fr); margin:12px 0 }
+.scratch-review .scratch-picker select { width:100% }
+.scratch-review .scratch-buttons { float:right; margin-left:16px }
+.scratch-review [role=status] { height:48px; overflow:auto; padding-top:4px; font-size:12px; color:#acd3cc; overflow-wrap:anywhere }
+.scratch-help,.scratch-ui .health-meta,.scratch-top span,.scratch-ui small { color:#a1afbc; font-size:12px; overflow-wrap:anywhere }
+.scratch-review { display:flow-root; container-type:inline-size }
+@container (max-width:700px) {
+  .scratch-review .scratch-picker { grid-template-columns:minmax(0,1fr); gap:6px }
+  .scratch-review .scratch-buttons { float:none; margin:0 0 8px }
+  .scratch-review .scratch-buttons button { flex:1 }
+  .scratch-review .scratch-top { gap:4px; flex-wrap:wrap }
+}
+.scratch-note {
+  position:fixed; top:calc(62px + env(safe-area-inset-top,0px)); right:14px; width:min(396px,calc(100vw - 28px));
+  z-index:120; min-height:68px; padding:10px 9px 10px 15px; gap:5px; border-radius:13px; background:#22292f;
+  border:1px solid #3a464e; box-shadow:0 8px 30px #0005; color:#dae6e6;
+}
+.scratch-note::before { content:""; background:#87c7b8; width:7px; height:7px; border-radius:50%; flex:none; margin-right:5px }
+.scratch-note[data-busy]::before { background:#e1c087 }
+.scratch-note span { flex:1; overflow-wrap:anywhere; font-size:12px; max-height:72px; overflow:auto }
+.scratch-note button,.scratch-ui [data-close-review] { padding:6px 8px; color:#aad9d0; background:transparent; border:0; font-size:12px }
+.scratch-ui :is([data-note-close],[data-close-review]) { color:#acb8c4; font-size:20px; line-height:1; min-width:32px }
+dialog.scratch-ui {
+  width:min(620px,calc(100vw - 24px)); max-width:none; max-height:90dvh; padding:18px; margin:auto;
+  background:#191d22; border:1px solid #343b44; border-radius:16px; box-shadow:0 20px 72px #0006;
+  overflow:auto; overscroll-behavior:contain; scrollbar-color:#414a54 transparent; scrollbar-width:thin;
+}
+dialog.scratch-ui::backdrop { background:#080b0f99 }
+dialog.scratch-files[open] { display:flex; flex-direction:column; height:min(704px,90dvh); overflow:hidden }
+.scratch-files [data-review-body] { min-height:0; flex:1; overflow:auto; overscroll-behavior:contain }
+.scratch-heading { padding-bottom:12px; margin-bottom:12px; border-bottom:1px solid #333941; flex:none }
+.scratch-heading div { flex:1; min-width:0 }
+.scratch-heading b,.scratch-confirm h2 { font-size:16px; font-weight:580; margin:0 }
+.scratch-heading small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.scratch-message { margin:24px auto; color:#afd7d0; overflow-wrap:anywhere }
+.scratch-files .health-info { color:#dfb980 }
+.scratch-files .scratch-picker,.scratch-files details { margin:9px 0 }
+.scratch-files .scratch-picker select { flex:auto }
+.scratch-files summary { color:#bac8d4; cursor:pointer; font-size:12px }
+.scratch-bar { display:flex; height:7px; overflow:hidden; border-radius:4px; margin:10px 0 }
+.scratch-bar i,.scratch-legend span::before { background:#77b7aa }
+.scratch-bar i:nth-child(2),.scratch-legend span:nth-child(2)::before { background:#829bb7 }
+.scratch-bar i:last-child,.scratch-legend span:last-child::before { background:#414d5b }
+.scratch-legend { flex-wrap:wrap; font-size:12px; color:#a5b5c2; gap:5px 14px; margin-bottom:8px }
+.scratch-legend span::before { content:''; display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:5px }
+.scratch-line b,.scratch-legend b { color:#dce4eb; white-space:nowrap; font-weight:500 }
+.scratch-line { padding:8px 5px; font-size:12px; border-bottom:1px solid #2b3138 }
+.scratch-line span { flex:1; min-width:0; overflow-wrap:anywhere }
+.scratch-line small { display:block; font-size:11px }
+.scratch-line input { width:16px; height:16px; margin:0; flex:none }
+label.scratch-line { cursor:pointer }
+label.scratch-line:is(:hover,:has(input:checked)) { background:#1b2e30 }
+.scratch-files [data-candidates] { height:min(226px,28dvh); overflow:auto; overscroll-behavior:contain }
+.scratch-footer { position:sticky; bottom:0; padding-top:12px; background:#191d22; border-top:1px solid #333941 }
+.scratch-ui .storage-path { font-size:12px; overflow-wrap:anywhere; margin:6px 0 }
+.scratch-confirm .storage-confirm-paths { max-height:32dvh; overflow:auto; margin:12px 0 }
+.scratch-confirm .storage-confirm-actions { display:flex; justify-content:flex-end; gap:10px; margin-top:16px }
+@media(max-width:560px) {
+  dialog.scratch-ui { padding:14px }
+  .scratch-heading { gap:4px }
+  .scratch-files .scratch-top { flex-wrap:wrap }
+  .scratch-note { right:8px; width:calc(100vw - 16px) }
+}

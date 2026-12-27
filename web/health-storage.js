@@ -1,14 +1,8 @@
-import { mountScratchReview } from './scratch-review.js';
+import { mountScratchReview, formatDiskBytes } from './scratch-review.js';
 import { api, escapeHtml, isInteracting } from './common.js';
 
 const esc = value => escapeHtml(String(value ?? ''));
-export function formatDiskBytes(bytes) {
-  if (!Number.isFinite(Number(bytes))) return '—';
-  const n = Number(bytes);
-  for (const [unit, scale] of [['TiB', 1024 ** 4], ['GiB', 1024 ** 3], ['MiB', 1024 ** 2], ['KiB', 1024]])
-    if (n >= scale) return `${(n / scale).toFixed(1)} ${unit}`;
-  return `${Math.round(n)} B`;
-}
+export { formatDiskBytes };
 
 export function mountHealthStorage(host) {
   let stopped = false, timer = null, capacityTimer = null, capacityBusy = false, busy = false, data = null, renderedAt = null, mode = 'disposable', project = '', shown = 30;
@@ -16,8 +10,8 @@ export function mountHealthStorage(host) {
   const post = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   host.innerHTML = `<section class="health-section storage-section">
     <div class="storage-heading"><h2>Disk usage</h2><button data-storage-refresh>Refresh statistics</button></div>
-    <div data-storage-overview>Reading disk capacity…</div>
     <div data-scratch-review></div>
+    <div data-storage-overview>Reading disk capacity…</div>
     <details data-storage-projects><summary>Project usage</summary><div data-storage-project-table></div></details>
     <details><summary>Largest sessions (including protected running sessions)</summary><div data-storage-largest></div></details>
     <h3>Stopped-session cleanup</h3>
@@ -32,7 +26,7 @@ export function mountHealthStorage(host) {
     <p data-storage-result role="status"></p>
     <p class="health-meta">Native CLI histories are retained. Deleted SQLite records free reusable database pages, not immediate database file space. Allocated blocks are estimates; APFS clones may share physical storage.</p>
   </section>`;
-  const stopReview = mountScratchReview(host.querySelector('[data-scratch-review]'),formatDiskBytes);
+  const stopReview = mountScratchReview(host.querySelector('[data-scratch-review]'));
   const overview = host.querySelector('[data-storage-overview]'), list = host.querySelector('[data-storage-list]');
   const clean = host.querySelector('[data-storage-clean]'), refresh = host.querySelector('[data-storage-refresh]');
   const result = host.querySelector('[data-storage-result]'), filter = host.querySelector('[data-storage-project]');

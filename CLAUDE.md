@@ -101,8 +101,9 @@ argument. (Your own broken tooling you fix directly — that IS system improveme
   AIOS_SESSION_ARTIFACTS. Place an `.aios-keep` marker in a reusable scratch fixture to exclude it from
   review for the life of the session. This marker does not extend managed job or session lifetime.
   Prefer AIOS_SCRATCH_RUN for browser QA and create each temporary profile inside the child job.
-  Legacy scratch review requires a fresh plan and explicit selection. Browser state needs separate
-  acknowledgement. Optional automatic cleanup is per session and device, disabled by default. It only
+  Clear caches in Session actions or Health starts a device-side scan and removes only eligible
+  browser and build caches at least 24 hours old. A fresh review plan may be reused. Review files
+  offers a separate confirmed selection for larger items. Browser state needs separate acknowledgement. Optional automatic cleanup is per session and device, disabled by default. It only
   targets known browser caches after 72 hours, checks waiting sessions on healthy hosts and processes
   up to 100 profiles per pass. No automatic removal of build output, saved media or browser state.
 - Session families use only durable `parent_session_id`, never matching project names, titles or

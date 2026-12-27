@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const base = await realpath(await mkdtemp(join(tmpdir(), 'review-')));
-process.env.AIOS_DATA = join(base, 'data');
+process.env.AIOS_DATA = join(base, 'data.noindex');
 const { createScratchReview, scratchReview } = await import('../src/scratch_review.js');
 const store = await import('../src/store.js');
 const { prepareSessionStorage } = await import('../src/session_storage.js');
@@ -107,6 +107,39 @@ try {
   assert(scheduled.state(id).auto.last.removed>0);
   await scheduled.setPolicy(id,{enabled:false});
   assert.equal(scheduled.state(id).auto.enabled,false);
+  const temp = await profile('quick/profile');
+  const testVideo = await put(tmp,'qa/test-results/video.webm');
+  // An unrelated failed job must not block clearing a sibling cache or
+  // allow the quick operation to touch the job's retained profile.
+  const jobId = 'j_00000000-0000-0000-0000-000000000001';
+  const jobPath = join(tmp,'jobs',jobId);
+  await rename(join(tmp,'jobs/j_owned'), jobPath);
+  const records = join(process.env.AIOS_DATA,'scratch-jobs');
+  await mkdir(records,{recursive:true});
+  await writeFile(join(records,jobId+'.json'), JSON.stringify({id:jobId,sessionId:id,path:jobPath,exitCode:1,expiresAt:Date.now()+86400000}));
+  const quick = createScratchReview({age:0});
+  await delay(1800);
+  assert.throws(() => quick.quick(id, {confirm:false}));
+  // A read-only scan with a forged flag must never remove files.
+  quick.scan(id,{confirm:true,quick:true});
+  const freshQuick = await wait(quick);
+  assert.equal(freshQuick.rows.find(r=>r.path==='quick/profile').reason,'');
+  assert(await exists(cache));
+  const clear = () => quick.quick(id,{confirm:true,includeState:true,selection:[{mode:'profile'}]});
+  const started = clear();
+  assert.equal(started.state,'cleaning');
+  assert.equal(clear().id,started.id);
+  const result = await wait(quick);
+  assert.equal(result.quick,true);
+  assert(result.removed > 0);
+  for (const path of [testVideo,join(temp,'Default/IndexedDB/state'),join(busy,'Default/Cache'),evidence,
+    join(jobPath,'profile/Default/Cache'),join(tmp,'keep/profile/Default/Cache')]) assert(await exists(path),path);
+  assert(!await exists(join(temp,'Default/Cache')));
+  assert(!await exists(cache));
+  await put(tmp,'qa/.next/cache/file');
+  assert.equal(clear().state,'scanning');
+  assert.equal((await wait(quick)).state,'done');
+  assert(!await exists(cache));
   console.log('PASS live scratch review, isolation, consent, changed and busy data, cache-only mode, receipt replay');
 } finally {
   await held?.close();

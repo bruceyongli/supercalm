@@ -17,6 +17,7 @@ import { sessionStoragePaths } from './session_storage.js';
 import { withSessionCleanup } from './session_cleanup_lock.js';
 import { currentDiskCapacity } from './disk_pressure.js';
 import { sessionHasProtectedJobs } from './scratch_jobs.js';
+import { localBuildStorageRoot } from './local_build_jobs.js';
 import { sampleHostResources } from './resource_usage.js';
 import { storageInventory, isInside, canScanStorage, withDiskSlot } from './disk_storage.js';
 
@@ -56,6 +57,8 @@ async function scope(id) {
     refuse('Redirected or nonlocal temporary storage is protected.');
   const paths = [...listProjects().map(p => p.path), ...listSessions().map(row => row.worktree_path), ROOT];
   if (paths.some(p => p && isInside(resolve(p), root))) refuse('Scratch contains a project or worktree.');
+  const builds = localBuildStorageRoot();
+  if (isInside(builds, root) || isInside(root, builds)) refuse('Local builds have their own retention policy.');
   if ((await sampleHostResources()).level === 'critical') refuse('Scan deferred during critical host load.');
   return { root, identity: [info.dev, info.ino], owner: [s.execution_node, s.project_id, s.started_at] };
 }
@@ -85,7 +88,7 @@ export function createScratchReview({ age = 86400, autoAge = 3 * 86400, sample =
     const auto = { enabled:!!policy, last:policy?.last || null };
     if (!p || p.expires < Date.now()) return { state: 'idle', auto };
     const { scope, stamps, ...external } = p;
-    if (p.state === 'cleaning' || p.state === 'scanning') return { id:p.id, state:p.state, auto };
+    if (p.state === 'cleaning' || p.state === 'scanning') return { id:p.id, state:p.state, quick:p.quick, auto };
     return { ...external, auto };
   }
   function launch(plan, phase, work) {
@@ -97,20 +100,54 @@ export function createScratchReview({ age = 86400, autoAge = 3 * 86400, sample =
     withDiskSlot(work).then(result => Object.assign(plan, result),
       error => Object.assign(plan, { state: 'failed', error: error.message }))
       .finally(() => { plan.expires = Date.now() + ttl; busy = false; });
-    return { state: phase, id: plan.id };
+    return { state: phase, id: plan.id, quick:plan.quick };
   }
-  function scan(id) {
+  // Quick cleanup is one explicit, server-owned operation. Closing a tab or
+  // switching sessions cannot interrupt it or change its target. Scan remains
+  // read-only even if a client posts the quick request body to /scan.
+  function quick(id, body) {
+    if (body?.confirm !== true) refuse('Explicit cache cleanup confirmation is required.');
     owner(id);
-    if (busy && ['scanning','cleaning'].includes(plans.get(id)?.state)) return state(id);
+    const p = plans.get(id);
+    if (p && p.state === 'ready' && p.expires > Date.now()) {
+      return launch(p, 'cleaning', async () => {
+        p.quick = true;
+        return clearCaches(id, p, p);
+      });
+    }
+    return startScan(id, true);
+  }
+  async function clearCaches(id, plan, result) {
+    if (!result.handles) refuse('Could not verify open files. Nothing was removed.');
+    const items = [];
+    for (const [index, row] of result.rows.entries()) {
+      if (row.reason) continue;
+      const mode = row.kind === 'profile' && row.cache > 0 ? 'cache' : row.kind === 'build' ? 'build' : null;
+      if (mode) items.push({ ...row, mode, stamp: row.stamp || plan.stamps[index] });
+    }
+    if (!items.length) {
+      delete plan.rows; delete plan.stamps;
+      return { state:'done', estimated:0, removed:0, available:currentDiskCapacity().available_bytes, skipped:[], errors:result.errors };
+    }
+    plan.state = 'cleaning';
+    return { ...await remove(id, plan, items), errors:result.errors };
+  }
+  function startScan(id, quick) {
+    owner(id);
+    if (busy && ['scanning','cleaning'].includes(plans.get(id)?.state)) {
+      if (quick && !plans.get(id).quick) refuse('Wait for the current review to finish.');
+      return state(id);
+    }
     if (busy) refuse('Another scratch review is running on this device.');
     plans.delete(id);
     for (const [k, p] of plans) if (p.expires < Date.now()) plans.delete(k);
     if (plans.size >= 8) plans.delete(plans.keys().next().value);
-    const plan = { id: randomUUID(), session: id, device: EXECUTION_NODE };
+    const plan = { id: randomUUID(), session: id, device: EXECUTION_NODE, quick };
     return launch(plan, 'scanning', async () => {
       plan.scope = await scope(id);
       const result = await inspect({ ...plan.scope, age });
       owner(id);
+      if (quick) return clearCaches(id, plan, result);
       // Keep the fingerprint server-side. Clients can only select indexes.
       result.rows.sort((a,b) => b.bytes - a.bytes);
       const rows = result.rows.map(({ stamp, ...row }, index) => ({ ...row, index }));
@@ -143,7 +180,11 @@ export function createScratchReview({ age = 86400, autoAge = 3 * 86400, sample =
     return withSessionCleanup(id, async () => {
       const current = await scope(id);
       if (JSON.stringify(current) !== JSON.stringify(p.scope)) refuse('Session storage changed. Scan again.');
-      if (await sessionHasProtectedJobs(id)) refuse('A managed job or its evidence is still protected. Retry later.');
+      // A retained job in tmp/jobs never owns a sibling cache. The scanner
+      // also excludes this subtree and rechecks every open handle and stamp.
+      if (items.some(item => isInside(resolve(current.root, item.path), join(current.root, 'jobs'))))
+        refuse('Managed jobs have their own retention policy.');
+      if (policy && await sessionHasProtectedJobs(id)) refuse('Automatic cleanup deferred.');
       owner(id);
       if (policy && ((await sample()).level !== 'healthy' || owner(id).status !== 'waiting'
           || policies().get(id)?.token !== policy.token)) refuse('Automatic cleanup deferred.');
@@ -206,7 +247,7 @@ export function createScratchReview({ age = 86400, autoAge = 3 * 86400, sample =
       }
     } finally { busy = false; }
   }
-  return { scan, state, cleanup, setPolicy, sweep };
+  return { scan: id => startScan(id, false), quick, state, cleanup, setPolicy, sweep };
 }
 
 export const scratchReview = createScratchReview();

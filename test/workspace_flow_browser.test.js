@@ -46,7 +46,7 @@ try {
   for (const width of [1440, 1024, 820, 390]) {
     const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : 900 }, locale: 'zh-CN', hasTouch: width <= 820, serviceWorkers: 'block' });
     page.setDefaultTimeout(7000);
-    const saved = {}, writes = [];
+    const saved = {}, writes = [], cleanups = [];
     let catalogOffline = false;
     const errors = [], launches = [], logs = [], inputs = [], stories = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -59,6 +59,19 @@ try {
       if (url.origin !== 'http://localhost' || !url.pathname.startsWith('/aios/')) return route.abort();
       const path = url.pathname.slice(6);
       const json = data => route.fulfill({ json: data });
+      if (path === 'api/session/s_main/scratch/quick') {
+        cleanups.push(req.postDataJSON());
+        return json({state:'scanning',quick:true,id:'first'});
+      }
+      if (path === 'api/session/s_main/scratch') {
+        if (cleanups.length && !saved.receipt) {
+          saved.receipt = true;
+          return json({state:'done',quick:true,id:'first',removed:3,estimated:134217728,available:10*1024**3,skipped:[]});
+        }
+        return json({state:'ready', id:'review', device:'bb2', handles:true,available:10*1024**3,
+          checked_at:Date.now(),totals:{profile:3221225472,other:1048576000},largest:[['learn645',3221225472]],
+          rows:Array.from({length:12},(_,i)=>({index:i,kind:'profile',path:'learn645/round-'+i+'/profile',newest:Date.now()-3*86400000,bytes:268435456,cache:33554432}))});
+      }
       if (path === 'api/phone/home') return json({ sessions, counts: {} });
       if (path === 'api/version') return json({ version: 'fixture' });
       if (path === 'api/auth/status') return json({ mode: 'cli' });
@@ -196,6 +209,40 @@ try {
     await page.locator('#story-panel .story-body').first().waitFor();
     await page.locator('#session-title-value').waitFor();
     assert.deepEqual(logs, []);
+    if (width===1440 || width===390) {
+      const original = page.url(), story = page.locator('#story-panel'), composer = page.locator('#message-box');
+      const geometry = () => Promise.all([story.boundingBox(),composer.boundingBox()]);
+      const before = await geometry();
+      const menu = page.locator('#session-actions-menu');
+      const snap = async (target, name) => {
+        if (process.env.SCRATCH_SHOTS) await target.screenshot({path:resolve(process.env.SCRATCH_SHOTS,name+'-'+width+'.png')});
+      };
+      await page.locator('#session-more').click();
+      const position = await menu.locator('[data-quick-clean]').boundingBox();
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('aios:story-rollup', {detail:{sessionId:'s_main',text:'30 min active'}})));
+      assert.deepEqual(await menu.locator('[data-quick-clean]').boundingBox(),position);
+      await snap(menu,'menu');
+      await menu.locator('[data-quick-clean]').click();
+      await page.locator('.scratch-note[data-busy]').waitFor();
+      assert.deepEqual(await geometry(),before);
+      await snap(page.locator('.scratch-note'),'busy');
+      await page.locator('.scratch-note:not([data-busy])').waitFor();
+      assert.match(await page.locator('.scratch-note').innerText(),/128.0 MiB/);
+      assert.deepEqual(cleanups,[{confirm:true}]);
+      assert.deepEqual(await geometry(),before);
+      await page.locator('[data-note-close]').click();
+      await page.locator('#session-more').click();
+      await menu.locator('[data-review-files]').click();
+      await page.locator('.scratch-files [data-category]').waitFor();
+      await snap(page.locator('.scratch-files'),'files');
+      await page.locator('[data-category]').selectOption('profile');
+      await page.locator('[data-review-confirm]').click();
+      assert(await page.locator('[data-remove]').isDisabled());
+      await page.locator('[data-dismiss]').click();
+      await page.locator('[data-close-review]').click();
+      assert.equal(page.url(),original);
+      assert.deepEqual(await geometry(),before);
+    }
     await page.locator('#session-more').click(); await page.locator('#session-pin').click();
     assert.equal(await page.locator('#dk-sessions [data-pinned][data-sid=s_main]').count(), 1);
     await page.locator('.story-find-toggle').click();
