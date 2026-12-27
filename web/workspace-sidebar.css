@@ -68,7 +68,6 @@
 #dk-side .rail-start { margin: 0 0 0 34px }
 #dk-side .rail-back { width: 100%; justify-content: space-between; color: #c1cbd6 }
 #dk-side :is(.dk-empty-side,.dk-group-caption,.dk-older > summary,.dk-agent-stopped > summary) { color: var(--rail-dim); font: 500 12px/1.5 system-ui, sans-serif; padding: 7px 9px }
-#dk-side .rail-project .dk-older > summary { margin-left: 16px }
 #dk-side .rail-line { position: relative; border-radius: 8px; margin: 1px 0 }
 #dk-side .rail-line:hover { background: var(--rail-hover) }
 #dk-side .rail-line:has(.dk-sess.active) { background: var(--rail-current); color: #fafbfc }
@@ -250,10 +249,24 @@ body.session-page:has(#session-shell:not(.from-phone) [data-rail-toggle]) #dk-ex
 #dk-side .dk-sess[aria-current] .dk-sess-l1 b { font-weight: 620; }
 
 /* Project organization shares the shell on desktop and in the mobile drawer. */
+/* Reserve the controls' widths so hovering never shifts or clips more of the name.
+   A mouse click leaves focus behind. Only keyboard focus should keep them visible. */
 #dk-side .rail-project [data-project-actions] { opacity: 0; width: 26px }
-#dk-side .rail-project > summary:is(:hover,:focus-within) [data-project-actions],
+#dk-side .rail-history {
+  display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 4px;
+  min-width: 38px; height: 28px; padding: 0 6px; margin-right: 4px; opacity: 0;
+  color: #929eae; font-size: 11.5px; font-weight: 460; font-variant-numeric: tabular-nums;
+}
+#dk-side .rail-history svg { width: 15px; height: 15px; stroke-width: 1.75 }
+#dk-side .rail-history:hover { background: #2a343b; color: #e2f3f3 }
+#dk-side .rail-history[aria-expanded=true] { background: #1b302e; color: #82daca }
+#dk-side .rail-project > summary:is(:hover,:focus-visible,:has(:focus-visible)) :is(.rail-history,[data-project-actions]),
 #dk-side .rail-project [data-project-actions][aria-expanded=true] { opacity: 1 }
+#dk-side .rail-history-rows { margin-top: 4px; gap: 0 }
+#dk-side .rail-history-rows::before { content: ''; height: 1px; margin: 0 9px 3px 27px; background: var(--rail-divider) }
+#dk-side .rail-history-rows .dk-sess:not(.active,:hover) { color: #a9b3c0 }
 #dk-side .rail-project:not([open]) > summary [data-rail-pending] { flex: none }
+#dk-side .rail-project:not([open]) > summary [data-rail-pending]:not(:empty) + .rail-history { display: none }
 #dk-side .rail-project .rail-project { margin-left: 9px; border-left: 1px solid var(--rail-divider) }
 #dk-side .rail-project .rail-project .rail-project .rail-project { margin-left: 0 }
 #dk-side .rail-project .rail-project > summary .rail-project-name { color: #aebdd0 }
@@ -262,6 +275,10 @@ body.session-page:has(#session-shell:not(.from-phone) [data-rail-toggle]) #dk-ex
 #dk-side #rail-project-menu { overflow-wrap: anywhere }
 @media (hover:none), (pointer:coarse) {
   #dk-side .rail-project [data-project-actions] { opacity: 1; width: 34px }
+  #dk-side .rail-history { opacity: 1; min-width: 42px; height: 36px }
+}
+@media (pointer:coarse) {
+  #dk-side .rail-history-rows .dk-sess-age { visibility: visible; opacity: 1; margin-right: 34px }
 }
 .po-dialog {
   margin: auto; width: min(440px, calc(100% - 28px)); max-height: calc(100dvh - 32px);

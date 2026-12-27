@@ -15,6 +15,11 @@ function remember(key, open) {
   try { localStorage.setItem(EXPANSION_KEY, JSON.stringify(expansions)); } catch {}
 }
 
+function showProjectHistory(button, rows, open) {
+  rows.hidden = !open;
+  button.setAttribute('aria-expanded', String(open));
+}
+
 function nodeFor(spec) {
   const template = document.createElement('template'); template.innerHTML = spec.html.trim();
   const node = template.content.firstElementChild;
@@ -89,6 +94,16 @@ export function renderGroupedSessionList(container, sessions, {
     // Commit the user's choice in the click (also emitted by Enter/Space), while
     // retaining toggle for programmatic opening and the telemetry visibility hook.
     container.addEventListener('click', event => {
+      const history = event.target.closest?.('.rail-history');
+      if (history && !event.defaultPrevented && !event.button) {
+        event.preventDefault(); // The parent summary controls the whole project.
+        const project = history.closest('.rail-project');
+        const rows = project.querySelector('.rail-history-rows');
+        showProjectHistory(history, rows, !project.open || rows.hidden);
+        project.open = true;
+        rows.dispatchEvent(new Event('toggle')); // Refresh visible resource metrics.
+        return;
+      }
       const summary = event.target.closest?.('summary');
       const details = summary?.parentElement;
       const key = details?.dataset?.agentDisclosure;
@@ -196,9 +211,9 @@ export function renderGroupedSessionList(container, sessions, {
   const promoted = new Set(pinned.map(f => f.id));
   const { recent, older } = splitSessionRecency(live.filter(f => !promoted.has(f.id)));
   const specs = [];
-  const olderSpec = (rows, key = '') => ({
-    key: `older:live:${key}`,
-    html: `<details class="dk-older ${mode === 'rail' ? 'dk-older-rail' : ''}" ${key ? '' : `id="${mode === 'rail' ? 'dk-older-side' : 'dk-older-live'}"`}><summary>Older sessions <span data-older-count></span></summary><div class="dk-sessions" data-older-rows></div></details>`,
+  const olderSpec = rows => ({
+    key: 'older:live',
+    html: `<details class="dk-older ${mode === 'rail' ? 'dk-older-rail' : ''}" id="${mode === 'rail' ? 'dk-older-side' : 'dk-older-live'}"><summary>Older sessions <span data-older-count></span></summary><div class="dk-sessions" data-older-rows></div></details>`,
     update(node) {
       node.querySelector('[data-older-count]').textContent = rows.reduce((n, family) => n + family.live.length, 0);
       if (followSelected && rows.some(f => f.members.some(s => s.id === activeId))) node.open = true;
@@ -246,11 +261,11 @@ export function renderGroupedSessionList(container, sessions, {
       const nested = children.map(projectSpec);
       const members = [...current, ...history].flatMap(f => f.members).concat(nested.flatMap(s => s.members));
       const disclosure = `rail:project:${key}`;
-      const content = (current.length ? current : history).map(familySpec);
-      // A disclosure for a single older session takes the same space as the session itself.
-      if (history.length && current.length) content.push(history.length === 1 ? familySpec(history[0]) : olderSpec(history, key));
-      content.push(...nested);
-      if (!content.length && id) content.push({ key: `start:${key}`, html: `<button type="button" class="rail-start" data-rail-new="${esc(id)}">Start a session</button>` });
+      // Keep single older families and projects with only older sessions directly accessible.
+      const grouped = current.length > 0 && history.length > 1;
+      const content = (grouped ? current : current.concat(history)).map(familySpec);
+      const historyId = 'rail-history-' + encodeURIComponent(key);
+      if (!content.length && !nested.length && id) content.push({ key: `start:${key}`, html: `<button type="button" class="rail-start" data-rail-new="${esc(id)}">Start a session</button>` });
       return {
         members,
         key: `project:${key}`,
@@ -260,9 +275,12 @@ export function renderGroupedSessionList(container, sessions, {
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5a1.5 1.5 0 0 1 1.5-1.5H8L10 6h6.5A1.5 1.5 0 0 1 18 7.5v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 14.5z"/></svg><span></span>
           </${id ? 'a' : 'span'}>
           <small data-rail-pending></small>
+          <button type="button" class="rail-history" aria-controls="${historyId}" aria-expanded="false" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.7 7.4M3 5v6h6M12 7v5l3 2"/></svg><span></span>
+          </button>
           ${id ? `<button type="button" class="rail-icon" data-project-actions="${esc(id)}" data-rail-menu aria-controls="rail-project-menu" aria-expanded="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h.01M10 10h.01M16 10h.01" stroke-width="3"/></svg></button>` : ''}
           ${id ? `<button type="button" class="rail-icon" data-rail-new="${esc(id)}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14"/></svg></button>` : ''}
-        </summary><div data-project-rows></div></details>`,
+        </summary><div data-project-rows></div><div class="rail-history-rows dk-sessions" id="${historyId}" hidden></div><div data-project-children></div></details>`,
         created(node) {
           node.dataset.agentDisclosure = disclosure;
           node.open = expansions[disclosure] ?? (!!current.length || !!nested.length);
@@ -282,8 +300,22 @@ export function renderGroupedSessionList(container, sessions, {
           const pending = members.filter(needsSessionAttention).length;
           node.querySelector('[data-rail-pending]').textContent = pending ? `${pending} need you` : '';
           if (followSelected && members.some(s => s.id === activeId)) node.open = true;
+          const button = node.querySelector('.rail-history');
+          const rows = node.querySelector('.rail-history-rows');
+          const wasGrouped = !button.hidden;
+          button.hidden = !grouped;
+          if (!grouped) {
+            if (wasGrouped) showProjectHistory(button, rows, false);
+            return;
+          }
+          const count = history.reduce((n, family) => n + family.live.length, 0);
+          button.querySelector('span').textContent = count;
+          button.setAttribute('aria-label', button.title = `Older sessions in ${name} (${count})`);
+          if ((followSelected || !wasGrouped) && history.some(f => f.members.some(s => s.id === activeId))) {
+            showProjectHistory(button, rows, true);
+          }
         },
-        slots: [['[data-project-rows]', content]],
+        slots: [['[data-project-rows]', content], ['.rail-history-rows', grouped ? history.map(familySpec) : []], ['[data-project-children]', nested]],
       };
     }
     specs.push(...roots.map(projectSpec));
