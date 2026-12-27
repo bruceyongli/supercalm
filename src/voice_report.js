@@ -20,10 +20,9 @@ export const MAX_INPUT = 32000;
 // fallback chain replay the part from the top (operator: "loops back to the beginning").
 const PART_MAX = 900;
 
-// Cheap chain, local/free first. Long inputs skip the 8k-ctx local model (see chainFor).
+// Cheap chain, local/free first. The full bounded input fits Spark’s 262144-token context.
 export const REPORT_CHAIN = voiceChain(process.env.AIOS_VOICE_REPORT_CHAIN ||
   `${SPARK_VOICE_ENTRY},8791:gemini-3.1-flash-lite,8788:gpt-5.6-luna`);
-const LOCAL_CTX_CHAR_LIMIT = 12000; // ~3k tokens input keeps prompt+output inside the local 8k ctx
 
 export const SYS_VOICE_REPORT = `You turn a coding agent's written status report into a GUIDED SPOKEN report script, read aloud by text-to-speech to the project owner while they're on the go. Sound like a capable engineer briefing one attentive person: conversational, direct, natural, and honest about problems.
 
@@ -112,12 +111,12 @@ export function validateScript(raw, maxWords) {
   return s.replace(/\s*\n+\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
 }
 
-// Chain for one polish call: fleet defaults (long inputs skip the 8k-ctx local model) + the
+// Chain for one polish call: fleet defaults + the
 // system-configured API model providers as the tail — resolved at CALL time, so a fleet-less
 // install (onboarding's audience) still gets a real polish through its own configured provider.
 // (llm.js's withUserTail only applies to the default VOICE_CHAIN; explicit chains add their own.)
-export function chainFor(len) {
-  const base = len > LOCAL_CTX_CHAR_LIMIT ? REPORT_CHAIN.filter((e) => e.port !== 8792) : REPORT_CHAIN;
+export function chainFor() {
+  const base = REPORT_CHAIN;
   let tail = [];
   try { tail = voiceApiTail(); } catch {}
   return tail.length ? [...base, ...tail] : base;
@@ -200,7 +199,7 @@ export async function buildScript(text, level = 'full', { call = null, deadlineM
       `${focusText ? `OWNER FOCUS (data):\n${focusText}\n\n` : ''}` +
       'REPORT (data, rewrite as the spoken script):\n' + input },
   ];
-  const invoke = call || ((msgs) => chat(msgs, { temperature: 0.3, max_tokens: 1200 }, chainFor(input.length)));
+  const invoke = call || ((msgs) => chat(msgs, { temperature: 0.3, max_tokens: 1200 }, chainFor()));
   const polish = Promise.resolve()
     .then(() => invoke(messages))
     .then((r) => {

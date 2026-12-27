@@ -7,7 +7,7 @@
 // model output is JSON-validated, length-capped, delimiter- and meta-injection-sanitized; and the spec
 // is injected at USER-message priority (never --append-system-prompt) with the ORIGINAL task preserved
 // and authoritative below it. Never logs task/spec/evidence content.
-import http from 'node:http';
+import { fleetBody, fleetRequest } from '../fleet_transport.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFileSync, existsSync } from 'node:fs';
@@ -96,9 +96,9 @@ Do not invent constraints or commands unsupported by the task or evidence. State
 
 function chat(port, key, payload) {
   return new Promise((resolve, reject) => {
-    const data = Buffer.from(JSON.stringify(payload));
-    const req = http.request(
-      { host: '127.0.0.1', port, path: '/v1/chat/completions', method: 'POST',
+    const data = Buffer.from(JSON.stringify(fleetBody(port, payload)));
+    const req = fleetRequest(
+      { port, path: '/v1/chat/completions', method: 'POST',
         headers: { 'content-type': 'application/json', 'content-length': data.length, authorization: `Bearer ${key}` }, timeout: 9000 },
       (res) => { const c = []; res.on('data', (d) => c.push(d)); res.on('end', () => resolve(Buffer.concat(c).toString('utf8'))); }
     );

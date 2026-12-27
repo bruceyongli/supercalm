@@ -3,7 +3,7 @@
 // uses a cheap NON-claude proxy model (default local spark qwen; never claude-haiku — it shares rate
 // limits with claude coding sessions). Injection is gated by the `contextInject` flag (default OFF) and
 // the per-project `enabled` toggle, and the doc is wrapped as DATA, not authority (see contextBlock).
-import http from 'node:http';
+import { fleetBody, fleetRequest } from './fleet_transport.js';
 import { projectGuidance, projectDocument, launchDocument, documentLimit, launchLimit } from '../web/project-guidance.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -188,9 +188,9 @@ export async function generateContext(project, { preview = false, expectedDoc } 
 
 function chat(port, key, payload) {
   return new Promise((resolve, reject) => {
-    const data = Buffer.from(JSON.stringify(payload));
-    const req = http.request(
-      { host: '127.0.0.1', port, path: '/v1/chat/completions', method: 'POST',
+    const data = Buffer.from(JSON.stringify(fleetBody(port, payload)));
+    const req = fleetRequest(
+      { port, path: '/v1/chat/completions', method: 'POST',
         headers: { 'content-type': 'application/json', 'content-length': data.length, authorization: `Bearer ${key}` }, timeout: 45000 },
       (res) => { const c = []; res.on('data', (d) => c.push(d)); res.on('end', () => resolve(Buffer.concat(c).toString('utf8'))); }
     );

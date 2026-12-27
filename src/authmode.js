@@ -9,6 +9,7 @@
 // Supercalm only becomes the refresher (shim + refresh loop) in mode 4 — when no proxy is present —
 // so it never races the proxy on the shared rotating refresh token.
 
+import { fleetFetch, fleetOrigin } from './fleet_transport.js';
 import { loggedIn, status, ensureShim, shimUrl, shimRunning, startRefreshLoop } from './auth/index.js';
 import { AIOS_CLI_PROXY_BASE, fleetKey, modelDisplayLabel, routeForModel } from './model_catalog.js';
 
@@ -30,7 +31,7 @@ async function probeUrl(url, { force = false } = {}) {
   if (!force && cached && now - cached.at < PROBE_TTL_MS) return cached.ok;
   let ok = false;
   try {
-    const res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(1200) });
+    const res = await fleetFetch(url, { method: 'GET', signal: AbortSignal.timeout(1200) });
     ok = res.status > 0;
   } catch {
     ok = false;
@@ -59,7 +60,7 @@ async function claudeGatewayEnv(baseUrl, { model = null, route = null } = {}) {
 export async function probeProxy({ force = false, model = null } = {}) {
   if (model) {
     const r = routeForModel(model);
-    return probeUrl(`http://127.0.0.1:${r.port}/v1/models`, { force });
+    return probeUrl(fleetOrigin(r.port) + '/v1/models', { force });
   }
   return probeUrl(PROXY_URL + '/', { force });
 }

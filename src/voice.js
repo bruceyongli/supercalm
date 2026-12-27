@@ -1,3 +1,4 @@
+import { prepareDictation } from './spark.js';
 import { assistantIntent, invalidAgentPrompt, unsupportedReceipt } from '../web/assistant-intent.js';
 import { DB_PATH } from './config.js';
 import { createHistorySearch, projectLookup } from './voice_history.js';
@@ -109,6 +110,7 @@ function removeVoiceSession(id) {
 }
 
 const microphoneInput = createOmniInput({
+  prepareDictation,
   async prepare(voiceId) {
     gcVoiceSessions();
     const vs = voiceSessions.get(voiceId), item = vs?.items[vs.pointer];
@@ -127,21 +129,26 @@ const microphoneInput = createOmniInput({
       alive: () => voiceSessions.has(vs.id) && (vs.actionEpoch || 0) === epoch && vs.items[vs.pointer] === item };
   },
   released(owner) {
-    if (!owner.alive()) return;
+    if (owner.dictation || !owner.alive()) return;
     if (owner.vs.assistant) owner.vs.capturing = false;
     else owner.vs.inflight = false;
     touch(owner.vs);
   },
 });
 
+function inputFailure(res, error) {
+  if (error.retryAfterMs) res.setHeader('Retry-After', Math.ceil(error.retryAfterMs / 1000));
+  json(res, error.status || 503, { error: error.message, noFallback: true,
+    ...(error.asrBacklog ? { detail: { code: 'asr_backlog' } } : {}) });
+}
 route('POST', '/api/voice/input/sessions', async (req, res) => {
   try { json(res, 200, await microphoneInput.start(JSON.parse((await readBody(req, 64000)).toString('utf8') || '{}'))); }
-  catch (error) { json(res, error.status || 503, { error: error.message, noFallback: true }); }
+  catch (error) { inputFailure(res, error); }
 });
 for (const [method, action] of [['POST', 'audio'], ['POST', 'commit'], ['DELETE', '']]) {
   route(method, '/api/voice/input/sessions/:id' + (action ? '/' + action : ''), async (req, res, { id }) => {
     try { json(res, 200, await microphoneInput.control(id, method, action, JSON.parse((await readBody(req, 64000)).toString('utf8') || '{}'))); }
-    catch (error) { json(res, error.status || 503, { error: error.message, noFallback: true }); }
+    catch (error) { inputFailure(res, error); }
   });
 }
 route('GET', '/api/voice/input/sessions/:id/events', async (req, res, { id }) => {
@@ -653,7 +660,7 @@ async function brainReply(vs, userText) {
       // made every spoken turn appear twice to the model, with two consecutive user roles; this was
       // especially confusing on the confirmation turn.
       [{ role: 'system', content: VOICE_SYSTEM_PROMPT + '\n\n' + ctx }, ...vs.history],
-      { max_tokens: 650, timeout_ms: 12000, signal: ac.signal },
+      { thread: it, max_tokens: 650, timeout_ms: 12000, signal: ac.signal },
       CONVERSATION_CHAIN,
     );
     const obj = parseVoiceBrainOutput(content, userText);

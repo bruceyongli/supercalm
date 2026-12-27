@@ -364,10 +364,10 @@ argument. (Your own broken tooling you fix directly — that IS system improveme
 4. **Standalone dictation needs WAV.** `spark.js` transcodes unsupported browser containers
    to 16kHz mono WAV via ffmpeg. Live voice instead uses Omni's incremental raw PCM protocol;
    never insert WAV headers into microphone chunks.
-5. **Keep default voice on the private local proxy.** `omni_client.js` uses the existing authenticated
-   `http://127.0.0.1:8792/v1` transport; the browser uses same-origin application endpoints only.
-   MagicDNS/IP+SNI is not the default voice transport. Legacy explicitly selected Spark engines may
-   still require IP+SNI; do not change the shared proxy/tunnel configuration to work around them.
+5. **Use the authenticated Spark proxy.** On bb1’s trusted LAN use the documented direct
+   port 8792 and check the LAN ingress header. `AIOS_SPARK_ROUTE=loopback` selects the existing
+   compatibility relay. Keep credentials server-side and private native speech on port 18002.
+   Use a server-generated cache salt per authorized local Qwen thread. Keep cloud ports on loopback.
 6. **`~/proxy` is OFF-LIMITS.** It's the shared model-proxy fleet. Supercalm only consumes it; never edit it.
 7. **AskUserQuestion is a menu, not a text field.** Claude's question prompt is an arrow/number
    menu whose options include "Type something" (custom answer) + "Chat about this". `sendText()`
@@ -466,7 +466,7 @@ bind the click to its displayed session/report id. Cancel/fence an in-flight old
 clear its unconfirmed draft, and never let late feedback land on the next project. Newer reports survive.
 - **TTS — the client picks the engine** (`web/voicemode.js`; toggle in the voice overlay, stored in
   `localStorage.aios_tts`; iOS audio is unlocked on the tap via a silent clip on a reused `<audio>` element):
-  - **`neural` (DEFAULT)**: Omni Qwen3-TTS BF16 native 24kHz mono PCM frames on ONE AudioContext
+  - **`neural` (DEFAULT)**: Omni Ming 3.0 BF16 native 44.1kHz mono PCM frames on ONE AudioContext
     timeline, shared with microphone capture. Sentence buffering belongs to Omni, not AIOS. Never
     concatenate WAV headers, create an Audio element per frame, or replay after partial playback.
     Play native PCM at 1x: WebAudio playbackRate changes pitch. Saved browser/file speed settings
@@ -475,11 +475,9 @@ clear its unconfirmed draft, and never let late feedback land on the next projec
   - **`browser`**: on-device `speechSynthesis` — instant, no server round-trip, lower quality. Speaks
     sentence-by-sentence (iOS truncates long single utterances); resolves on onend + an idle-poll + an absolute
     cap, and only after it has STARTED, so the loop never wedges and never ends mid-speech.
-- **Server TTS** (`tts.js`): prepared speech uses Omni `tts_only:true`, `sentence_speech:false` with
-  complete text; live answers do not. Native identity is `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`, BF16,
-  faster-ggml, `steady-v3`. Choose from the actual profile's supported/available voices: Ryan, Vivian,
-  Serena, Sohee, Uncle_Fu. Keep that speaker for BOTH English and Chinese (`auto` means Ryan),
-  unless the operator explicitly asks to change it between turns.
+- **Server TTS** (`tts.js`): prepared speech uses Omni `tts_only:true` with complete text.
+  The native renderer is `inclusionAI/Ming-3.0-tts-0.5B`, BF16, gb10-cuda, `ming-pcm16`.
+  The first phrase selects 灵小柔 or US_Emma. Omit engine and voice and use Omni's 420ms buffer.
   Busy/503/connection failures keep the operator's question and show an explicit retry; never silently
   swap models, speakers or playback engines. Cloud/device speech remains an explicit user choice.
 - **Live microphone** (`omni_input.js`, `web/omni-input.js`): same-origin `/api/voice/input/sessions`
@@ -500,25 +498,22 @@ clear its unconfirmed draft, and never let late feedback land on the next projec
   tab only for deliberate retry; never replay a partial answer. Stop/dismiss/hidden page cancels capture,
   player and connection. Resume after visibility loss requires a user action, never background recording.
 - **Shared implementation**: `web/vendor/omni/` is an unmodified, paired upstream snapshot from
-  `~/omni/app/static/voice/`, integration `2026-10-08e`; SHA256-pinned in `omni_contract.test.js`.
+  the deployed Omni `/voice/assets/`, checked 2026-12-26; SHA256-pinned in `omni_contract.test.js`.
   Replace the package together when upstream changes; do not patch a private cadence/decoder/VAD fork.
   Serve `.mjs` as JavaScript. The paired package is immutable only inside its content-addressed build;
   unversioned URLs remain `no-store` to avoid stale PWA combinations.
   `omni_client.js` also supports the existing private native `18002` gateway for future application-owned
   incremental text/tool speech sessions. The proxy does NOT expose `/v1/voice/speech/sessions`.
   Our current action harness produces complete spoken text (scenario A), not incremental tool speech.
-- **Standalone STT** (`spark.js`): `openai/whisper-large-v3-turbo`, authenticated local proxy
-  `/v1/audio/transcriptions` via `/api/transcribe` (ffmpeg→16k mono wav;
-  sends compressed `MediaRecorder` audio through directly when Spark accepts the container, with WAV transcode
-  fallback). `polish=false` by default; opt into grammar cleanup with `/api/transcribe?polish=true` or
-  `AIOS_STT_POLISH=true`. **Grounded + guarded (`stt_guard.js`, 2026-08-12)**: clients send
-  `langs=` (browser languages / `aios_stt_langs` localStorage / `AIOS_STT_LANGS` env) — ONE allowed language
-  hard-pins Whisper instead of `auto`, and every backend's output passes `guardTranscript` which rejects
-  stock silence-hallucinations ("Продолжение следует…", "Thanks for watching", bare "you") and transcripts
-  whose script no allowed language can produce (`{text:'', rejected:'hallucination'|'language', raw_text}` —
-  clients treat as no-speech, never insert, never let it become a task/title, and never let it poison the
-  on-device recognizer language). `session=`/`project=` params build a Whisper biasing prompt from the real
-  task/project rows so dictation reads the context. Fail-open: no `langs` → no script rejection.
+- **Editable dictation** uses the same ASR-only gateway with `continuous:true` (600 seconds).
+  Check the resolved provider and `omni-edit-v1` before requesting local dictation cleanup.
+  Raw transcripts and edits are replaceable previews. Accept only validated `done.text`.
+  Preserve manual edits, and never replay a live take through archived file recognition.
+- **Finished recordings** use `/api/transcribe` and Spark `/v1/audio/transcriptions` with explicit
+  processing, structured context for editing, and the service-selected model. Keep `raw_text`
+  alongside the authoritative `text`. The file service retains history and can return an older
+  engine than live Nano. Keep `polish` compatibility for old clients, provider-specific prompts,
+  WAV fallback for unsupported containers, and language/noise guards for all dictation surfaces.
 - Direct Omni conversations use the `omni-voice` alias; log actual returned `llm_actual_model`/`text.model`,
   never claim that a route alias proves model identity. Keep the structured JSON/action harness on
   reserved `voice/qwen38-flash-next-nvfp4` with `X-Spark-Workload: voice`: the conversational alias is not

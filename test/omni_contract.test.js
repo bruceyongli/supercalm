@@ -7,7 +7,7 @@ import { OmniSpeechClient, OmniAudioPlayer, consumeSpeech } from '../web/vendor/
 import { SUPPORTED_VOICES } from '../web/vendor/omni/voice-core.mjs';
 import { createOmniInput } from '../src/omni_input.js';
 
-// Omni integration 2026-10-08e. Lock the accepted paired upstream assets; future updates replace the whole
+// Omni integration 2026-12-26. Lock the accepted paired upstream assets; future updates replace the whole
 // package, never patch a private AIOS sound-fix implementation.
 const hashes = {
   'voice-core.mjs': '191f9dc27089a1c2349e316fe6216c0529aa18e14ae0fc615a9c6cf8fc73a3c8',
@@ -15,7 +15,7 @@ const hashes = {
   'voice-stream-client.mjs': '0dbc4d347c2eac17b8d3af0a82704dbd7bbb4e1607621b40d6056ead18a333e5',
   'voice-stream-capture.mjs': '4b89a2736710ae82513f9f337e4e26b08d2c9811bfc44fd80dc7472709fadf31',
   'capture-worklet.js': '7fe1047ce31a4ca3793fa56f5770e9cb298378e5d1dd1fdb2e95f815f56190a3',
-  'omni-asr.mjs': '0f803fed0a9d8f96c488468341a701b32f1e873abb05bfe0464888893c58dff9',
+  'omni-asr.mjs': '88a5823700ca032151626e36bfb38c1141062e75549083780589745d48f392e4',
 };
 for (const [file, hash] of Object.entries(hashes)) assert.equal(createHash('sha256')
   .update(readFileSync(new URL('../web/vendor/omni/' + file, import.meta.url))).digest('hex'), hash);

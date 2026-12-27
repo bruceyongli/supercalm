@@ -2,6 +2,7 @@
 // replay recent verify-snapshot evidence through the audit and count violations — especially on
 // evidence the verifier signed COMPLETE (misses the audit would have caught). READ-ONLY on the db;
 // re-declares the tiny audit prompt/parse locally so importing app modules can't migrate/write.
+import { fleetBody, fleetFetch, fleetOrigin } from '../../src/fleet_transport.js';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -14,7 +15,7 @@ const SYS_AUDIT = `You are a compliance checker. You receive the operator's STAN
 const key = await fleetKey();
 async function call(model, sys, user, maxTokens = 600) {
   const r = helperRoute(model);
-  const res = await fetch(`http://127.0.0.1:${r.port}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify({ model: backgroundWireModel(r), temperature: 0, max_tokens: maxTokens, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] }) });
+  const res = await fleetFetch(fleetOrigin(r.port) + '/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(fleetBody(r.port, { model: backgroundWireModel(r), temperature: 0, max_tokens: maxTokens, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] })) });
   const j = await res.json();
   const c = j?.choices?.[0]?.message?.content || '';
   // resilient extraction: first balanced {...} block that parses

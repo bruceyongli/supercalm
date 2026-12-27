@@ -8,7 +8,7 @@ import { voiceProviders, availabilityMap } from './voice_providers.js';
 import { createNativeSpeechDecoder, nativeTextParts, speechRequest, SPEECH_TRANSPORT, PCM_BYTES_PER_SECOND, SAMPLE_RATE, wavFromPcm, textForPreparedSpeech } from './tts_native.js';
 
 // TTS for the voice concierge. Two backends:
-//   'spark' (default) — authenticated loopback proxy → Omni, explicitly tts_only.
+//   'spark' (default) — authenticated Spark proxy → Omni, explicitly tts_only.
 //   'local'           — the macOS `say` + ffmpeg service on host (fast, robotic).
 // Native failures retain the report for manual retry, never silently change its voice.
 // Flip the default instantly with AIOS_TTS_BACKEND=local (no redeploy needed).

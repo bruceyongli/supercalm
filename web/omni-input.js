@@ -26,7 +26,7 @@ export async function listenOmni({ context, voiceId, signal, onPartial, onFinal,
         onPartial?.(data.text);
         if (data.confirmedText) {
           final = data.confirmedText;
-          if (!finalDelivered) { finalDelivered = true; onFinal?.(final); }
+          if (data.final && !finalDelivered) { finalDelivered = true; onFinal?.(final); }
         }
       }, onError: failCapture });
     // Only the application owner identity is added. No credentials, sources,

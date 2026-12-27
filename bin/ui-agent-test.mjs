@@ -11,6 +11,7 @@
 // Exit code: 0 on PASS, 1 on FAIL, 2 on harness error. Artifacts: step-NN.png + transcript.json +
 // verdict.json in --out. Run it against a SCRATCH instance (AIOS_PORT/AIOS_DATA) — the agent may send
 // input to sessions, launch a session, stop/kill — never point it at the live service.
+import { fleetBody, fleetFetch, fleetOrigin } from '../src/fleet_transport.js';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
@@ -35,7 +36,7 @@ const key = await fleetKey();
 async function portFor(model) {
   for (const p of PORTS) {
     try {
-      const r = await fetch(`http://127.0.0.1:${p}/v1/models`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(4000) });
+      const r = await fleetFetch(fleetOrigin(p) + '/v1/models', { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(4000) });
       if (r.ok && ((await r.json()).data || []).some((m) => m.id === model)) return p;
     } catch {}
   }
@@ -182,7 +183,7 @@ const port = await portFor(MODEL);
 console.log(`judge: ${MODEL}@${port} · target: ${BASE} · max ${STEPS} steps → ${OUT}`);
 async function chat(messages) {
   const body = { model: MODEL, temperature: 0.2, reasoning_effort: EFFORT, response_format: { type: 'json_object' }, messages };
-  const r = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(300000) });
+  const r = await fleetFetch(fleetOrigin(port) + '/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(fleetBody(port, body)), signal: AbortSignal.timeout(300000) });
   const j = await r.json().catch(() => null);
   if (!r.ok || j?.error) throw new Error(j?.error?.message || `HTTP ${r.status}`);
   const text = j.choices?.[0]?.message?.content || '';

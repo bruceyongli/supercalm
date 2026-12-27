@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import { fleetBody, fleetOrigin, fleetFetch } from '../src/fleet_transport.js';
+import { dictationContext, sparkTranscript, supportsEditing } from '../src/dictation.js';
+import { createOmniInput } from '../src/omni_input.js';
+import { omniHttpError } from '../src/omni_client.js';
+import { OmniASR } from '../web/vendor/omni/omni-asr.mjs';
+import { dictationPreview } from '../web/dictation.js';
+import { allowed } from '../web/direct-protocol.js';
+
+const a = {}, b = {};
+const body = { model: 'qwen38-flash-next-nvfp4', messages: [], cache_salt: 'client' };
+const first = fleetBody(8792, body, a);
+assert.notEqual(first.cache_salt, body.cache_salt);
+assert.equal(first.cache_salt, fleetBody(8792, body, a).cache_salt);
+assert.notEqual(first.cache_salt, fleetBody(8792, body, b).cache_salt);
+assert.notEqual(fleetBody(8792, body).cache_salt, fleetBody(8792, body).cache_salt);
+assert.equal(fleetBody(8788, body), body);
+assert.equal(fleetOrigin(8788), 'http://127.0.0.1:8788');
+process.env.AIOS_SPARK_ROUTE = 'loopback';
+assert.equal(fleetOrigin(8792), 'http://127.0.0.1:8792');
+await assert.rejects(fleetFetch('http://192.168.31.73:8792/v1/models', {}, async (_, init) => {
+  assert.equal(init.redirect, 'error');
+  return new Response('{}', { headers: { 'X-Spark-Ingress': 'bb1-compat' } });
+}), /LAN ingress/);
+assert.equal(allowed('GET','/aios/api/voice/dictation?agent=codex'),true);
+assert.equal(allowed('POST','/aios/api/voice/dictation'),false);
+const context = dictationContext({ session: { title: '话'.repeat(300), tool: 'Codex' }, project: { name: '测'.repeat(60) } });
+assert.equal(context.topic.length, 180);
+assert.ok(context.vocabulary.every(word => word.length <= 48));
+assert.equal(supportsEditing({ extensions: { dictation: { modes:['dictation'] } } },'dictation'), false);
+assert.equal(supportsEditing({ extensions: { dictation: { protocol:'omni-edit-v1', modes:['dictation'] } } }, 'dictation'), true);
+const result = sparkTranscript({ text:'', raw_text:'noise', polished_text:'old', edit_calls:1 }, 'dictation');
+assert.equal(result.text,'');
+assert.equal(result.raw_text,'noise');
+assert.equal(result.edit_calls,1);
+const backlog = omniHttpError({status:429,headers:{'retry-after':'2'},body:Buffer.from('{"detail":{"code":"asr_backlog"}}')});
+assert.equal(backlog.asrBacklog,true);
+assert.equal(backlog.retryAfterMs,2000);
+
+const id = 'bc'.repeat(16);
+const options = { client_session_id: 'ab'.repeat(16), asr_only:true, continuous:true, processing:'dictation' };
+const calls = [];
+const input = createOmniInput({
+  prepareDictation: async () => ({ dictation:true, alive:()=>true, context, language:'auto' }),
+  released() {},
+  request: async (method,path,{body}) => {
+    calls.push({method,path,body});
+    return {status:200,body:Buffer.from(JSON.stringify({session_id:id,protocol:'omni-voice-stream-v1',
+      asr_only:true,continuous:true,processing:'dictation',input_mode:'asr-only',max_audio_seconds:600}))};
+  },
+});
+await assert.rejects(input.start({...options,context:{topic:'untrusted'}}),/server-owned/);
+await assert.rejects(input.start({...options,voiceId:'v_other'}),/server-owned/);
+await input.start(options);
+await input.start(options);
+assert.equal(calls.length,1);
+assert.deepEqual(calls[0].body,{...options,context,model:'omni-voice',app_id:'supercalm',language:'auto'});
+await assert.rejects(input.start({...options,processing:'raw'}),/identity changed/);
+await input.control(id,'DELETE','',{});
+
+let shown;
+const asr = new OmniASR({processing:'dictation',onEdit:e=>show(e)});
+const show = dictationPreview(asr,text=>{shown=text;});
+const data = {asr_only:true,segment_id:0,revision:3};
+asr.event('transcript_final',{...data,text:'Um, do not restart.'});
+asr.event('polish_final',{...data,text:'Do not restart.'});
+asr.event('polish_partial',{...data,revision:1,text:'stale'});
+assert.equal(shown,'Do not restart.');
+assert.equal(asr.confirmedText,'Um, do not restart.');
+const done = {...data,text:shown,llm_calls:0,tts_calls:0,audio_frames:0,edit_calls:1};
+assert.throws(()=>asr.event('done',done),/completion/);
+asr.event('document_final',done);
+assert.ok(!asr.finished);
+assert.throws(()=>asr.event('done',{...done,llm_calls:1}),/completion/);
+asr.event('done',done);
+assert.equal((await asr.done).text,'Do not restart.');
+console.log('Spark transport, live dictation, edit revisions and isolated ASR passed');

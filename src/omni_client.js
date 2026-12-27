@@ -1,13 +1,15 @@
 // Application transport only. Omni owns ASR/TTS, phrasing and playback; the shared
 // proxy owns credentials/routing. Never send proxy credentials to a browser.
+import { checkIngress, fleetOrigin } from './fleet_transport.js';
 import http from 'node:http';
 import { fleetKey, AIOS_PROXY_API_KEY } from './model_catalog.js';
 
 const voiceAgent = new http.Agent({ keepAlive: true, maxSockets: 8 });
 const healthAgent = new http.Agent({ keepAlive: true, maxSockets: 2 });
 export function omniBase(native = false) {
+  if (!native && !process.env.AIOS_OMNI_PROXY_BASE) return new URL(fleetOrigin(8792) + '/v1');
   const url = new URL(native ? process.env.AIOS_OMNI_NATIVE_BASE || 'http://127.0.0.1:18002'
-    : process.env.AIOS_OMNI_PROXY_BASE || 'http://127.0.0.1:8792/v1');
+    : process.env.AIOS_OMNI_PROXY_BASE);
   if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
     || url.username || url.password || url.search || url.hash) throw new Error('Omni requires a trusted loopback backend');
   return url;
@@ -32,6 +34,8 @@ export async function omniRequest(method, path, { body, contentType = 'applicati
     const req = http.request({ hostname: base.hostname, port: base.port,
       path: base.pathname.replace(/\/$/, '') + path, method, headers,
       agent: health ? healthAgent : voiceAgent, timeout }, res => {
+      try { checkIngress(base.hostname, res.headers['x-spark-ingress']); }
+      catch (error) { reject(error); res.destroy(); return; }
       let bytes = 0;
       const chunks = [];
       res.on('data', chunk => {
@@ -67,6 +71,7 @@ export function omniHttpError(response) {
   const error = Object.assign(new Error(typeof message === 'string' ? message : response.status === 429
     ? 'Voice is busy. Your words are kept; retry when ready.' : 'Voice is temporarily unavailable. Your words are kept.'),
   { status: response.status, noFallback: true });
+  error.asrBacklog = response.status === 429 && data?.detail?.code === 'asr_backlog';
   const seconds = Number(response.headers?.['retry-after']);
   if (Number.isFinite(seconds) && seconds > 0) error.retryAfterMs = Math.min(30000, seconds * 1000);
   const delay = Number(data?.retry_after_ms || data?.error?.retry_after_ms);
@@ -87,7 +92,9 @@ export async function omniProfile() {
       const response = await omniRequest('GET', '/voice/profile', { health: true, timeout: 5000,
         signal: AbortSignal.timeout(5500), maxBytes: 128000 });
       if (response.status !== 200) throw omniHttpError(response);
-      value = JSON.parse(response.body.toString('utf8')); available = true;
+      value = JSON.parse(response.body.toString('utf8'));
+      value.ingress = response.headers['x-spark-ingress'] || 'loopback';
+      available = true;
     } catch {
       value = Object.fromEntries(['asr', 'llm', 'tts'].map(name => [name,
         { ready: false, health: { state: 'unknown', reason: 'Voice profile connection could not be confirmed' } }]));

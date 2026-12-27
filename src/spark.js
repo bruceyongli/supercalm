@@ -1,3 +1,4 @@
+import { supportsEditing, dictationContext, sparkTranscript } from './dictation.js';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { writeFile, readFile, rm, mkdtemp } from 'node:fs/promises';
@@ -73,11 +74,11 @@ function boolQuery(req, name, fallback) {
   return /^(1|true|yes|on)$/i.test(value);
 }
 
-async function transcribeWithSpark({ audio, contentType, language, polish, prompt, signal }) {
+async function transcribeWithSpark({ audio, contentType, language, processing, context, signal }) {
   const ext = extFor(contentType);
-  // The file upload endpoint keeps this compatibility alias. Streaming ASR selects Nano via omni-voice.
-  const fields = { model: 'openai/whisper-large-v3-turbo', language, polish: String(polish), response_format: 'json' };
-  if (prompt) fields.prompt = prompt; // Whisper biasing prompt (context grounding); ignored if Spark predates it
+  // The file endpoint chooses its engine. A streaming Nano model ID is rejected here.
+  const fields = { language, processing, response_format: 'json' };
+  if (context) fields.context = JSON.stringify(context);
   const { body, contentType: multipartType } = buildMultipart(
     fields,
     'file',
@@ -107,6 +108,37 @@ async function transcribeWithProvider(sp, { audio, contentType, language, prompt
   return { status: r.status, body: Buffer.from(await r.arrayBuffer()) };
 }
 
+function speechContext(sid, pid, extra) {
+  const session = sid ? getSession(sid) : null;
+  const projectId = session?.project_id || pid;
+  return { session, project: projectId ? getProject(projectId) : null, extra };
+}
+
+async function liveMode(agent) {
+  const cfg = getVoiceConfig().stt;
+  const providers = await voiceProviders();
+  const chain = resolveChain({ capability: 'stt', ...cfg, avail: availabilityMap(providers), agentHint: normalizeAgentHint(agent) });
+  if (chain[0] !== 'spark') return null;
+  const profile = await omniProfile(), stream = profile.extensions?.streaming_input;
+  const mode = stream?.modes?.dictation;
+  if (!profile.asr?.ready || stream?.protocol !== 'omni-voice-stream-v1' || !mode?.asr_only
+    || !mode.continuous || mode.llm_tts !== false) return null;
+  return supportsEditing(profile, 'dictation') ? 'dictation' : 'raw';
+}
+
+route('GET', '/api/voice/dictation', async (req, res) => {
+  const agent = new URL(req.url, 'http://aios.local').searchParams.get('agent');
+  json(res, 200, { processing: await liveMode(agent) });
+});
+
+export async function prepareDictation({ sessionId, projectId, agent, langs, processing }) {
+  if (await liveMode(agent) !== processing) throw Object.assign(Error('Dictation settings changed. Try again.'), { status: 409 });
+  const allowed = normalizeLangs(langs ?? process.env.AIOS_STT_LANGS);
+  const context = processing === 'dictation' ? dictationContext(speechContext(sessionId, projectId)) : undefined;
+  return { alive: () => true, dictation: true, context, language: allowed.length === 1 ? allowed[0] : 'auto',
+    reject: text => guardTranscript(text, { langs: allowed }).rejected };
+}
+
 // Browser records audio and POSTs the raw bytes here. We resolve the STT chain (provider registry +
 // the user's Hears-you selection, matching the session agent) and walk it, each falling through only on
 // an eligible failure. See docs/specs/voice-providers-redesign.md.
@@ -114,7 +146,10 @@ route('POST', '/api/transcribe', async (req, res) => {
   const ct = req.headers['content-type'] || 'audio/webm';
   const url = new URL(req.url, 'http://aios.local');
   let language = url.searchParams.get('language') || 'auto';
-  const polish = boolQuery(req, 'polish', STT_POLISH_DEFAULT);
+  const processing = url.searchParams.get('processing') ?? (boolQuery(req, 'polish', STT_POLISH_DEFAULT) ? 'dictation' : 'raw');
+  if (!['raw', 'verbatim', 'clean', 'dictation', 'professional'].includes(processing))
+    return json(res, 400, { error: 'Invalid speech processing mode' });
+  const polish = ['dictation', 'professional'].includes(processing);
   const agentHint = normalizeAgentHint(url.searchParams.get('agent'));
   const backend = url.searchParams.get('backend');
   const forced = backend === 'provider' ? 'cloud' : backend === 'spark' ? 'spark' : null;
@@ -122,25 +157,22 @@ route('POST', '/api/transcribe', async (req, res) => {
   // dictation is grounded in the operator's languages + the real session/project context, and every
   // backend's output goes through guardTranscript before it can become a task/reply/title.
   // `langs` = the languages dictation may legitimately be in (client sends en/zh + device languages;
-  // env AIOS_STT_LANGS overrides the default). One single lang → hard-pin Whisper instead of auto.
+  // env AIOS_STT_LANGS overrides the default). One single lang → hard-pin recognition instead of auto.
   const langs = normalizeLangs(url.searchParams.get('langs') ?? process.env.AIOS_STT_LANGS ?? '');
   if (language === 'auto' && langs.length === 1) language = langs[0];
-  // `session=`/`project=` → Whisper biasing prompt from the actual rows (fail-open on any miss).
-  let prompt = '';
+  let source = {};
   try {
-    const sid = url.searchParams.get('session') || '';
-    const pid = url.searchParams.get('project') || '';
-    const session = sid ? getSession(sid) : null;
-    const project = pid ? getProject(pid) : session?.project_id ? getProject(session.project_id) : null;
-    prompt = sttContextPrompt({ session, project, langs, extra: (url.searchParams.get('context') || '').slice(0, 300) });
+    source = speechContext(url.searchParams.get('session'), url.searchParams.get('project'),
+      (url.searchParams.get('context') || '').slice(0, 300));
   } catch {}
+  const prompt = sttContextPrompt({ ...source, langs });
   // Reject wrong-language/stock-hallucination output; hand the raw text back for diagnostics. 200 —
   // "heard nothing usable" is a normal outcome every mic surface already handles as empty input.
   const finish = (out) => {
     const verdict = guardTranscript(out.text, { langs });
     if (!verdict.ok) {
-      console.error('[aios] stt rejected (%s): %s', verdict.rejected, String(verdict.raw).slice(0, 120));
-      return json(res, 200, { ...out, text: '', raw_text: verdict.raw, rejected: verdict.rejected });
+      console.error('[aios] stt rejected (%s)', verdict.rejected);
+      return json(res, 200, { ...out, text: '', raw_text: out.raw_text || verdict.raw, rejected: verdict.rejected });
     }
     return json(res, 200, out);
   };
@@ -184,7 +216,7 @@ route('POST', '/api/transcribe', async (req, res) => {
         return finish({ text, raw_text: text, polished_text: '', language, polish, transcoded: true, backend: 'codex' });
       }
       if (name === 'spark') {
-        const out = await runSpark({ audio, ct, language, polish, prompt, getWav, signal: ctrl.signal });
+        const out = await runSpark({ audio, ct, language, processing, source, getWav, signal: ctrl.signal });
         if (out) return finish(out);
         errors.push('spark: no result');
       } else if (name === 'cloud') {
@@ -203,17 +235,24 @@ route('POST', '/api/transcribe', async (req, res) => {
 
 // Spark candidate: direct if it accepts the container, else transcode; returns the normalized response
 // object or null (caller falls through). Throws only on a hard error worth logging.
-async function runSpark({ audio, ct, language, polish, prompt, getWav, signal }) {
-  let r = null;
-  if (!STT_FORCE_TRANSCODE && sparkAcceptsAudio(ct)) r = await transcribeWithSpark({ audio, contentType: ct, language, polish, prompt, signal });
-  let transcoded = false;
-  if (!r || [400, 415, 422].includes(r.status)) {
-    if (r && r.status >= 400) console.error('[aios] spark direct failed:', r.status, r.body.toString('utf8').slice(0, 180));
-    r = await transcribeWithSpark({ audio: await getWav(), contentType: 'audio/wav', language, polish, prompt, signal });
+async function runSpark({ audio, ct, language, processing, source, getWav, signal }) {
+  if (processing !== 'raw' && !supportsEditing(await omniProfile(), processing)) processing = 'raw';
+  const context = ['dictation', 'professional'].includes(processing) ? dictationContext(source) : undefined;
+  const options = { language, processing, context, signal };
+  let r, transcoded = false;
+  if (!STT_FORCE_TRANSCODE && sparkAcceptsAudio(ct)) r = await transcribeWithSpark({ ...options, audio, contentType: ct });
+  // Only retry a rejected container. Never replay a completed recording on a
+  // lost response, admission failure, or unsupported editing option.
+  if (!r || (extFor(ct) !== 'wav' && (r.status === 415 || ([400, 422].includes(r.status)
+    && /decode|codec|format|container|audio recognition failed/i.test(r.body.toString('utf8')))))) {
+    r = await transcribeWithSpark({ ...options, audio: await getWav(), contentType: 'audio/wav' });
     transcoded = true;
   }
-  if (r.status >= 400) { console.error('[aios] spark transcode failed:', r.status); return null; }
-  return normalizeSttPayload(r.body.toString('utf8'), { backend: 'spark', language, polish, transcoded });
+  if (r.status !== 200) { console.error('[aios] spark transcription failed:', r.status); return null; }
+  const payload = JSON.parse(r.body.toString('utf8'));
+  if (typeof payload.text !== 'string' && typeof payload.raw_text !== 'string') throw Error('Invalid file transcript');
+  return { ...sparkTranscript(payload, processing), language: payload.language || language, timings: payload.timings,
+    polish: ['dictation', 'professional'].includes(processing), transcoded, backend: 'spark' };
 }
 
 // Provider candidate: original audio first (as before), then one WAV retry (local servers that only
@@ -267,7 +306,7 @@ route('GET', '/api/voice/state', async (req, res) => {
 route('GET', '/api/spark/health', async (req, res) => {
   const profile = await omniProfile();
   json(res, 200, { status: profile.asr?.ready && profile.tts?.ready && profile.llm?.ready ? 200 : 503,
-    via: 'authenticated loopback proxy', profile });
+    via: profile.ingress ? 'Spark · ' + profile.ingress : 'unavailable', profile });
 });
 
 route('GET', '/api/voice/profile', async (_req, res) => json(res, 200, await omniProfile()));

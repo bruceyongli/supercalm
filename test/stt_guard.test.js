@@ -53,13 +53,14 @@ assert.equal(guardTranscript('请把手机的语音输入修复一下，English 
 // ---- route + client pins: every transcribe surface goes through the guard/grounding ----
 const spark = read('src/spark.js');
 assert.match(spark, /guardTranscript\(out\.text, \{ langs \}\)/, '/api/transcribe guards every backend output');
-assert.match(spark, /sttContextPrompt\(\{ session, project/, 'the route builds the Whisper prompt from real rows');
+assert.match(spark, /sttContextPrompt\(\{ \.\.\.source, langs/, 'custom providers keep the contextual prompt');
+assert.match(spark, /dictationContext\(source\)/, 'Spark uses structured context');
 assert.match(spark, /language === 'auto' && langs\.length === 1/, 'a single allowed language hard-pins Whisper instead of auto');
 const common = read('web/common.js');
 assert.match(common, /preferredSttLangs/, 'clients send their allowed dictation languages');
 assert.match(common, /if \(!j\.rejected\) rememberSpeechLanguage/, 'a rejected take cannot poison the recognizer language preference');
 assert.match(read('web/omni-input.js'), /language: 'auto'/);
 assert.match(read('web/voice-assistant.js'), /voiceTranscriptDisposition\(words/);
-assert.match(read('web/phone.js'), /&langs=/, 'phone dictation is language-guarded');
+assert.match(read('web/phone.js'), /await startSpeechTake\(/, 'phone shares the language-guarded composer path');
 
 console.log('stt_guard.test ok');

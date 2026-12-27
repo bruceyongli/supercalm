@@ -5,7 +5,7 @@
 //   - session: {headline, goal} — what the session ACTUALLY became, not the opening line
 // Default: label settled requests only when their graph is viewed, with a global cadence and failure
 // backoff. Cached by request-text hash + work signature; deterministic labels remain available without AI.
-import http from 'node:http';
+import { fleetBody, fleetRequest } from './fleet_transport.js';
 import { db } from './store.js';
 import { applyMigrations, ensureColumn } from './migrations.js';
 import { now } from './util.js';
@@ -167,8 +167,8 @@ export function labelReady() { return budget.ready(); }
 let activeRequest = null;
 function httpChat(body, key, port) {
   return new Promise((resolve, reject) => {
-    const req = http.request(
-      { host: '127.0.0.1', port, path: '/v1/chat/completions', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': body.length, authorization: `Bearer ${key}` }, timeout: 30000 },
+    const req = fleetRequest(
+      { port, path: '/v1/chat/completions', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': body.length, authorization: `Bearer ${key}` }, timeout: 30000 },
       (res) => {
         const ch = []; res.on('data', c => ch.push(c));
         res.on('error', reject);
@@ -200,7 +200,7 @@ async function chatJson(messages, maxTokens = 320) {
     // Spark already offers a background lane which yields to interactive requests. A labels-model
     // selection must not accidentally promote this optional work to the foreground lane.
     const model = backgroundWireModel(route);
-    const body = Buffer.from(JSON.stringify({ model, temperature: 0, max_tokens: maxTokens, messages }));
+    const body = Buffer.from(JSON.stringify(fleetBody(port, { model, temperature: 0, max_tokens: maxTokens, messages })));
     const raw = await httpChat(body, key, port);
     const env = JSON.parse(raw);
     recordUsage(env); // meter tokens/$ spent on labeling (shown to the user; the switch can turn it off)

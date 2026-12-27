@@ -12,6 +12,7 @@
 // Only success-gated skill-fix lessons are promoted to 'active' and served over the wiki MCP + injected at
 // Preflight. Everything else stays a 'candidate' the operator can curate.
 
+import { fleetBody, fleetFetch, fleetOrigin } from './fleet_transport.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { db, getSession, getProject } from './store.js';
@@ -78,10 +79,10 @@ async function chat(port, key, payload) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 45000);
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+    const r = await fleetFetch(fleetOrigin(port) + '/v1/chat/completions', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(fleetBody(port, payload)),
       signal: ctrl.signal,
     });
     if (!r.ok) throw new Error('proxy ' + r.status);

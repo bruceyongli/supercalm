@@ -1,5 +1,5 @@
+import { fleetBody, fleetRequest } from './fleet_transport.js';
 import { sessionLogFile } from './storage_continuation.js';
-import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { db, eventsFor, getProject, messagesFor } from './store.js';
@@ -52,7 +52,7 @@ const _upsertMap = db.prepare(`
 // `context` = the model's total window (input+output share it). Conservative lower bounds; the prompt
 // budgeter in generateSessionMap reserves output then slices input to fit, so smaller windows (the
 // local Spark model is only 8k) no longer overflow.
-const sparkTarget = { id: HELPER_TARGET, label: 'Local: Spark Qwen Flash-Next', port: 8792, model: HELPER_MODEL, proxy: 'spark', maxTokens: 4500, context: 32768 };
+const sparkTarget = { id: HELPER_TARGET, label: 'Local: Spark Qwen Flash-Next', port: 8792, model: HELPER_MODEL, proxy: 'spark', maxTokens: 4500, context: 262144 };
 export const MAP_TARGETS = {
   generate: [
     sparkTarget,
@@ -266,10 +266,9 @@ function chat(target, messages) {
       else body.reasoning_effort = 'low';
       if (target.proxy !== 'claude') body.response_format = { type: 'json_object' };
       if (target.proxy === 'aliyun') body.enable_search = false;
-      const data = Buffer.from(JSON.stringify(body));
-      const req = http.request(
+      const data = Buffer.from(JSON.stringify(fleetBody(target.port, body)));
+      const req = fleetRequest(
         {
-          host: '127.0.0.1',
           port: target.port,
           path: '/v1/chat/completions',
           method: 'POST',

@@ -4,9 +4,9 @@ import {VoiceStreamClient} from './voice-stream-client.mjs';
 // session recovery and replaceable drafts; never synthesizes or plays speech.
 export class OmniASR {
   constructor({base='/voice/api/stream/sessions',headers={'X-Voice-Demo':'1'},
-    appId='omni-asr',language='auto',continuous=true,onTranscript=()=>{},
+    processing='raw',context,onEdit=()=>{},appId='omni-asr',language='auto',continuous=true,onTranscript=()=>{},
     onConnection=()=>{},onError=()=>{},clientOptions={}}={}) {
-    Object.assign(this,{appId,language,continuous,onTranscript,onError});
+    Object.assign(this,{processing,editContext:context,onEdit,appId,language,continuous,onTranscript,onError});
     this.segments=[];this.draft='';this.tail=new Uint8Array();this.inputBytes=0;
     this.done=new Promise((resolve,reject)=>{this.resolve=resolve;this.reject=reject;});
     this.done.catch(()=>{}); // Caller may inspect partials before awaiting finish.
@@ -14,7 +14,7 @@ export class OmniASR {
       onEvent:(event,data)=>this.event(event,data),onError:e=>this.fail(e)});
   }
   get confirmedText(){return this.segments.filter(Boolean).join('\n\n');}
-  get text(){return [this.confirmedText,this.draft].filter(Boolean).join('\n\n');}
+  get text(){if(this.document!==undefined)return this.document;return [this.confirmedText,this.draft].filter(Boolean).join('\n\n');}
   notify(final=false){this.onTranscript({text:this.text,confirmedText:this.confirmedText,
     draft:this.draft,segments:this.segments.length,final});}
   protocolError(message){const e=Error(message);e.voiceProtocol=true;throw e;}
@@ -36,8 +36,13 @@ export class OmniASR {
       else{this.segments.push(data.text);this.draft='';}
       this.notify();
     }
+    if(['polish_partial','polish_final','document_final'].includes(event)){
+      if(this.processing==='raw'||data.asr_only!==true||typeof data.text!=='string')this.protocolError('Unexpected edit');
+      if(event==='document_final')this.document=data.text;
+      this.onEdit({event,...data});
+    }
     if(event==='done'){
-      if(data.llm_calls!==0||data.tts_calls!==0||data.audio_frames!==0||data.text!==this.confirmedText)
+      if(data.llm_calls!==0||data.tts_calls!==0||data.audio_frames!==0||data.text!==(this.document??this.confirmedText)||(this.processing!=='raw'&&this.document===undefined))
         this.protocolError('Unexpected ASR-only completion');
       this.settled=true;this.finished=true;this.draft='';this.notify(true);this.resolve({...data,text:this.text});
       void this.endCapture(false);void this.client.stop();
@@ -51,7 +56,8 @@ export class OmniASR {
     if(this.started)throw Error('Recognition already started');this.started=true;
     try{
       this.session=await this.client.start({asr_only:true,continuous:this.continuous,
-        language:this.language,app_id:this.appId});
+        language:this.language,app_id:this.appId,...(this.processing==='raw'?{}:{processing:this.processing,context:this.editContext})});
+      if(this.processing!=='raw'&&this.session.processing!==this.processing)this.protocolError('Editing not supported');
       return this.session;
     }catch(e){this.fail(e);throw e;}
   }

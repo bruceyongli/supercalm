@@ -9,6 +9,7 @@
 // Storage: data/model_providers.json, chmod 600 (holds API keys). Keys are NEVER returned by list
 // APIs (redacted to key_set booleans) and never logged.
 
+import { fleetOrigin } from './fleet_transport.js';
 import { readFileSync, writeFileSync, existsSync, chmodSync, renameSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DATA_DIR, SPARK } from './config.js';
@@ -85,7 +86,7 @@ export function listBuiltinProviders(currentProviders, modelsByProxy) {
     builtin: true,
     name: `${p.label} (local proxy)`,
     kind: 'openai',
-    base_url: `http://127.0.0.1:${p.port}`,
+    base_url: fleetOrigin(p.port),
     key_set: 'auto',
     enabled: !disabled.has(p.proxy),
     models: (modelsByProxy?.[p.proxy] || []).slice(0, 100),

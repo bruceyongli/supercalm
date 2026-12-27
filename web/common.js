@@ -245,13 +245,13 @@ export function preferredSttLangs() {
 
 // agentHint (codex|claude) lets the server MATCH THE SESSION'S AGENT — dictation in a codex session
 // routes to Codex STT, a claude session to Claude, else the default. Unknown/absent → server default.
-// extraQuery carries context ids (&session=/&project=) so the server grounds Whisper in the real task.
+// extraQuery carries context ids (&session=/&project=) so the server grounds transcription in the real task.
 async function requestTranscription(blob, agentHint, extraQuery = '') {
   const ctrl = new AbortController();
   const timeout = setTimeout(() => ctrl.abort(), 45000);
   try {
     const q = (agentHint ? `&agent=${encodeURIComponent(agentHint)}` : '') + `&langs=${encodeURIComponent(preferredSttLangs())}` + (extraQuery || '');
-    const r = await fetch('api/transcribe?language=auto&polish=false' + q, { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob, signal: ctrl.signal });
+    const r = await fetch('api/transcribe?language=auto&processing=dictation' + q, { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob, signal: ctrl.signal });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || r.status);
     // A rejected take must not poison the on-device recognizer's language preference either.
@@ -341,137 +341,133 @@ function insertAtAnchor(target, anchor, dictated) {
   target.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-// Tap-to-toggle dictation via Spark: tap to record, tap to stop -> transcribe.
-// One unified `click` handler avoids the mouse/touch double-firing that produced
-// empty clips. `statusEl` (optional) shows recording / transcribing stages.
-export function wireMic(btn, target, statusEl, { hold = false, hint = null, stt = null } = {}) {
-  // hold-to-talk (spec) applies on TOUCH only — press-hold-record, release-to-transcribe; desktop keeps
-  // tap-to-toggle. Default (no opt) is tap-to-toggle everywhere, so existing callers are unchanged.
-  // hint = the agent to match (string or () => string, resolved at transcribe time so it tracks a
-  // changing tool selector); passed to the STT route as ?agent=.
-  // stt = () => extra transcribe query ("&session=…" / "&project=…") so the server grounds Whisper
-  // in this surface's real context.
-  const holdMode = hold && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
-  const agentHint = () => { try { const h = typeof hint === 'function' ? hint() : hint; return h ? String(h) : ''; } catch { return ''; } };
-  const sttQuery = () => { try { return typeof stt === 'function' ? String(stt() || '') : ''; } catch { return ''; } };
-  let rec = null,
-    chunks = [],
-    stream = null,
-    startedAt = 0,
-    live = null,
-    anchor = { before: '', after: '' }, // caret split captured at record start; dictation inserts here
-    original = { value: '', start: 0, end: 0 };
-  const restoreOriginal = () => {
-    target.value = original.value;
-    try { target.selectionStart = original.start; target.selectionEnd = original.end; } catch {}
-    target.dispatchEvent(new Event('input', { bubbles: true }));
-  };
-  const setState = (s) => {
-    btn.classList.toggle('rec', s === 'recording');
-    btn.disabled = s === 'busy';
-    btn.innerHTML = s === 'recording' ? ICON.stop : s === 'busy' ? ICON.spin : ICON.mic;
-    btn.title = s === 'recording' ? 'Stop & transcribe' : 'Dictate (Spark)';
-    if (statusEl) statusEl.textContent = s === 'recording' ? '● listening…' : s === 'busy' ? 'finalizing…' : '';
-  };
-  setState('idle');
-  async function start() {
-    try {
-      stream = await navigator.mediaDevices.getUserMedia(microphoneConstraints());
-    } catch (e) {
-      alert('Microphone permission is needed to dictate.\n' + e.message);
-      return;
+// Decide the transport before capturing any audio. A busy or interrupted
+// live session never replays the recording through the archived file service.
+export async function startSpeechTake({ agent = '', query = '', signal, preview, interrupted }) {
+  if (globalThis.AudioWorkletNode && globalThis.AudioContext && globalThis.crypto?.randomUUID) {
+    const mode = await api('api/voice/dictation?agent=' + encodeURIComponent(agent), { signal });
+    if (mode?.processing) {
+      const { openDictation } = await import('./dictation.js');
+      return openDictation({ processing: mode.processing, agent, query, langs: preferredSttLangs(), signal, preview, interrupted });
     }
-    chunks = [];
-    // Capture the caret split NOW (textareas keep their selection across the button tap's blur). Dictation
-    // inserts between `before` and `after`, so newlines and text on both sides of the cursor survive.
-    const len = target.value.length;
-    const selStart = Number.isInteger(target.selectionStart) ? target.selectionStart : len;
-    const selEnd = Number.isInteger(target.selectionEnd) ? target.selectionEnd : len;
-    original = { value: target.value, start: selStart, end: selEnd };
-    anchor = { before: target.value.slice(0, selStart), after: target.value.slice(selEnd) };
-    live = createLiveSpeechRecognizer({
-      onUpdate: (text) => insertAtAnchor(target, anchor, text),
-      onStatus: (status) => {
-        if (!statusEl || rec?.state === 'inactive') return;
-        if (status === 'live') statusEl.textContent = '● live preview…';
-        if (status === 'offline') statusEl.textContent = '● listening…';
-      },
-    });
-    const opts = recorderOptions();
-    rec = new MediaRecorder(stream, opts);
-    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-    rec.onstop = async () => {
-      live?.stop();
-      stream.getTracks().forEach((t) => t.stop());
-      const elapsed = Date.now() - startedAt;
-      const blob = new Blob(chunks, { type: rec.mimeType || opts.mimeType || chunks[0]?.type || 'audio/webm' });
-      if (blob.size < 1200 || elapsed < 400) {
-        restoreOriginal();
-        setState('idle');
-        if (!holdMode) alert('No audio captured — tap the mic, speak, then tap stop.'); // a too-short hold cancels silently
-        return;
-      }
-      setState('busy');
+  }
+  signal.throwIfAborted();
+  const stream = await navigator.mediaDevices.getUserMedia(microphoneConstraints());
+  const release = () => stream.getTracks().forEach(track => track.stop());
+  try {
+    signal.throwIfAborted();
+    const recorder = new MediaRecorder(stream, recorderOptions()), chunks = [];
+    const live = createLiveSpeechRecognizer({ onUpdate: preview });
+    const stopped = new Promise(resolve => { recorder.onstop = resolve; });
+    recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    signal.addEventListener('abort', () => {
+      live.abort();
+      if (recorder.state !== 'inactive') recorder.stop();
+      release();
+    }, { once: true });
+    recorder.start(250);
+    live.start();
+    return async () => {
+      live.stop();
+      if (recorder.state !== 'inactive') recorder.stop();
+      await stopped;
+      release();
+      signal.throwIfAborted();
+      const blob = new Blob(chunks, { type: recorder.mimeType || chunks[0]?.type || 'audio/webm' });
+      if (blob.size < 600) throw Error('No audio captured');
       try {
-        const liveText = live?.getText() || '';
-        let text = liveText;
-        let rejected = '';
-        try {
-          const out = await requestTranscription(blob, agentHint(), sttQuery());
-          // Server rejection (stock hallucination / wrong-language) → fall back to the on-device live
-          // recognizer's take, which is pinned to the user's language and doesn't stock-hallucinate.
-          text = out.text || liveText;
-          rejected = out.rejected;
-        } catch (e) {
-          if (!liveText) throw e;
-        }
-        if (!text) {
-          restoreOriginal();
-          alert(rejected ? 'Didn’t catch that — the audio transcribed as noise, so nothing was inserted. Try again closer to the mic.' : 'No speech detected — try again.');
-          return;
-        }
-        insertAtAnchor(target, anchor, text); // insert at the caret, preserving newlines + text around it
-        target.focus();
-      } catch (e) {
-        restoreOriginal();
-        alert('Transcription failed: ' + e.message);
-      } finally {
-        live?.abort();
-        live = null;
-        setState('idle');
+        const result = await requestTranscription(blob, agent, query);
+        return result.rejected ? result : { text: result.text || live.getText() };
+      } catch (error) {
+        if (!live.getText()) throw error;
+        return { text: live.getText() };
       }
     };
-    rec.start(250);
-    startedAt = Date.now();
-    setState('recording');
-    live.start();
+  } catch (error) { release(); throw error; }
+}
+
+export function wireMic(btn, target, statusEl, { hold = false, hint = null, stt = null, signal } = {}) {
+  const holdMode = hold && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+  let take;
+  function state(phase, text) {
+    btn.classList.toggle('rec', phase === 'recording');
+    btn.disabled = phase === 'busy';
+    btn.innerHTML = phase === 'recording' ? ICON.stop : phase === 'busy' ? ICON.spin : ICON.mic;
+    btn.title = phase === 'recording' ? 'Stop & transcribe' : 'Dictate';
+    if (statusEl) statusEl.textContent = text || '';
   }
-  function stop() {
-    live?.stop();
-    if (rec && rec.state !== 'inactive') rec.stop();
+  function abort() {
+    if (!take) return;
+    const old = take;
+    take = null;
+    clearTimeout(old.limit);
+    document.removeEventListener('visibilitychange', hidden);
+    old.controller.abort();
+    state('idle');
   }
+  function hidden() { if (document.hidden) abort(); }
+  function insert(current, text) {
+    // Manual edits always win. Insert at the updated caret without replacing
+    // anything the operator changed during recording or finalization.
+    const changed = target.value !== current.value;
+    const pos = target.selectionStart ?? target.value.length;
+    const before = target.value.slice(0, changed ? pos : current.start);
+    const after = target.value.slice(changed ? pos : current.end);
+    insertAtAnchor(target, { before, after }, text);
+    target.focus();
+  }
+  function failure(current, error, confirmed) {
+    if (take !== current) return;
+    abort();
+    if (confirmed) insert(current, confirmed);
+    alert(error.status === 429 ? 'Voice is busy. Try again shortly.' : 'Transcription failed: ' + error.message
+      + (confirmed ? ' Confirmed words were kept for review.' : ''));
+  }
+  async function start() {
+    if (take || signal?.aborted) return;
+    const current = take = { controller: new AbortController(), value: target.value,
+      start: target.selectionStart ?? target.value.length, end: target.selectionEnd ?? target.value.length };
+    document.addEventListener('visibilitychange', hidden);
+    state('starting', 'Connecting…');
+    try {
+      current.finish = await startSpeechTake({
+        agent: String((typeof hint === 'function' ? hint() : hint) || ''), query: stt?.() || '',
+        signal: current.controller.signal,
+        preview: text => {
+          if (current === take && !current.stopping && statusEl) statusEl.textContent = '● ' + (text.slice(-46) || 'listening…');
+        },
+        interrupted: (error, confirmed) => failure(current, error, confirmed),
+      });
+      if (take !== current) return;
+      if (current.stopRequested) return abort();
+      current.started = Date.now();
+      current.limit = setTimeout(stop, 595000);
+      state('recording', '● listening…');
+    } catch (error) { failure(current, error); }
+  }
+  async function stop() {
+    const current = take;
+    if (!current || current.stopping) return;
+    if (!current.finish) { current.stopRequested = true; return; }
+    if (holdMode && Date.now() - current.started < 400) return abort();
+    current.stopping = true;
+    state('busy', 'Finalizing…');
+    try {
+      const result = await current.finish();
+      if (current !== take) return;
+      abort();
+      if (!result.text) return alert('No speech detected — try again.');
+      insert(current, result.text);
+    } catch (error) { failure(current, error); }
+  }
+  state('idle');
+  signal?.addEventListener('abort', abort, { once: true });
   if (holdMode) {
-    // Press-and-hold to record; release (or slide off / cancel) to transcribe. Pointer capture keeps the
-    // release even if the finger drifts off the 40px target mid-utterance.
-    btn.addEventListener('pointerdown', (e) => { e.preventDefault(); if (rec && rec.state === 'recording') return; try { btn.setPointerCapture(e.pointerId); } catch {} start(); });
-    const end = () => { if (rec && rec.state === 'recording') stop(); };
-    btn.addEventListener('pointerup', end);
-    btn.addEventListener('pointercancel', end);
-  } else {
-    btn.addEventListener('click', (e) => { e.preventDefault(); rec && rec.state === 'recording' ? stop() : start(); });
-  }
-  // Handle for hosts that can disappear mid-recording (e.g. the launch modal): abort() discards the
-  // take without transcribing and releases the mic, so closing the host never leaves the mic live.
-  return {
-    stop,
-    abort() {
-      try { if (rec) { rec.ondataavailable = null; rec.onstop = null; if (rec.state !== 'inactive') rec.stop(); } } catch {}
-      try { stream?.getTracks().forEach((t) => t.stop()); } catch {}
-      live?.abort();
-      live = null;
-      setState('idle');
-    },
-  };
+    btn.addEventListener('pointerdown', e => { e.preventDefault(); try { btn.setPointerCapture(e.pointerId); } catch {} start(); });
+    btn.addEventListener('pointerup', stop);
+    btn.addEventListener('pointercancel', abort);
+  } else btn.addEventListener('click', e => { e.preventDefault(); take ? stop() : start(); });
+  return { stop, abort };
 }
 
 // ---- push notifications (PWA) ----------------------------------------------

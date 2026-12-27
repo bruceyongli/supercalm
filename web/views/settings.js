@@ -397,10 +397,10 @@ async function roundTripStt(m, backend) {
     if (!t.ok) throw new Error('tts HTTP ' + t.status);
     const audio = await t.blob();
     m.textContent = 'round-trip: transcribing…';
-    const s = await fetch(`api/transcribe${q}${q ? '&' : '?'}polish=false`, { method: 'POST', headers: { 'content-type': audio.type || 'audio/mpeg' }, body: audio });
+    const s = await fetch(`api/transcribe${q}${q ? '&' : '?'}processing=raw`, { method: 'POST', headers: { 'content-type': audio.type || 'audio/mpeg' }, body: audio });
     const j = await s.json().catch(() => ({}));
     if (!s.ok) throw new Error(j.error || 'stt HTTP ' + s.status);
-    m.textContent = `✓ STT heard: “${(j.text || '').slice(0, 60)}”`;
+    m.textContent = `✓ ${j.model || 'STT'} heard “${(j.text || '').slice(0, 60)}”`;
   } catch (e) { m.textContent = '⚠ ' + (e.message || e); }
 }
 // Two-click inline confirm (no modal): first click arms + shows a confirm label, second within 3s runs.
@@ -475,7 +475,7 @@ function providerConfig(p, profile, sp) {
       <p class="ob-fine">Automatic voice by first phrase · ${esc((profile.tts?.presets || []).join(' / '))} · ${Number(profile.tts?.sample_rate || 0) / 1000 || '—'} kHz · 1×</p>
       <div class="vc-detail-actions">
         <button class="dk-reply-btn" id="st-spark-sample">▶ Play</button>
-        <button class="dk-reply-btn" id="st-spark-stt">Test STT</button>
+        <button class="dk-reply-btn" id="st-spark-stt">Test file STT</button>
         <button class="dk-reply-btn" id="st-spark-health">Re-check</button>
         <span class="ob-msg" id="st-spark-msg" style="margin-left:auto"></span>
       </div>

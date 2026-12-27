@@ -44,7 +44,7 @@ browser (laptop/phone/iPad, tailnet)
    ├─ src/sessions.js tmux: launch/capture/tail/send/keys/discover + poll/tail loops
    ├─ src/detect.js   idle+pattern classifier → working/waiting + question
    ├─ src/hooks.js    /api/hook/{claude,codex,agy} precise lifecycle signals
-   ├─ src/spark.js    /api/transcribe → Spark (ffmpeg→wav, IP+SNI override)
+   ├─ src/spark.js    /api/transcribe → Spark file STT and live dictation selection
    ├─ src/push.js     web-push (VAPID) → notify on →waiting
    └─ src/store.js    node:sqlite (projects/sessions/events/messages/push_subs)
         │ spawns

@@ -1,3 +1,4 @@
+import { fleetBody, fleetFetch, fleetOrigin } from '../fleet_transport.js';
 // Operator DOCTRINE — the actively-learning half of "make the supervisor respond like me".
 //
 // Every time the operator replies to a builder's ask, that ask→reply pair is already recorded
@@ -151,10 +152,10 @@ async function chat(port, key, payload) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 40000);
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+    const r = await fleetFetch(fleetOrigin(port) + '/v1/chat/completions', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(fleetBody(port, payload)),
       signal: ctrl.signal,
     });
     if (!r.ok) throw new Error('proxy ' + r.status);

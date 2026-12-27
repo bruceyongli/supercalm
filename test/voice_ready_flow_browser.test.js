@@ -95,8 +95,9 @@ const spark = httpServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks);
     const field = name => body.toString('utf8').match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)`))?.[1];
-    assert.equal(field('model'), 'openai/whisper-large-v3-turbo', 'retain the proxy compatibility alias');
-    assert.equal(field('polish'), 'false', 'recognition alone must not start a language model');
+    assert.equal(field('model'), undefined, 'the file service selects the engine');
+    assert.equal(field('polish'), undefined);
+    assert.equal(field('processing'), 'raw', 'recognition alone must not start a language model');
     const take = sttTakes.shift();
     trace.push({ event: 'stt', language: field('language'), prompt: field('prompt'),
       wavUploaded: body.includes(Buffer.from('RIFF')), text: take.text, detected: take.language });
@@ -337,7 +338,7 @@ try {
     'live recognition follows detected speech, or the actual device locale before any detection');
   assert.equal(trace.filter(item => item.event === 'stt').length, 2);
   for (const item of trace.filter(item => item.event === 'stt')) {
-    assert.equal(item.language, 'auto'); assert.equal(item.wavUploaded, true); assert.match(item.prompt, /中文和 English/);
+    assert.equal(item.language, 'auto'); assert.equal(item.wavUploaded, true); assert.equal(item.prompt, undefined);
   }
   for (const item of trace.filter(item => item.event === 'conversation')) {
     assert.equal(item.sourceResolved, true); assert.equal(item.bilingualPrompt, true); assert.equal(item.workload, 'voice');

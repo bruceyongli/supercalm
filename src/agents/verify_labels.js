@@ -1,3 +1,4 @@
+import { fleetBody, fleetFetch, fleetOrigin } from '../fleet_transport.js';
 // Verify-path ground-truth labels (Bet 2, phase 2). When the supervisor signs off a session COMPLETE and
 // it later gets RE-OPENED (bridge A: operator engaged / DoD changed) and re-verified, we have a rare,
 // high-value datum: did the "done" actually hold up? This turns each such event into a LABELED example.
@@ -61,7 +62,7 @@ async function chat(port, key, payload) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 40000);
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(payload), signal: ctrl.signal });
+    const r = await fleetFetch(fleetOrigin(port) + '/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(fleetBody(port, payload)), signal: ctrl.signal });
     if (!r.ok) throw new Error('proxy ' + r.status);
     return (await r.json())?.choices?.[0]?.message?.content || '';
   } finally { clearTimeout(t); }

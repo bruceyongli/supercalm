@@ -9,7 +9,7 @@ import { OmniASR } from '../web/vendor/omni/omni-asr.mjs';
 
 const validId = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const fail = (message, status = 400) => Object.assign(new Error(message), { status, noFallback: true });
-export function createOmniInput({ prepare, released, request = omniRequest }) {
+export function createOmniInput({ prepare, prepareDictation, released, request = omniRequest }) {
   const starts = new Map(), sessions = new Map(), releasedOwners = new WeakSet();
   const call = async (method, path, options) => {
     const response = await request(method, '/voice/sessions' + path, options);
@@ -30,7 +30,7 @@ export function createOmniInput({ prepare, released, request = omniRequest }) {
     if (entry.owner) release(entry);
   };
   const prune = () => {
-    for (const [key, entry] of starts) if (Date.now() - entry.created > 180000) {
+    for (const [key, entry] of starts) if (Date.now() - entry.created > entry.retention) {
       if (entry.session) { sessions.delete(entry.session.id); release(entry.session); }
       else expire(entry);
       starts.delete(key);
@@ -54,21 +54,26 @@ export function createOmniInput({ prepare, released, request = omniRequest }) {
   return {
     async start(body) {
       prune();
-      if (!validId(body.client_session_id) || typeof body.voiceId !== 'string') throw fail('Invalid voice input identity');
+      const continuous = body.continuous === true;
+      const processing = continuous ? body.processing : 'raw';
+      if (!validId(body.client_session_id)) throw fail('Invalid voice input identity');
       if (body.model !== undefined && body.model !== 'omni-voice') throw fail('Invalid voice input model');
-      if (body.asr_only !== true || body.continuous !== false) throw fail('Reload the voice assistant to use recognition-only input', 409);
+      if (body.asr_only !== true || (continuous ? !prepareDictation : body.continuous !== false))
+        throw fail('Reload to use recognition-only input', 409);
       if ((body.language !== undefined && body.language !== 'auto')
         || (body.app_id !== undefined && body.app_id !== 'supercalm')) throw fail('Invalid recognition options');
-      // Business owner comes from the server. A browser cannot replace it, supply
-      // arbitrary prompts, select another upstream, or inject a tool call.
-      if (Object.keys(body).some(key => !['model', 'voiceId', 'client_session_id', 'asr_only', 'continuous', 'language', 'app_id'].includes(key))) throw fail('Voice input options are server-owned');
+      const options = continuous ? ['processing', 'sessionId', 'projectId', 'agent', 'langs'] : ['voiceId'];
+      const allowed = ['model', 'client_session_id', 'asr_only', 'continuous', 'language', 'app_id', ...options];
+      if (Object.keys(body).some(key => !allowed.includes(key))
+        || options.some(k => body[k] !== undefined && (typeof body[k] !== 'string' || body[k].length > 128))
+        || (continuous ? !['raw', 'dictation'].includes(processing) : !body.voiceId)) throw fail('Voice input options are server-owned');
       const key = body.client_session_id, fingerprint = createHash('sha256')
-        .update(JSON.stringify([body.voiceId, body.model, key])).digest('hex');
+        .update(JSON.stringify([continuous, body.model, key, ...options.map(k => body[k])])).digest('hex');
       let entry = starts.get(key);
       if (entry && entry.fingerprint !== fingerprint) throw fail('Voice input identity changed', 409);
       if (!entry) {
         if (starts.size >= 256) throw fail('Voice input capacity is full', 429);
-        entry = { fingerprint, created: Date.now(), voiceId: body.voiceId };
+        entry = { fingerprint, retention: continuous ? 740000 : 180000, created: Date.now(), voiceId: body.voiceId };
         starts.set(key, entry);
       }
       if (entry.error) throw entry.error;
@@ -77,31 +82,33 @@ export function createOmniInput({ prepare, released, request = omniRequest }) {
       if (entry.promise) return entry.promise;
       entry.promise = (async () => {
         try {
-          const owner = entry.owner ||= await prepare(body.voiceId);
+          const owner = entry.owner ||= await (continuous ? prepareDictation(body) : prepare(body.voiceId));
           if (entry.error || !owner.alive()) throw entry.error || fail('Voice report expired', 410);
           // A lost UPSTREAM creation ACK must also recover with the SAME frozen
           // owner. Never prepare/reserve again or cache a rejected promise. ASR
           // accepts no voice, history, character, LLM route or source documents.
           entry.payload ||= { model: 'omni-voice', app_id: 'supercalm', asr_only: true,
-            continuous: false, language: 'auto', client_session_id: key };
+            continuous, language: owner.language || 'auto', client_session_id: key,
+            ...(continuous ? { processing, context: owner.context } : {}) };
           entry.abort = new AbortController();
           const response = await call('POST', '', { body: entry.payload, signal: entry.abort.signal,
             timeout: 10000, maxBytes: 64000 });
           const descriptor = JSON.parse(response.body.toString('utf8'));
           if (!validId(descriptor.session_id) || descriptor.protocol !== 'omni-voice-stream-v1'
             || descriptor.asr_only !== true || descriptor.input_mode !== 'asr-only'
-            || descriptor.continuous !== false || descriptor.max_audio_seconds !== 30) {
+            || descriptor.continuous !== continuous || descriptor.max_audio_seconds !== (continuous ? 600 : 30)
+            || (descriptor.processing ?? 'raw') !== processing) {
             if (validId(descriptor.session_id)) call('DELETE', '/' + descriptor.session_id,
               { body: { reason: 'incompatible_recognition' }, timeout: 3000 }).catch(() => {});
             throw fail('Voice gateway did not confirm recognition-only mode. No audio was uploaded.', 502);
           }
           const session = { id: descriptor.session_id, owner, cursor: 0,
-            validator: new OmniASR({ continuous: false }), final: '' };
+            validator: new OmniASR({ continuous, processing }) };
           entry.session = session; sessions.set(session.id, session);
-          // The upstream session's 105s lifetime is not extended by reconnects.
+          // The upstream session's lifetime is not extended by reconnects.
           // Even a vanished browser must eventually release our business owner.
           session.lifetimeTimer = setTimeout(() => stop(session, 'session_expired').catch(() => {}),
-            Math.max(1, 105000 - (Date.now() - entry.created))).unref();
+            Math.max(1, (continuous ? 665000 : 105000) - (Date.now() - entry.created))).unref();
           clearTimeout(entry.retryTimer);
           if (entry.error || !owner.alive()) { stop(session).catch(() => {}); throw entry.error || fail('Voice report expired', 410); }
           entry.descriptor = descriptor;
@@ -165,7 +172,6 @@ export function createOmniInput({ prepare, released, request = omniRequest }) {
             if (!session.failed && (name === 'transcript_partial' || name === 'transcript_final')) {
               session.owner.preview?.(session.validator.text);
             }
-            if (name === 'transcript_final' && !session.failed) session.final = session.validator.confirmedText;
             // A successful ASR done is authoritative even if commit's HTTP ACK
             // was lost. Release before /turn, not behind a slow DELETE response.
             if (['done', 'error', 'retry'].includes(name)) release(session);
@@ -176,7 +182,8 @@ export function createOmniInput({ prepare, released, request = omniRequest }) {
           if (session.failed.id !== eventId) return;
           name = 'error'; data = { message: session.failed.message, code: 'asr_protocol', noFallback: true };
         }
-        if (name === 'transcript_final') data = { ...data, aios_handoff: true };
+        if (name === 'transcript_final' && !session.owner.dictation) data = { ...data, aios_handoff: true };
+        if (name === 'done' && session.owner.dictation) data = { ...data, aios_rejected: session.owner.reject(data.text) };
         res.write(`id: ${eventId}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
       });
       try {

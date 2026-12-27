@@ -7,6 +7,7 @@
 //                          [--focus "extra instructions"] [--effort medium]
 // Self-contained on purpose: resolves the model's port by asking each proxy's /v1/models (no dependence
 // on the server's scanned catalog being loaded), auth via the shared fleet key (model_catalog.fleetKey).
+import { fleetBody, fleetFetch, fleetOrigin } from '../src/fleet_transport.js';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fleetKey } from '../src/model_catalog.js';
@@ -24,7 +25,7 @@ const key = await fleetKey();
 async function portFor(model) {
   for (const p of PORTS) {
     try {
-      const r = await fetch(`http://127.0.0.1:${p}/v1/models`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(4000) });
+      const r = await fleetFetch(fleetOrigin(p) + '/v1/models', { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(4000) });
       if (!r.ok) continue;
       const j = await r.json();
       if ((j.data || j.models || []).some((m) => (m.id || m.name) === model)) return p;
@@ -58,9 +59,9 @@ async function reviewBatch(port, items) {
     content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${it.b64}` } });
   }
   const body = { model: MODEL, temperature: 0.1, reasoning_effort: EFFORT, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: SYS }, { role: 'user', content }] };
-  const r = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+  const r = await fleetFetch(fleetOrigin(port) + '/v1/chat/completions', {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-    body: JSON.stringify(body), signal: AbortSignal.timeout(300000),
+    body: JSON.stringify(fleetBody(port, body)), signal: AbortSignal.timeout(300000),
   });
   const j = await r.json().catch(() => null);
   if (!r.ok || j?.error) throw new Error(j?.error?.message || `HTTP ${r.status}`);

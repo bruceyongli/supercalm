@@ -10,7 +10,7 @@
 // POST api/messages/read (read-state syncs server-side so desktop and phone agree),
 // existing input/type/stop/kill/resume + /api/tts + /api/transcribe. Live via /api/events SSE.
 
-import { api, coalesce, createLiveSpeechRecognizer, escapeHtml as esc, preferredSttLangs, registerSW, renderMarkdown, randomClientId } from './common.js';
+import { api, coalesce, startSpeechTake, escapeHtml as esc, registerSW, renderMarkdown, randomClientId } from './common.js';
 import { initAgentPanel } from './agents/host.js';
 import { stopAllPlayback } from './tts-player.js';
 import { isVoiceModeActive, startVoiceMode, stopVoiceMode } from './voicemode.js';
@@ -40,7 +40,7 @@ const S = {
   typing: false, text: '', keysOpen: localStorage.ph_keys !== '0',
   speakingId: null, playScope: null, // 'home' | 'sess' | 'report' | 'one'
   queue: [],
-  rec: { t0: 0, timer: null, media: null, chunks: [] }, draft: '',
+  rec: {}, draft: '',
   killArmed: false, killTimer: null,
   toast: '', toastTimer: null,
   dismissedOpen: false,
@@ -275,60 +275,64 @@ window.addEventListener('aios:voice-mode-end', () => {
   if (S.screen === 'home') renderSoft();
 });
 
-// ---- voice reply (mic → /api/transcribe → review sheet) ------------------------------------------
+// Phone review uses the same provider and recording lifetime as the composer.
 async function startRec() {
+  if (S.rec.controller) return;
   stopSpeech();
+  const take = S.rec = { controller: new AbortController(), t0: Date.now() };
+  const fail = (error, confirmed) => {
+    if (S.rec !== take) return;
+    killRec();
+    S.sheet = confirmed ? 'review' : null;
+    S.draft = confirmed || '';
+    toast(error.status === 429 ? 'Voice is busy. Try again shortly.' : 'Transcription failed: ' + error.message);
+    render();
+  };
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus'
-      : MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '';
-    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-    S.rec = { t0: Date.now(), timer: setInterval(() => { const el = $('#rec-time'); if (el) el.textContent = recClock(); }, 500), media: rec, chunks: [], stream };
-    rec.ondataavailable = (e) => { if (e.data?.size) S.rec.chunks.push(e.data); };
-    rec.start(250);
+    take.finish = await startSpeechTake({ signal: take.controller.signal,
+      query: S.sid ? '&session=' + encodeURIComponent(S.sid) : '', interrupted: fail,
+      preview: text => { const el = $('#rec-preview'); if (S.rec === take && el) el.textContent = text.slice(-50); } });
+    if (S.rec !== take) return;
+    take.t0 = Date.now();
+    take.limit = setTimeout(stopRecAndReview, 595000);
+    take.timer = setInterval(() => { const el = $('#rec-time'); if (el) el.textContent = recClock(); }, 500);
     S.sheet = 'rec';
     render();
-  } catch (e) {
-    toast('Mic unavailable: ' + (e.message || e));
-  }
+  } catch (error) { fail(error); }
 }
 function recClock() {
   const s = Math.floor((Date.now() - S.rec.t0) / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-function killRec(keep) {
+function killRec() {
   clearInterval(S.rec.timer);
-  try { S.rec.media?.stop(); } catch {}
-  try { S.rec.stream?.getTracks().forEach((t) => t.stop()); } catch {}
-  if (!keep) S.rec = { t0: 0, timer: null, media: null, chunks: [] };
+  clearTimeout(S.rec.limit);
+  S.rec.controller?.abort();
+  S.rec = {};
 }
 async function stopRecAndReview() {
-  const { media, chunks } = S.rec;
-  const mime = media?.mimeType || 'audio/webm';
-  await new Promise((res) => { if (!media || media.state === 'inactive') return res(); media.onstop = res; try { media.stop(); } catch { res(); } });
-  killRec(true);
-  S.sheet = 'review';
-  S.draft = '…';
+  const take = S.rec;
+  if (!take.finish || take.stopping) return;
+  take.stopping = true;
   render();
   try {
-    const blob = new Blob(chunks, { type: mime });
-    if (blob.size < 600) throw new Error('no audio captured');
-    const r = await fetch(`api/transcribe?polish=false&langs=${encodeURIComponent(preferredSttLangs())}${S.sid ? `&session=${encodeURIComponent(S.sid)}` : ''}`, { method: 'POST', headers: { 'content-type': mime }, body: blob });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error || 'transcribe failed');
-    if (j.rejected) throw new Error('didn’t catch that — transcribed as noise, try again');
-    S.draft = j.text || '';
-  } catch (e) {
-    S.draft = '';
-    toast('Transcription failed: ' + (e.message || e));
+    const result = await take.finish();
+    if (S.rec !== take) return;
+    if (!result.text) throw Error('No speech detected');
+    S.draft = result.text;
+    S.sheet = 'review';
+    killRec();
+    render();
+    $('#review-ta')?.focus();
+  } catch (error) {
+    if (S.rec !== take) return;
+    cancelRec();
+    toast('Transcription failed: ' + error.message);
   }
-  S.rec = { t0: 0, timer: null, media: null, chunks: [] };
-  render();
-  const ta = $('#review-ta');
-  if (ta) { ta.value = S.draft; ta.focus(); }
 }
+document.addEventListener('visibilitychange', () => { if (document.hidden && S.rec.controller) cancelRec(); });
 function cancelRec() {
-  killRec(false);
+  killRec();
   S.sheet = null;
   S.draft = '';
   render();
@@ -421,6 +425,7 @@ const composerHistoryRemember = (sid, value) => {
 // ---- navigation (history-backed so hardware/gesture back works in the PWA) ----------------------
 function nav(screen, sid = null, push = true) {
   stopSpeech();
+  if (S.rec.controller) killRec();
   S.screen = screen; S.sid = sid; S.overlay = null; S.sheet = null; S.typing = false; S.killArmed = false;
   S.text = draftGet(sid); // restore THIS session's unsent composer text (empty for home / a fresh session)
   if (screen === 'session' && sid) { S.detail = null; loadDetail(sid); }
@@ -432,6 +437,7 @@ function openCanonicalSession(sid) {
   location.href = `session?id=${encodeURIComponent(sid)}&from=phone`;
 }
 window.addEventListener('popstate', () => {
+  if (S.rec.controller) return cancelRec();
   if (S.overlay || S.sheet) { S.overlay = null; S.sheet = null; render(); return; }
   const h = location.hash;
   const m = h.match(/^#s\/(.+)$/);
@@ -786,11 +792,11 @@ function renderSheet() {
   if (S.sheet === 'rec') {
     return scrim + `
     <div class="sheet">
-      <div class="rec-status"><span class="rec-dot"></span><span>Listening…</span><span class="rec-time" id="rec-time">${recClock()}</span></div>
+      <div class="rec-status"><span class="rec-dot"></span><span id="rec-preview">${S.rec.stopping ? 'Finalizing…' : 'Listening…'}</span><span class="rec-time" id="rec-time">${recClock()}</span></div>
       <div class="wave">${[-0.9, -0.7, -0.5, -0.3, -0.6, -0.15, -0.45].map((d, i) => `<span style="height:${[20, 32, 42, 26, 38, 22, 34][i]}px;animation-delay:${d}s"></span>`).join('')}</div>
       <div class="sheetrow">
         <button class="sbtn neutral" data-close-sheet>Cancel</button>
-        <button class="sbtn primary" id="rec-stop">■ Stop &amp; review</button>
+        <button class="sbtn primary" id="rec-stop" ${S.rec.stopping ? 'disabled' : ''}>■ Stop &amp; review</button>
       </div>
     </div>`;
   }

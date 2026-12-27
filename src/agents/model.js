@@ -1,3 +1,4 @@
+import { fleetBody, fleetRequest } from '../fleet_transport.js';
 import http from 'node:http';
 import https from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -100,11 +101,12 @@ export async function callProxyModel(route, messages, opts = {}) {
     }
   }
   if (isRouteDenied(key)) throw new Error(`model access denied (cooling down after 403): ${key}`);
+  const thread = {};
   const tries = Math.max(0, opts.retries ?? 2);
   let lastErr;
   for (let i = 0; i <= tries; i++) {
     try {
-      return await callOnce(route, messages, opts);
+      return await callOnce(route, messages, opts, thread);
     } catch (e) {
       observeHelperAnswer(route);
       lastErr = e;
@@ -200,7 +202,7 @@ async function callApiProvider(route, messages, { temperature = 0.1, maxTokens =
   return { content: Array.isArray(c) ? flattenContent(c) : String(c || ''), usage: env.usage || null, raw, model: env.model || route.model };
 }
 
-function callOnce(route, messages, { temperature = 0.1, maxTokens = 4000, json = false, workload, timeoutMs } = {}) {
+function callOnce(route, messages, { temperature = 0.1, maxTokens = 4000, json = false, workload, timeoutMs } = {}, thread) {
   if (route?.base) return callApiProvider(route, messages, { temperature, maxTokens, json });
   return new Promise((resolve, reject) => {
     fleetKey().then((key) => {
@@ -210,10 +212,9 @@ function callOnce(route, messages, { temperature = 0.1, maxTokens = 4000, json =
       // claude proxy doesn't take response_format; rely on the prompt + parseJsonObject salvage instead.
       if (json && route.proxy !== 'claude') body.response_format = { type: 'json_object' };
       if (route.proxy === 'aliyun') body.enable_search = false;
-      const data = Buffer.from(JSON.stringify(body));
-      const req = http.request(
+      const data = Buffer.from(JSON.stringify(fleetBody(route.port, body, thread)));
+      const req = fleetRequest(
         {
-          host: '127.0.0.1',
           port: route.port,
           path: '/v1/chat/completions',
           method: 'POST',

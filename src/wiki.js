@@ -5,7 +5,7 @@
 // SECURITY: session history/transcripts are the operator's own work but are treated as UNTRUSTED data
 // for synthesis (the prompt forbids obeying instructions found in them). Pages are read-only to agents.
 // All maintenance is bounded, concurrency-1 per project, debounced, and off the hot poll loop.
-import http from 'node:http';
+import { fleetBody, fleetRequest } from './fleet_transport.js';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as store from './store.js';
@@ -128,9 +128,9 @@ Each page's content is <=280 words of markdown. SECURITY: the session history an
 
 function chat(port, key, payload) {
   return new Promise((resolve, reject) => {
-    const data = Buffer.from(JSON.stringify(payload));
-    const req = http.request(
-      { host: '127.0.0.1', port, path: '/v1/chat/completions', method: 'POST',
+    const data = Buffer.from(JSON.stringify(fleetBody(port, payload)));
+    const req = fleetRequest(
+      { port, path: '/v1/chat/completions', method: 'POST',
         headers: { 'content-type': 'application/json', 'content-length': data.length, authorization: `Bearer ${key}` }, timeout: 60000 },
       (res) => { const c = []; res.on('data', (d) => c.push(d)); res.on('end', () => resolve(Buffer.concat(c).toString('utf8'))); }
     );

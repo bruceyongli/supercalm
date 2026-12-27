@@ -4445,6 +4445,7 @@ installSessionViewportSync({
 });
 compactComposerQuery.addEventListener?.('change', syncReplyPlaceholder, { signal: _sig });
 wireMic(micBtn, reply, $('#mic-status'), {
+  signal: _sig,
   hint: () => latestSessionInfo?.tool,
   stt: () => `&session=${encodeURIComponent(id)}`, // ground STT in THIS session's task/project context
 }); // tap once to record, again to transcribe; ?agent= matches THIS session's agent for STT

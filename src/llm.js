@@ -1,4 +1,4 @@
-import http from 'node:http';
+import { fleetBody, fleetRequest } from './fleet_transport.js';
 import { fleetKey, userRoutes, routeForModel } from './model_catalog.js';
 import { callProxyModel, isRouteDenied, markRouteDenied, isAccessDenied } from './agents/model.js';
 import { HELPER_MODEL, isRetiredHelperModel } from './helper_model.js';
@@ -37,7 +37,7 @@ function withUserTail(chain) {
   return tail.length ? [...chain, ...tail] : chain;
 }
 
-async function once(port, model, messages, { temperature, max_tokens = 700, timeout_ms = 45000, signal } = {}) {
+async function once(port, model, messages, { temperature, thread, max_tokens = 700, timeout_ms = 45000, signal } = {}) {
   if (process.env.AIOS_EXECUTION_MODEL_URL) {
     const { controllerModel } = await import('./execution_model.js');
     return (await controllerModel(model, messages, { temperature, maxTokens: max_tokens })).content;
@@ -45,10 +45,10 @@ async function once(port, model, messages, { temperature, max_tokens = 700, time
   const key = await fleetKey(); // the proxy fleet rejects keyless calls
   return new Promise((resolve, reject) => {
     const voice = model.startsWith('voice/');
-    const data = Buffer.from(JSON.stringify({ model: voice ? model.slice(6) : model, messages, temperature, max_tokens,
-      ...(voice ? { spark_response_style: 'original' } : {}) }));
-    const req = http.request(
-      { host: '127.0.0.1', port, path: '/v1/chat/completions', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, authorization: `Bearer ${key}`,
+    const data = Buffer.from(JSON.stringify(fleetBody(port, { model: voice ? model.slice(6) : model, messages, temperature, max_tokens,
+      ...(voice ? { spark_response_style: 'original' } : {}) }, thread)));
+    const req = fleetRequest(
+      { port, path: '/v1/chat/completions', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, authorization: `Bearer ${key}`,
         ...(voice ? { 'X-Spark-Workload': 'voice' } : {}) }, timeout: timeout_ms },
       (res) => {
         const chunks = [];

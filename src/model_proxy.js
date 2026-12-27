@@ -1,3 +1,4 @@
+import { fleetBody, fleetFetch, fleetOrigin } from './fleet_transport.js';
 import { randomUUID } from 'node:crypto';
 import { route, json, readJson } from './server.js';
 import { currentProviders, fleetKey, listProxyModels, routeForModel, assertModelRoute } from './model_catalog.js';
@@ -20,7 +21,7 @@ function nowSec() {
 }
 
 function upstreamUrl(port, path) {
-  return `http://127.0.0.1:${port}${path}`;
+  return fleetOrigin(port) + path;
 }
 
 function responseHeaders(upstream, fallback = 'application/json; charset=utf-8') {
@@ -40,12 +41,12 @@ async function pipeUpstream(upstream, res) {
   res.end();
 }
 
-async function fetchJson(url, body, headers = {}) {
+async function fetchJson(url, body, headers = {}, thread) {
   // the fleet checks PROXY_API_KEY on every endpoint — the real key, not a dummy
-  return fetch(url, {
+  return fleetFetch(url, {
     method: 'POST',
     headers: { authorization: `Bearer ${await fleetKey()}`, 'content-type': 'application/json', ...headers },
-    body: JSON.stringify(body),
+    body: JSON.stringify(fleetBody(new URL(url).port, body, thread)),
   });
 }
 
@@ -601,11 +602,11 @@ async function handleAnthropicMessages(req, res) {
   }
 
   let chatBody = anthropicToChat(body, model, { structuredHistory: true });
-  let upstream = await fetchJson(upstreamUrl(r.port, '/v1/chat/completions'), chatBody);
+  let upstream = await fetchJson(upstreamUrl(r.port, '/v1/chat/completions'), chatBody, {}, req);
   if (!upstream.ok && shouldRetryFlattenedToolHistory(upstream, chatBody)) {
     console.warn(`[aios] ${r.proxy} rejected structured Claude tool history for ${body.model}; retrying flattened history`);
     chatBody = anthropicToChat(body, model, { structuredHistory: false });
-    upstream = await fetchJson(upstreamUrl(r.port, '/v1/chat/completions'), chatBody);
+    upstream = await fetchJson(upstreamUrl(r.port, '/v1/chat/completions'), chatBody, {}, req);
   }
   if (!upstream.ok) return pipeUpstream(upstream, res);
   if (body.stream) return streamChatAsAnthropic(upstream, res, body.model, body.tools || []);
@@ -1003,11 +1004,11 @@ async function handleResponses(req, res) {
   }
 
   let chatBody = responsesToChat(body, model, { structuredHistory: true });
-  let upstream = await fetchJson(upstreamUrl(r.port, '/v1/chat/completions'), chatBody);
+  let upstream = await fetchJson(upstreamUrl(r.port, '/v1/chat/completions'), chatBody, {}, req);
   if (!upstream.ok && shouldRetryFlattenedToolHistory(upstream, chatBody)) {
     console.warn(`[aios] ${r.proxy} rejected structured Responses tool history for ${body.model}; retrying flattened history`);
     chatBody = responsesToChat(body, model, { structuredHistory: false });
-    upstream = await fetchJson(upstreamUrl(r.port, '/v1/chat/completions'), chatBody);
+    upstream = await fetchJson(upstreamUrl(r.port, '/v1/chat/completions'), chatBody, {}, req);
   }
   if (!upstream.ok) return pipeUpstream(upstream, res);
   if (body.stream) return streamChatAsResponse(upstream, res, body);

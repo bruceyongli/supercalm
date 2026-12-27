@@ -1,5 +1,6 @@
 // Read-only fleet discovery, independent of server startup so failure/recovery can be exercised
 // against isolated HTTP fixtures. A failed probe is not an authoritative replacement inventory.
+import { fleetFetch, fleetOrigin } from './fleet_transport.js';
 import { normalizeReasoningEfforts } from './model_catalog.js';
 
 export function prettyModelId(id) {
@@ -13,7 +14,7 @@ export function prettyModelId(id) {
 
 export async function fetchInventoryJson(url, key, { fetcher = fetch, timeoutMs = 5000 } = {}) {
   try {
-    const res = await fetcher(url, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fleetFetch(url, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeoutMs) }, fetcher);
     if (!res.ok) { await res.body?.cancel(); return { error: `HTTP ${res.status}` }; }
     try { return { value: await res.json() }; } catch { return { error: 'Invalid JSON inventory' }; }
   } catch (error) {
@@ -24,7 +25,7 @@ export async function fetchInventoryJson(url, key, { fetcher = fetch, timeoutMs 
 
 export async function scanProvider(seed, overview, key, options = {}) {
   const port = Number(overview?.port || seed.port), at = new Date().toISOString();
-  const base = `http://127.0.0.1:${port}/v1/models`;
+  const base = fleetOrigin(port) + '/v1/models';
   let result = await fetchInventoryJson(`${base}?latest=1`, key, options);
   let inventoryFilter = 'latest';
   const valid = value => Array.isArray(value?.data) && value.data.every(m => m && typeof m.id === 'string' && m.id.trim());
