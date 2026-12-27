@@ -20,7 +20,29 @@ assert.match(SYS_VOICE_REPORT, /SPOKEN report script/);
 assert.match(SYS_VOICE_REPORT, /never say URLs, absolute paths/i);
 assert.match(SYS_VOICE_REPORT, /owner's request and follow-up refinements/i);
 assert.match(SYS_VOICE_REPORT, /3 to 5 spoken beats/i);
-assert.equal(PROMPT_VERSION, 'vr2', 'the prompt-aware script invalidates old vr1 summaries');
+assert.equal(PROMPT_VERSION, 'vr3', 'language-preserving scripts invalidate earlier summaries');
+
+// The selected report, not a prompt in another language, controls narration.
+{
+  const zh = 'SuperCalm 已上线，修复了历史消息丢失的问题。无需任何额外操作。';
+  const en = 'SuperCalm is live. History is restored and there is nothing else to do.';
+  for (const [report, focus] of [[zh, en], [en, zh], ['履歴の修復が完了しました。追加の操作は必要ありません。', en],
+    ['La mise à jour est terminée. Aucune autre action n’est nécessaire.', zh]]) {
+    for (const level of ['brief', 'full']) {
+      const ok = await buildScript(report, level, { focus, call: async messages => {
+        assert.match(messages[0].content, /same language as the REPORT/);
+        assert.doesNotMatch(messages[0].content, /That's the report/);
+        return report;
+      } });
+      assert.equal(ok.source, 'llm');
+      assert.equal(ok.script, report);
+      const translated = await buildScript(report, level, { focus, call: async () => focus });
+      assert.equal(translated.source, 'sanitized');
+      assert.equal(translated.script, report);
+    }
+  }
+  assert.deepEqual(splitParts('今天的工作已经完成。请查收。', 11), ['今天的工作已经完成。', '请查收。']);
+}
 
 // ---- owner focus: latest refinements survive; attachment plumbing and unspeakable paths do not ----
 {

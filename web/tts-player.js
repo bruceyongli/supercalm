@@ -161,14 +161,14 @@ function parseSseBlock(block) {
   return { event, data };
 }
 
-async function* legacySpeechEvents(text, extra, signal) {
+export async function* speechEvents(text, extra, signal) {
   let r;
   try { r = await fetch('api/tts/stream', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify(ttsPayload(text, extra)), signal }); }
   catch (error) { throw Object.assign(error, { noFallback: true }); }
   if (!r.ok || !r.body?.getReader) {
     const error = await r.json().catch(() => ({}));
-    throw Object.assign(new Error(error.error || 'tts stream ' + r.status), { noFallback: !!error.noFallback, retryAfterMs: error.retryAfterMs });
+    throw Object.assign(new Error(error.error || 'tts stream ' + r.status), { status: r.status, noFallback: !!error.noFallback, retryAfterMs: error.retryAfterMs });
   }
   if (!String(r.headers.get('content-type')).startsWith('text/event-stream')) throw new Error('invalid tts stream');
   const reader = r.body.getReader(), decoder = new TextDecoder(); let buffer = '';
@@ -264,7 +264,7 @@ function speakStream(text, h, extra = {}, onSlow, onSegment, onPartial, live = {
       try {
         const stream = live.path
           ? (await import('./voice-network.js')).voiceStreamEvents(live, ctrl.signal)
-          : legacySpeechEvents(text, extra, ctrl.signal);
+          : speechEvents(text, extra, ctrl.signal);
         for await (const { event, data } of stream) {
           if (finished || h.stopped) return;
           // A healthy, progressing mobile download is not a 90-second failed generation.

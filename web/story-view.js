@@ -4,7 +4,7 @@
 import { api, createPreview, mediaPager, renderMarkdown, renderLinkedText } from './common.js';
 import { markdownChartValues, markdownCodeHtml } from './markdown-inline.js';
 import { localFilePath, isFileReference } from './file-reference.js';
-import { unlockAudio, textForTts } from './tts-player.js';
+import { unlockAudio, textForTts, newPlayback } from './tts-player.js';
 import { requestStory, interruptedStoryRequest } from './story-request.js';
 import { providerIssue, providerIssueInfo, PROVIDER_CONTINUE_TEXT } from './provider-issue.js';
 
@@ -52,9 +52,7 @@ const asyncSending = new Set();
 const asyncErrors = new Map();
 function askKey(ev) { return ev.askId && ev.questionId != null ? `${ev.askId}|${ev.questionId}` : `${ev.ts || 0}|${String(ev.body || ev.title || '').slice(0, 48)}`; }
 
-// "Listen to this report" — playback state lives in MODULE vars (the openSteps/answeredAsks rule:
-// render() wipes the DOM wholesale every SSE tick, so buttons re-derive their label from this map;
-// the Audio element itself lives in tts-player.js, never in the DOM, so re-renders can't cut audio).
+// Follow-up leaves inline narration and opens the interactive Voice Assistant.
 let explainingSession = null; // the shared Voice Assistant owns playback and conversation state
 let storyVoiceClient = null;
 
@@ -486,9 +484,10 @@ function evidenceResultHtml(ev) {
 let narration;
 function closeNarration() {
   if (!narration) return;
-  const { controller, audio, area, button } = narration;
+  const { controller, audio, area, button, playback } = narration;
   narration = null;
   controller.abort();
+  if (!playback.stopped) playback.stop();
   audio.pause();
   if (audio.src.startsWith('blob:')) URL.revokeObjectURL(audio.src);
   audio.removeAttribute('src');
@@ -505,17 +504,23 @@ async function listenInline(button) {
   const index = events.findIndex(ev => evKey(ev) === button.dataset.evkey);
   const report = events[index];
   if (!report || !sid) return;
+  unlockAudio();
+  const playback = newPlayback();
   const controller = new AbortController();
   const area = document.createElement('section');
   area.className = 'story-narration';
   area.innerHTML = `<div class="voice-row"><audio controls preload="metadata" hidden></audio>
     <select aria-label="Playback speed"><option value="0.75">0.75×</option><option value="1" selected>1×</option>
     <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></div>
+    <div class="voice-stream" hidden><button type="button">Pause</button>
+      <input type="range" aria-label="Seek in received audio" min="0" step="0.01" value="0">
+      <span></span></div>
     <small role="status">Preparing explanation…</small><p></p>
     <button type="button" data-retry hidden>Retry</button><button type="button" data-follow>Ask a follow-up</button>`;
   const audio = area.querySelector('audio'), speed = area.querySelector('select');
   const status = area.querySelector('small'), retry = area.querySelector('[data-retry]');
-  narration = {controller, audio, area, button};
+  narration = {controller, audio, area, button, playback};
+  playback.onStop(() => { if (narration?.playback === playback) closeNarration(); });
   button.setAttribute('aria-expanded','true');
   button.closest('.story-report-actions').after(area);
   const active = () => !controller.signal.aborted && area.isConnected;
@@ -550,8 +555,25 @@ async function listenInline(button) {
     async function play(index) {
       if (!active()) return;
       area.querySelector('p').textContent = parts[index];
-      status.textContent = 'Loading audio…';
-      const response = await post('api/tts',{...result.tts,text:textForTts(parts[index]), response_format:'mp3'});
+      status.textContent = 'Starting audio…';
+      const spoken = result.language === 'zh'
+        ? parts[index].replace(/(\d)\.(?=\d)/g, '$1点') : parts[index];
+      const label = parts.length > 1 ? 'Part ' + (index+1) + ' of ' + parts.length : '';
+      const advance = () => {
+        if (!active() || index+1 >= parts.length) return false;
+        play(index+1).catch(fail);
+        return true;
+      };
+      if (globalThis.AudioContext || globalThis.webkitAudioContext) {
+        const { streamReportPart } = await import('./report-player.js');
+        const streamed = await streamReportPart(spoken, result.tts, area.querySelector('.voice-stream'), {
+          signal: controller.signal, onStarted: () => { status.textContent = label; },
+          onEnded: advance, onError: fail,
+        });
+        if (streamed !== false || !active()) return;
+      }
+      // Configured file-only providers and browsers without Web Audio.
+      const response = await post('api/tts',{...result.tts,text:textForTts(spoken), response_format:'mp3'});
       const blob = await response.blob();
       if (!active()) return;
       if (audio.src.startsWith('blob:')) URL.revokeObjectURL(audio.src);
@@ -561,8 +583,8 @@ async function listenInline(button) {
       speed.hidden = natural;
       audio.playbackRate = natural ? 1 : Number(speed.value);
       audio.onratechange = () => { if (natural && audio.playbackRate !== 1) audio.playbackRate = 1; };
-      status.textContent = parts.length > 1 ? 'Part ' + (index+1) + ' of ' + parts.length : '';
-      audio.onended = () => { if (index+1 < parts.length) play(index+1).catch(fail); };
+      status.textContent = label;
+      audio.onended = advance;
       try { await audio.play(); }
       catch (error) {
         if (error.name !== 'NotAllowedError') throw error;

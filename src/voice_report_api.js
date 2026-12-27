@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { route, json, readJson } from './server.js';
 import { db, getSession } from './store.js';
-import { buildScript, reportFocusText, splitParts, PROMPT_VERSION, MAX_INPUT, REPORT_CHAIN } from './voice_report.js';
+import { buildScript, reportWriting, reportFocusText, splitParts, PROMPT_VERSION, MAX_INPUT, REPORT_CHAIN } from './voice_report.js';
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS voice_scripts (
@@ -80,6 +80,7 @@ route('POST', '/api/session/:id/voice-report', async (req, res, { id: sid }) => 
     const parts = splitParts(script);
     const mode = level === 'brief' ? 'quick' : level === 'verbatim' ? 'read-all' : 'guided';
     const out = { ok: true, status: 'ready', mode, script, parts, words: script.split(/\s+/).length, model, polished, cached, source };
+    if (reportWriting(script) === 'Chinese') out.language = 'zh';
     const hints = ttsHints(level);
     if (hints) out.tts = hints;
     json(res, 200, out);
