@@ -465,7 +465,9 @@ try {
   const reply = phone.locator('#reply');
   await reply.fill('第一行\n之前之后');
   await reply.evaluate(field => field.setSelectionRange(6, 6));
-  await phone.route('**/api/transcribe*', route => route.fulfill({json: {text:'就是命\n\n令。'}}));
+  await phone.route('**/api/transcribe*', route => route.fulfill({json: {
+    text:'就是命令。\n\n第二段不要重启。', raw_text:'就是命\n\n令。第二段不要重启。', processing:'dictation',
+  }}));
   await phone.locator('#mic').click();
   const preview = phone.locator('#message-box #dictation-preview');
   await preview.waitFor();
@@ -475,7 +477,7 @@ try {
   await phone.screenshot({path: join(outDir, 'phone-speech-preview.png')});
   await phone.locator('#mic').click();
   await preview.waitFor({state:'hidden'});
-  assert.equal(await reply.inputValue(), '第一行\n之前就是命令。之后');
+  assert.equal(await reply.inputValue(), '第一行\n之前就是命令。\n\n第二段不要重启。之后');
   assert.ok(await phone.locator('#send').isEnabled());
 
   // The optimistic echo clears the editor before the POST (and any Terminal retry) completes.

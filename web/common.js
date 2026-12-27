@@ -254,9 +254,12 @@ async function requestTranscription(blob, agentHint, extraQuery = '') {
     const r = await fetch('api/transcribe?language=auto&processing=dictation' + q, { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob, signal: ctrl.signal });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || r.status);
+    if (typeof j.text !== 'string') throw new Error('Invalid transcription response');
     // A rejected take must not poison the on-device recognizer's language preference either.
     if (!j.rejected) rememberSpeechLanguage(j.language, j.text);
-    return { text: joinSpeech((j.text || '').split(/\r?\n\s*\r?\n/)), rejected: j.rejected || '' };
+    // File transcription returns a complete document. Preserve its layout and
+    // respect an empty edit (the recording may have contained only filler).
+    return { text: j.text, rejected: j.rejected || '' };
   } finally {
     clearTimeout(timeout);
   }
@@ -266,15 +269,13 @@ export function createLiveSpeechRecognizer({ onUpdate, onStatus } = {}) {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) return { supported: false, start() {}, stop() {}, abort() {}, getText: () => '' };
   let rec = null,
-    text = '',
-    active = false;
-  const emit = (next) => {
-    text = String(next || '').replace(/\s+/g, ' ').trim();
-    onUpdate?.(text);
-  };
+    confirmed = '',
+    active = false,
+    stopped;
   return {
     supported: true,
     start() {
+      confirmed = '';
       try {
         rec = new SpeechRecognition();
         rec.continuous = true;
@@ -286,16 +287,15 @@ export function createLiveSpeechRecognizer({ onUpdate, onStatus } = {}) {
           onStatus?.('live');
         };
         rec.onresult = (event) => {
-          const pieces = [];
-          for (let i = 0; i < event.results.length; i += 1) {
-            const piece = event.results[i][0]?.transcript || '';
-            pieces.push(piece);
-          }
-          emit(joinSpeech(pieces));
+          const results = Array.from(event.results);
+          const phrase = result => result[0]?.transcript || '';
+          confirmed = joinSpeech(results.filter(result => result.isFinal).map(phrase));
+          onUpdate?.(joinSpeech(results.map(phrase)));
         };
         rec.onerror = () => onStatus?.('offline');
         rec.onend = () => {
           active = false;
+          stopped?.();
           onStatus?.('stopped');
         };
         rec.start();
@@ -305,19 +305,25 @@ export function createLiveSpeechRecognizer({ onUpdate, onStatus } = {}) {
       }
     },
     stop() {
-      try {
-        if (active && rec) rec.stop();
-      } catch {}
-      active = false;
+      if (!active || !rec) return;
+      // A browser can finalize its last words asynchronously after stop().
+      // Only the fallback waits for this, bounded in case onend never fires.
+      return new Promise(resolve => {
+        const timer = setTimeout(resolve, 1200);
+        stopped = () => { clearTimeout(timer); resolve(); };
+        try { rec.stop(); } catch { stopped(); }
+        active = false;
+      });
     },
     abort() {
+      stopped?.();
       try {
         if (rec) rec.abort();
       } catch {}
       active = false;
     },
     getText() {
-      return text;
+      return confirmed;
     },
   };
 }
@@ -381,7 +387,7 @@ export async function startSpeechTake({ agent = '', query = '', signal, preview,
     recorder.start(250);
     live.start();
     return async () => {
-      live.stop();
+      const browserStopped = live.stop();
       if (recorder.state !== 'inactive') recorder.stop();
       await stopped;
       release();
@@ -389,9 +395,10 @@ export async function startSpeechTake({ agent = '', query = '', signal, preview,
       const blob = new Blob(chunks, { type: recorder.mimeType || chunks[0]?.type || 'audio/webm' });
       if (blob.size < 600) throw Error('No audio captured');
       try {
-        const result = await requestTranscription(blob, agent, query);
-        return result.rejected ? result : { text: result.text || live.getText() };
+        return await requestTranscription(blob, agent, query);
       } catch (error) {
+        await browserStopped;
+        signal.throwIfAborted();
         if (!live.getText()) throw error;
         return { text: live.getText() };
       }

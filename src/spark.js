@@ -108,10 +108,10 @@ async function transcribeWithProvider(sp, { audio, contentType, language, prompt
   return { status: r.status, body: Buffer.from(await r.arrayBuffer()) };
 }
 
-function speechContext(sid, pid, extra) {
+function speechContext(sid, pid, agent, extra) {
   const session = sid ? getSession(sid) : null;
   const projectId = session?.project_id || pid;
-  return { session, project: projectId ? getProject(projectId) : null, extra };
+  return { session, project: projectId ? getProject(projectId) : null, agent, extra };
 }
 
 async function liveMode(agent) {
@@ -134,7 +134,7 @@ route('GET', '/api/voice/dictation', async (req, res) => {
 export async function prepareDictation({ sessionId, projectId, agent, langs, processing }) {
   if (await liveMode(agent) !== processing) throw Object.assign(Error('Dictation settings changed. Try again.'), { status: 409 });
   const allowed = normalizeLangs(langs ?? process.env.AIOS_STT_LANGS);
-  const context = processing === 'dictation' ? dictationContext(speechContext(sessionId, projectId)) : undefined;
+  const context = processing === 'dictation' ? dictationContext(speechContext(sessionId, projectId, agent)) : undefined;
   return { alive: () => true, dictation: true, context, language: allowed.length === 1 ? allowed[0] : 'auto',
     reject: text => guardTranscript(text, { langs: allowed }).rejected };
 }
@@ -162,7 +162,7 @@ route('POST', '/api/transcribe', async (req, res) => {
   if (language === 'auto' && langs.length === 1) language = langs[0];
   let source = {};
   try {
-    source = speechContext(url.searchParams.get('session'), url.searchParams.get('project'),
+    source = speechContext(url.searchParams.get('session'), url.searchParams.get('project'), url.searchParams.get('agent'),
       (url.searchParams.get('context') || '').slice(0, 300));
   } catch {}
   const prompt = sttContextPrompt({ ...source, langs });

@@ -4,7 +4,8 @@ import { dictationContext, sparkTranscript, supportsEditing } from '../src/dicta
 import { createOmniInput } from '../src/omni_input.js';
 import { omniHttpError } from '../src/omni_client.js';
 import { OmniASR } from '../web/vendor/omni/omni-asr.mjs';
-import { dictationPreview, speechDocument } from '../web/dictation.js';
+import { dictationPreview, openDictation } from '../web/dictation.js';
+import { joinSpeech } from '../web/common.js';
 import { allowed } from '../web/direct-protocol.js';
 
 const a = {}, b = {};
@@ -27,6 +28,12 @@ assert.equal(allowed('POST','/aios/api/voice/dictation'),false);
 const context = dictationContext({ session: { title: '话'.repeat(300), tool: 'Codex' }, project: { name: '测'.repeat(60) } });
 assert.equal(context.topic.length, 180);
 assert.ok(context.vocabulary.every(word => word.length <= 48));
+const hints = dictationContext({ project: {name:'supercalm'}, agent:'codex',
+  session:{title:'检查Spark的webrtc，别加Sparkle', tool:'claude', execution_node:'bb3'} });
+assert.deepEqual(hints.vocabulary, ['SuperCalm', 'Claude Code', 'bb3', 'Spark', 'WebRTC']);
+assert.deepEqual(dictationContext({agent:'codex'}).vocabulary, ['SuperCalm','Codex']);
+assert.deepEqual(dictationContext({agent:'unknown', extra:'Sparkle',session:{execution_node:'local'}}).vocabulary, ['SuperCalm']);
+assert.ok(dictationContext({extra:'Omni Spark WebRTC Tailscale Qwen Nano '.repeat(30)}).vocabulary.length <= 24);
 assert.equal(supportsEditing({ extensions: { dictation: { modes:['dictation'] } } },'dictation'), false);
 assert.equal(supportsEditing({ extensions: { dictation: { protocol:'omni-edit-v1', modes:['dictation'] } } }, 'dictation'), true);
 const result = sparkTranscript({ text:'', raw_text:'noise', polished_text:'old', edit_calls:1 }, 'dictation');
@@ -74,7 +81,6 @@ assert.ok(!asr.finished);
 assert.throws(()=>asr.event('done',{...done,llm_calls:1}),/completion/);
 asr.event('done',done);
 assert.equal((await asr.done).text,'Do not restart.');
-console.log('Spark transport, live dictation, edit revisions and isolated ASR passed');
 
 const chunks = ['然后就是命', '令的处理，', '需要确认。'];
 const live = { segments: chunks.slice(0, 2), draft: chunks[2] };
@@ -84,7 +90,25 @@ assert.equal(shown, '然后就是命令的处理，需要确认。');
 preview({ segment_id: 1, revision: 3, text: '令的执行，' });
 preview({ segment_id: 1, revision: 1, text: 'stale' });
 assert.equal(shown, '然后就是命令的执行，需要确认。');
-assert.equal(speechDocument(chunks.join('\n\n'), chunks), '然后就是命令的处理，需要确认。');
-assert.equal(speechDocument('Please\n\ncheck this\n\n, thanks.', chunks), 'Please check this, thanks.');
-assert.equal(speechDocument('Summary\n\n- One\n\n- Two', chunks), 'Summary\n- One\n- Two');
-assert.equal(speechDocument('A\n\nB', ['A\n\nB']), 'A\n\nB');
+assert.equal(joinSpeech(['Please', 'check this', ', thanks.']), 'Please check this, thanks.');
+assert.equal(joinSpeech(['Summary', '- One', '- Two']), 'Summary\n- One\n- Two');
+
+// Exercise the composer adapter with SDK events, without a microphone or network.
+const listen = OmniASR.prototype.listen;
+let take;
+OmniASR.prototype.listen = async function () { take = this; };
+try {
+  const finish = await openDictation({ processing:'dictation', signal:new AbortController().signal,
+    preview:text=>{shown=text;}, interrupted:assert.fail });
+  chunks.forEach((text,segment_id)=>take.event('transcript_final',{...data,segment_id,text}));
+  assert.equal(shown,'然后就是命令的处理，需要确认。');
+  const text = '命令的处理需要确认。\n\n明天十点半\n\n- 只检查两台设备\n- 不要重启';
+  take.event('document_final',{...data,text});
+  take.event('polish_final',{...data,text:'late'});
+  assert.equal(shown,text);
+  assert.equal(take.settled,undefined);
+  assert.throws(()=>take.event('done',done),/completion/);
+  take.event('done',{...done,text});
+  assert.deepEqual(await finish(), {text, rejected:undefined, raw_text:chunks.join('\n\n')});
+} finally { OmniASR.prototype.listen = listen; }
+console.log('Spark transport, live dictation, edit revisions and isolated ASR passed');

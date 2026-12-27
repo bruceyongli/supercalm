@@ -5,11 +5,28 @@ export function supportsEditing(profile, processing) {
   return ext?.protocol === 'omni-edit-v1' && ext.local_only !== false && ext.modes?.includes(processing);
 }
 
-export function dictationContext({ project, session, extra } = {}) {
+const toolNames = new Map([['codex', 'Codex'], ['claude', 'Claude Code'], ['pi', 'Pi'], ['agy', 'Antigravity']]);
+const productNames = ['Omni', 'Spark', 'WebRTC', 'Tailscale', 'Qwen', 'Nano'];
+
+export function dictationContext({ project, session, extra, agent } = {}) {
   const clip = (text, n) => [...String(text || '').replace(/\s+/g, ' ').trim()].slice(0, n).join('');
   const topic = clip([project?.name, session?.title, extra].filter(Boolean).join(' · '), 180);
-  const vocabulary = [...new Set(['SuperCalm', project?.name, session?.tool]
-    .map(value => clip(value, 48)).filter(Boolean))];
+  // Keep hints short and stable for the whole take. The selected tool is
+  // useful in the new-session dialog, where there is no session record yet.
+  const tool = session?.tool || agent;
+  const terms = ['SuperCalm', project?.name, toolNames.get(String(tool).toLowerCase()) || session?.tool];
+  if (session?.execution_node !== 'local') terms.push(session?.execution_node);
+  // Only include product names mentioned by this task. Don't mine past messages
+  // or turn arbitrary text from the client into vocabulary.
+  for (const name of productNames) {
+    if (new RegExp(`\\b${name}\\b`, 'i').test(topic)) terms.push(name);
+  }
+  const distinct = new Map();
+  for (const term of terms) {
+    const word = clip(term, 48);
+    if (word && !distinct.has(word.toLowerCase())) distinct.set(word.toLowerCase(), word);
+  }
+  const vocabulary = [...distinct.values()].slice(0, 24);
   return { application: 'SuperCalm', ...(topic ? { topic } : {}), vocabulary };
 }
 

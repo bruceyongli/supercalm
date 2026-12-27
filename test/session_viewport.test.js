@@ -1,4 +1,4 @@
-import { wireMic } from '../web/common.js';
+import { startSpeechTake, wireMic } from '../web/common.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sessionViewportLayout } from '../web/session-viewport.js';
@@ -90,5 +90,34 @@ for (const extra of ['', 'Typed while recording']) {
   assert.deepEqual(alerts.at(-1),{message:'Transcription failed: fixture offline',...wanted});
 }
 assert.equal(alerts.length,2);
+
+let confirmed = false, displayed;
+window.SpeechRecognition = class {
+  start() {
+    this.onstart();
+    this.onresult({results:[Object.assign([{transcript:'嗯'}],{isFinal:confirmed}), [{transcript:'重启'}]]});
+  }
+  stop() { this.onend(); }
+};
+const record = () => startSpeechTake({signal:new AbortController().signal, preview:text=>{displayed=text;}});
+let finish = await record();
+assert.equal(displayed, '嗯重启');
+await assert.rejects(finish(), /fixture offline/, 'never insert a tentative preview');
+confirmed = true;
+finish = await record();
+assert.equal((await finish()).text,'嗯', 'recover only confirmed speech on failure');
+window.SpeechRecognition = class extends window.SpeechRecognition {
+  stop() {
+    setImmediate(() => {
+      this.onresult({results:[Object.assign([{transcript:'不要重启'}],{isFinal:true})]});
+      this.onend();
+    });
+  }
+};
+finish = await record();
+assert.equal((await finish()).text,'不要重启', 'wait for delayed browser confirmation on failure');
+globalThis.fetch = async () => Response.json({text:'',raw_text:'嗯',processing:'dictation'});
+finish = await record();
+assert.equal((await finish()).text,'', 'an empty edit supersedes even confirmed speech');
 
 console.log('session_viewport.test ok');
