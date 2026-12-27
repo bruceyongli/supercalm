@@ -60,7 +60,7 @@ export async function nativeDrop({page,root,sid,base,uploads}) {
   const before = uploads();
   await page.evaluate(() => window.fireNativeDrop('no-bytes'));
   await page.locator('#attachments .error').waitFor();
-  assert.equal(uploads(),before); assert.match(await cards.innerText(),/Not attached/);
+  assert.equal(uploads(),before); assert.match(await cards.innerText(),/Unreadable/);
   await page.locator('#reply').fill('Do not silently omit my photo.');
   const dialog = page.waitForEvent('dialog').then(async d => { assert.ok(d.message().includes(name)); await d.dismiss(); });
   await Promise.all([dialog,page.locator('#send').click()]);
@@ -87,5 +87,48 @@ export async function nativeDrop({page,root,sid,base,uploads}) {
   const empty = await fetch(base + '/api/session/' + sid + '/upload', {method:'POST',headers:{'content-type':'application/json'},
     body:JSON.stringify({name,type:'application/octet-stream',size:0,data_base64:''})});
   assert.equal(empty.status,422);
+  // Six Photos-style UUID placeholders. The first four exports arrive later,
+  // the other two never grant bytes. Keep both failures until explicitly replaced.
+  const batchStart = uploads();
+  await page.evaluate(() => {
+    const files = Array.from({length:6}, (_,i) => new File([], 'D8FAD180-BEB8-409A-B000-00000000000' + i));
+    const items = files.map((f,i) => {
+      let reads = 0;
+      return {kind:'file', getAsFile:() => f, webkitGetAsEntry:() => i === 1 || i === 4 ? null : {
+        name:f.name, isFile:true, file:cb => cb(++reads < 3 ? f : new File([document.querySelector('#fresh-drop').files[0]], 'IMG_' + i + '.jpeg')),
+      }};
+    });
+    const e=new Event('drop',{bubbles:true,cancelable:true});
+    Object.defineProperty(e,'dataTransfer',{value:{types:['Files'],files,items,getData:() => ''}});
+    document.querySelector('#reply').dispatchEvent(e);
+  });
+  await page.getByText('Waiting for original…', {exact:true}).first().waitFor();
+  assert.equal(await page.locator('#send').isDisabled(),true);
+  const choose = page.locator('#attachments .choose-originals');
+  await choose.waitFor();
+  assert.equal(await choose.innerText(),'Choose 2 originals…');
+  assert.equal(await cards.count(),6);
+  assert.equal(uploads(),batchStart + 4);
+  if (process.env.AIOS_PHOTO_VISUAL_DIR) await page.locator('#message-box').screenshot({path:join(process.env.AIOS_PHOTO_VISUAL_DIR,sid+'-missing.png')});
+  // This is also how a failed draft saved by the previous release is recovered.
+  await page.reload();
+  await choose.waitFor();
+  assert.equal(await cards.count(),6);
+  assert.equal(await choose.innerText(),'Choose 2 originals…');
+  const openPicker = async () => {
+    const picker = page.waitForEvent('filechooser');
+    await choose.click();
+    return picker;
+  };
+  await (await openPicker()).setFiles(stale);
+  assert.match(await page.locator('#composer-notice').innerText(), /Select 2 files/);
+  assert.equal(await cards.count(),6);
+  await (await openPicker()).setFiles([stale,fresh]);
+  await page.waitForFunction(() => document.querySelectorAll('#attachments .ready img').length === 6);
+  assert.ok(await page.locator('#composer-notice').isHidden());
+  assert.equal(uploads(),batchStart + 6);
+  assert.deepEqual(await cards.locator('.asset-card-name').allTextContents(), ['IMG_0.jpeg',name,'IMG_2.jpeg','IMG_3.jpeg','export.jpeg','IMG_5.jpeg']);
+  if (process.env.AIOS_PHOTO_VISUAL_DIR) await page.locator('#message-box').screenshot({path:join(process.env.AIOS_PHOTO_VISUAL_DIR,sid+'-ready.png')});
+  for (let i = 0; i < 6; i++) await cards.first().locator('.attachment-remove').click({force:true});
   console.log(sid + ': stale disk File (' + readError + ') recovered, original JPEG bytes verified on server, unreadable source not sent, picker recovered the draft.');
 }

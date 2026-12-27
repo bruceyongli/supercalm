@@ -28,6 +28,37 @@ assert.equal((await transferredFiles(drop([img], [], {'text/uri-list':'file:///o
 assert.equal((await transferredFiles(drop([generic], [], {'text/uri-list':'file:///other.pdf'})))[0].name, 'image.png');
 assert.deepEqual(await transferredFiles(drop([], [item(null,{isDirectory:true})])), []);
 const header = Uint8Array.of(137,80,78,71,13,10,26,10);
+const uuid = 'D8FAD180-BEB8-409A-B000-000000000001';
+const pending = file(uuid, '');
+await assert.rejects(transferredFiles(drop([pending], [])), {code:'source-unreadable'});
+let calls = 0;
+const delayed = { ...item(pending), getAsFileSystemHandle:async () => ({
+  kind:'file', getFile:async () => ++calls < 3 ? pending : file('IMG_1.HEIC','\0\0\0\x14ftypmif1\0\0\0\0heic'),
+}) };
+const recovered = (await transferredFiles(drop([pending], [delayed])))[0];
+assert.equal(recovered.name, 'IMG_1.HEIC');
+assert.equal(calls, 3);
+let denied = 0;
+const restricted = { ...item(pending), getAsFileSystemHandle:async () => ({
+  kind:'file', getFile:async () => { denied++; throw new DOMException('No permission','NotAllowedError'); },
+}) };
+await assert.rejects(transferredFiles(drop([pending], [restricted])), {code:'source-unreadable'});
+assert.equal(denied, 1);
+const controller = new AbortController();
+const [source] = captureTransferredFiles(drop([pending], [item(pending, { isFile:true, file:cb => cb(pending) })]));
+const reading = source.read({signal:controller.signal, onWaiting:() => setTimeout(() => controller.abort(), 5)});
+await assert.rejects(reading, {name:'AbortError'});
+for (const [content,type] of [
+  ['\0\0\0\x14ftypmif1\0\0\0\0heic','image/heic'],
+  ['\0\0\0\x10ftypmif1\0\0\0\0','image/heif'],
+  ['\0\0\0\x10ftypavif\0\0\0\0','image/avif'],
+  ['II*\0','image/tiff'],
+]) {
+  const descriptor = await previewDescriptor(file(uuid,content,'application/octet-stream'));
+  assert.equal(descriptor.kind,'image');
+  assert.equal(descriptor.type,type);
+  assert.equal(descriptor.name,uuid);
+}
 for (const [f, kind, name] of [
   [file('', header, 'application/octet-stream'),'image','Image.png'],
   [file('', 'a,b\n','text/csv'),'text','Text.csv'],

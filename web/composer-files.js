@@ -2,7 +2,8 @@
 // FileList, getAsFile(), or a file entry; these are views of one drop, not separate uploads.
 const leaf = value => String(value || '').split(/[\\/]/).at(-1).replace(/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/g, '');
 const ext = name => /\.([a-z0-9]{1,12})$/i.exec(name || '')?.[1].toLowerCase() || '';
-const generic = name => !name || /^(?:image|file|blob|untitled|pasted[ -]image|[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\.[^.]+)?$/i.test(name);
+const photoId = name => /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\.[^.]+)?$/i.test(name);
+const generic = name => !name || photoId(name) || /^(?:image|file|blob|untitled|pasted[ -]image)(?:\.[^.]+)?$/i.test(name);
 const read = fn => { try { return fn(); } catch { return null; } };
 const types = {
   png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', gif:'image/gif', webp:'image/webp', svg:'image/svg+xml',
@@ -40,7 +41,10 @@ function transferHint(dt) {
 }
 
 export const COMPOSER_FILE_LIMIT = 24 * 1024 * 1024;
-const emptyMedia = (name, type) => [knownType(type),nameType(name)].some(t => /^(?:image\/|audio\/|video\/|application\/pdf$)/.test(t));
+const photoExport = (name, type) => [knownType(type),nameType(name)].some(t => t.startsWith('image/')) ||
+  (photoId(name) && !ext(name) && !knownType(type));
+const emptyMedia = (name, type) => photoExport(name,type) ||
+  [knownType(type),nameType(name)].some(t => /^(?:audio\/|video\/|application\/pdf$)/.test(t));
 export const missingMediaBytes = file => file.size === 0 && emptyMedia(file.name, file.type);
 const unreadable = () => Object.assign(new Error('The source app shared a filename, but the browser could not read the original file.'), {code:'source-unreadable'});
 const tooLarge = limit => Object.assign(new Error('File exceeds the ' + Math.round(limit/1024/1024) + ' MB attachment limit.'), {code:'file-too-large'});
@@ -53,17 +57,24 @@ function dropSource(listFile, slot = {}, hint) {
   const type = direct.map(f => knownType(f.type)).find(Boolean) || knownType(item?.type);
   const names = [listFile?.name, entry?.name, file?.name];
   const name = dropName(names, type, hint), size = direct[0]?.size || 0;
-  return {name, type, size, async read({signal, limit = COMPOSER_FILE_LIMIT} = {}) {
+  // Photos exports can have just a UUID until the cloud original is available.
+  const photo = photoExport(name,type);
+  return {name, type, size, async read({signal, limit = COMPOSER_FILE_LIMIT, onWaiting} = {}) {
     if (signal?.aborted) throw signal.reason;
     if (direct.some(f => f.size > limit)) throw tooLarge(limit);
     // Both capabilities must be obtained INSIDE the drop event, even when FileList
     // already advertises a nonzero size. Bytes may still be unavailable from that File.
+    let denied = false;
+    const failed = error => {
+      if (['NotAllowedError','SecurityError'].includes(error?.name)) denied = true;
+      return null;
+    };
     const entryFile = () => entry?.isFile ? new Promise(resolve => {
-      try { entry.file(resolve, () => resolve(null)); } catch { resolve(null); }
+      try { entry.file(resolve, e => resolve(failed(e))); } catch (e) { resolve(failed(e)); }
     }) : null;
     const entryFirst = entryFile();
     const handle = item?.getAsFileSystemHandle
-      ? Promise.resolve(read(() => item.getAsFileSystemHandle())).catch(() => null) : null;
+      ? Promise.resolve(read(() => item.getAsFileSystemHandle())).catch(failed) : null;
     let realHandle = false;
     const fromHandle = async () => {
       const h = await handle;
@@ -78,7 +89,7 @@ function dropSource(listFile, slot = {}, hint) {
       if (f.size > limit) { oversized = true; throw tooLarge(limit); }
       // When a real file entry exists, a zero-size FileList placeholder is not proof
       // of an empty document. Use the fulfilled entry/handle for that case.
-      if (!f.size && emptyMedia(name || f.name, type || f.type)) throw unreadable();
+      if (!f.size && (emptyMedia(name,type) || emptyMedia(f.name,f.type))) throw unreadable();
       const bytes = await f.arrayBuffer();
       if (bytes.byteLength !== f.size || signal?.aborted) throw unreadable();
       const mime = knownType(f.type) || type;
@@ -95,8 +106,14 @@ function dropSource(listFile, slot = {}, hint) {
       if (signal?.aborted) abort();
     });
     const attempts = [], deadline = Date.now() + 30000;
+    const transient = e => ['NotFoundError','NotReadableError'].includes(e?.name);
+    const retryFiles = new Set();
     for (const f of direct.filter(f => f.size || (!entryFirst && !handle))) {
-      attempts.push(snapshot(f));
+      attempts.push(snapshot(f).catch(e => {
+        failed(e);
+        if (f.size && transient(e)) retryFiles.add(f);
+        throw e;
+      }));
       // Start an alternate if a native export is slow, but keep the original read in the
       // race. A readable large/cloud file doesn't become an error just because 1.5s elapsed.
       try { return await budget(Promise.any(attempts),1500); } catch { if (signal?.aborted) throw signal.reason; }
@@ -106,8 +123,9 @@ function dropSource(listFile, slot = {}, hint) {
         try { return await snapshot(first); } catch (err) {
           // One fresh snapshot if a native export changed after getFile. Do not retry a
           // permission denial or ask for new access; both paths refer only to this drop.
-          if (signal?.aborted || !['NotFoundError','NotReadableError'].includes(err.name)) throw err;
-          return snapshot(again());
+          failed(err);
+          if (signal?.aborted || denied || !transient(err)) throw err;
+          return snapshot(again()).catch(e => { failed(e); throw e; });
         }
       };
       if (entryFirst) attempts.push(fresh(entryFirst,entryFile));
@@ -115,6 +133,33 @@ function dropSource(listFile, slot = {}, hint) {
     }
     try { return await budget(Promise.any(attempts), Math.max(1,deadline-Date.now())); }
     catch { if (signal?.aborted) throw signal.reason; }
+    // An immediately rejected Promise.any does not wait for a promised export.
+    // Re-open only the grants captured for this slot. A zero-byte File is an
+    // immutable snapshot, so only a fresh entry or handle can replace it.
+    if (photo && !denied && !oversized && (entryFirst || realHandle || retryFiles.size)) {
+      onWaiting?.();
+      const delays = entryFirst || realHandle || photoId(name) ? [250, 750, 1500, 3000, 5000, 8000] : [250, 750];
+      for (const delay of delays) {
+        if (signal?.aborted) throw signal.reason;
+        if (denied || oversized || Date.now() + delay >= deadline) break;
+        await new Promise((resolve, reject) => {
+          const abort = () => { clearTimeout(timer); reject(signal.reason); };
+          const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, delay);
+          signal?.addEventListener('abort', abort, {once:true});
+        });
+        if (signal?.aborted) throw signal.reason;
+        if (Date.now() >= deadline) break;
+        const sources = [...retryFiles];
+        if (entryFirst) sources.push(entryFile());
+        if (realHandle) sources.push(fromHandle());
+        try {
+          return await budget(Promise.any(sources.map(snapshot)), Math.max(1,deadline-Date.now()));
+        } catch (e) {
+          if (signal?.aborted) throw signal.reason;
+          e.errors?.forEach(failed);
+        }
+      }
+    }
     if (oversized) throw tooLarge(limit);
     // A genuine empty non-media file is allowed when there is no contrary native
     // evidence. An empty JPEG/PDF/audio file must NEVER become a successful upload.
@@ -156,6 +201,15 @@ function sniff(bytes) {
   if (s.startsWith('%PDF-')) return types.pdf;
   if (s.startsWith('RIFF') && s.slice(8,12) === 'WAVE') return types.wav;
   if (s.startsWith('RIFF') && s.slice(8,12) === 'WEBP') return types.webp;
+  if (s.startsWith('II*\0') || s.startsWith('MM\0*')) return types.tiff;
+  if (s.slice(4,8) === 'ftyp') {
+    const brands = [s.slice(8,12)];
+    const end = Math.min(s.length, new DataView(bytes.buffer, bytes.byteOffset).getUint32(0));
+    for (let i = 16; i + 4 <= end; i += 4) brands.push(s.slice(i,i+4));
+    if (brands.some(b => /^(avif|avis)$/.test(b))) return types.avif;
+    if (brands.some(b => /^(heic|heix|hevc|hevx)$/.test(b))) return types.heic;
+    if (brands.some(b => /^(mif1|msf1)$/.test(b))) return types.heif;
+  }
   if (s.startsWith('PK\x03\x04')) return types.zip;
   if (!s || /[\x00-\x08\x0e-\x1f\x7f]/.test(s)) return '';
   return read(() => new TextDecoder('utf-8', {fatal:true}).decode(bytes, {stream:true})) ? 'text/plain' : '';
@@ -195,6 +249,7 @@ export function attachmentDraft(sessionId, limit) {
       items.push({
         id, name, type, size, kind, format, isImage, sourceLabel, reader: new AbortController(),
         path: ready ? path : '', status: ready ? 'ready' : 'error',
+        errorCode: ready ? '' : 'upload-interrupted',
         error: ready ? '' : 'Upload interrupted. Choose the original file again.',
       });
     }

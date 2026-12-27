@@ -3477,16 +3477,21 @@ function removeAttachment(a) {
 }
 _sig.addEventListener('abort', fileDraft.park, { once: true });
 
+function attachmentStatus(a) {
+  if (a.status === 'uploading') return a.waitingForSource ? 'Waiting for original…' : 'Uploading';
+  if (a.status === 'ready') return `${escapeHtml(a.format)} · ${formatBytes(a.size)}`;
+  if (a.errorCode === 'source-unreadable') return 'Unreadable';
+  if (a.errorCode === 'file-too-large') return `Over ${formatBytes(COMPOSER_FILE_LIMIT)}`;
+  if (a.errorCode === 'upload-interrupted') return 'Interrupted';
+  return 'Upload failed';
+}
+
 function renderAttachments() {
   const visible = attachments.filter(a => !sendingAttachments?.has(a));
+  const missing = visible.filter(a => a.status === 'error' && ['source-unreadable','upload-interrupted'].includes(a.errorCode));
   attachmentBox.hidden = !visible.length;
   attachmentBox.innerHTML = visible.map((a) => {
-    const status =
-      a.status === 'uploading'
-        ? 'Uploading'
-        : a.status === 'error'
-          ? 'Not attached'
-          : `${escapeHtml(a.format)} · ${formatBytes(a.size)}`;
+    const status = attachmentStatus(a);
     const title = a.name || 'attachment';
     const thumbnail = a.kind === 'image' && a.previewUrl && !a.previewFailed;
     const failure = a.status === 'error' ? (a.errorCode === 'source-unreadable' ? 'Not attached · choose file' : 'Upload failed · see details') : '';
@@ -3495,7 +3500,7 @@ function renderAttachments() {
       : `<div class="asset-card-text">${escapeHtml(a.previewText || (a.previewFailed ? (a.status === 'ready' ? 'Attached · no preview' : 'No preview') : ({audio:'Listen to audio', video:'Play video', pdf:'Preview PDF', text:a.detailText === '' ? 'Empty file' : 'Reading text…', file:a.format || 'File'}[a.kind] || 'Reading file…')))}</div>`;
     return `
       <div class="asset-card attachment-chip ${a.status}" data-attachment-id="${a.localId}">
-        <button class="asset-card-open" type="button" data-attachment-open="${a.localId}" title="${escapeHtml(title)}" aria-label="Open ${escapeHtml(title)} details">
+        <button class="asset-card-open" type="button" data-attachment-open="${a.localId}" title="${escapeHtml(a.error ? title + ' · ' + a.error : title)}" aria-label="Open ${escapeHtml(title)} details">
           <div class="asset-card-preview ${thumbnail ? 'image' : 'text'}">${thumbnail ? '' : glyph('file')}${visual}</div>
           <div class="asset-card-badge">${escapeHtml(assetBadge(a))}</div>
           <div class="asset-card-name">${escapeHtml(a.name)}</div>
@@ -3506,6 +3511,28 @@ function renderAttachments() {
         </div>
       </div>`;
   }).join('');
+  if (missing.length > 1 && !uploadsPending()) {
+    const replace = document.createElement('button');
+    replace.type = 'button';
+    replace.className = 'choose-originals';
+    replace.textContent = 'Choose ' + missing.length + ' originals…';
+    replace.onclick = () => {
+      const picker = document.createElement('input');
+      picker.type = 'file';
+      picker.multiple = true;
+      picker.onchange = () => {
+        if (_sig.aborted || !missing.every(a => attachments.includes(a))) return;
+        if (picker.files.length !== missing.length) {
+          showComposerNotice('Select ' + missing.length + ' files to replace all missing attachments, or open one to replace it individually.');
+          return;
+        }
+        showComposerNotice('');
+        addFiles(picker.files, { replace: missing });
+      };
+      picker.click();
+    };
+    attachmentBox.prepend(replace);
+  }
   for (const img of attachmentBox.querySelectorAll('img')) img.onerror = () => {
     const a = attachments.find(x => x.localId === img.closest('[data-attachment-id]')?.dataset.attachmentId);
     if (a && !a.previewFailed && img.isConnected) { a.previewFailed = true; renderAttachments(); }
@@ -3545,8 +3572,7 @@ function openComposerAttachmentDetail(a) {
   choose.onclick = () => picker.click();
   const replaceWith = selected => {
     if (!selected || !attachments.includes(a)) return;
-    removeAttachment(a);
-    addFiles([selected]);
+    addFiles([selected], { replace: [a] });
   };
   picker.onchange = () => replaceWith(picker.files?.[0]);
   overlay.addEventListener('paste', e => {
@@ -3568,7 +3594,7 @@ function openComposerAttachmentDetail(a) {
     if (shown === state && body.firstChild) return;
     shown = state;
     const src = escapeHtml(a.previewUrl || ''), label = escapeHtml(a.name);
-    if (a.errorCode === 'source-unreadable') return note('Not attached. Copy the image in the source app and paste it into this dialog, or save it to Finder / Files and choose the original.');
+    if (a.errorCode === 'source-unreadable') return note('Not attached. The browser could not read the original. For iCloud Photos, download or export the original to Finder / Files and choose it here. You can also paste a copy into this window.');
     if (!src) return note(a.error || 'Reading file…');
     if (a.previewFailed) return note(a.status === 'ready' ? 'The original is attached, but this browser cannot show a preview.' : 'This browser cannot show a preview.');
     if (/\.xlsx$/i.test(a.name)) {
@@ -3760,7 +3786,11 @@ function fileToDataBase64(file) {
 async function uploadAttachment(item, source) {
   const { signal } = item.reader;
   try {
-    const file = source.read ? await source.read({signal}) : source;
+    const file = source.read ? await source.read({signal, onWaiting() {
+      item.waitingForSource = true;
+      fileDraft.paint?.();
+    }}) : source;
+    item.waitingForSource = false;
     if (missingMediaBytes(file)) throw Object.assign(new Error('The original file contains no media bytes.'), {code:'source-unreadable'});
     const {name, type, kind, blob} = await previewDescriptor(file);
     if (signal.aborted) return;
@@ -3769,7 +3799,7 @@ async function uploadAttachment(item, source) {
     fileDraft.paint?.(); // local bytes are previewable even while the network is slow or offline
     item.size = file.size;
     if (file.size > COMPOSER_FILE_LIMIT) {
-      throw new Error(`max ${Math.round(COMPOSER_FILE_LIMIT / 1024 / 1024)}MB`);
+      throw Object.assign(new Error(`max ${Math.round(COMPOSER_FILE_LIMIT / 1024 / 1024)}MB`), {code:'file-too-large'});
     }
     const dataBase64 = await fileToDataBase64(file);
     if (signal.aborted) return;
@@ -3815,7 +3845,10 @@ async function fillTextPreview(item, file) {
 function addFiles(fileList, opts = {}) {
   const files = [...(fileList || [])].filter((f) => f && f.size >= 0);
   if (!files.length) return;
-  for (const file of files) {
+  for (const [index, file] of files.entries()) {
+    const old = opts.replace?.[index];
+    const position = old ? attachments.indexOf(old) : attachments.length;
+    if (old) removeAttachment(old);
     if (attachments.length >= MAX_ATTACHMENTS) {
       alert(`Attachment limit is ${MAX_ATTACHMENTS} files.`);
       break;
@@ -3836,7 +3869,7 @@ function addFiles(fileList, opts = {}) {
       path: '',
       error: '',
     };
-    attachments.push(item);
+    attachments.splice(position, 0, item);
     uploadAttachment(item, file);
   }
   fileDraft.changed();

@@ -239,6 +239,11 @@
 #attachments .asset-card-meta { font-size: 11px; flex: none; }
 #attachments .ready .asset-card-meta { position: absolute; clip-path: inset(50%); }
 #attachments .error .asset-card-meta { color: var(--red); }
+#attachments .choose-originals {
+  min-height: 32px; padding: 0 10px; border: 0; border-radius: 7px; cursor: pointer;
+  background: #243736; color: #b6dbd4; font: 12px var(--ui);
+}
+#attachments .choose-originals:hover { background: #2c4543; }
 #attachments .asset-card-actions { position: static; flex: none; transform: none; pointer-events: auto; opacity: 1; background: none; box-shadow: none; }
 #attachments .attachment-remove { border: none; background: none; min-height: 30px; padding: 0 5px; cursor: pointer; }
 #composer-notice { grid-row: 2; font: 13px/1.5 var(--ui); max-height: 7dvh; }
@@ -260,6 +265,9 @@
 #message-box.long-draft #reply { grid-area: 4 / 1 / 5 / -1; width: 100%; padding-inline: 6px; margin: 0 0 7px; }
 #message-box.long-draft #composer-quote { max-height: 8dvh; }
 #message-box.long-draft #attachments { max-height: max(36px,12dvh); }
+@media (max-width: 600px) and (min-height: 760px) {
+  #message-box.long-draft #attachments { max-height: 114px; } /* three 34px rows + gaps */
+}
 #message-box .composer-actions { grid-area: 5 / 3; display: flex; align-items: center; flex-direction: row; width: auto; gap: 5px; }
 #message-box #attach-desktop, #message-box #send, #message-box #mic {
   display: grid !important; place-items: center; margin: 0; padding: 0; border: 0; width: 34px; height: 34px;
