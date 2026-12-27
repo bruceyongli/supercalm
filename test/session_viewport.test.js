@@ -1,3 +1,4 @@
+import { wireMic } from '../web/common.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sessionViewportLayout } from '../web/session-viewport.js';
@@ -35,7 +36,6 @@ assert.equal(
 );
 
 const session = readFileSync(new URL('../web/session.js', import.meta.url), 'utf8');
-const common = readFileSync(new URL('../web/common.js', import.meta.url), 'utf8');
 const styles = readFileSync(new URL('../web/styles.css', import.meta.url), 'utf8');
 assert.match(session, /installSessionViewportSync\(\{/);
 assert.doesNotMatch(session, /shell\.style\.height = Math\.round\(vv\.height\)/,
@@ -58,9 +58,37 @@ assert.match(session, /composer-settings-toggle/,
 assert.match(session, /wireMic\(micBtn, reply,[\s\S]*hint:/, 'the shared session composer owns mobile dictation');
 assert.doesNotMatch(session, /wireMic\(micBtn, reply,[^\n]*hold:\s*true/,
   'mobile dictation is tap-to-start/tap-to-stop instead of an undiscoverable hold gesture');
-assert.match(common, /const restoreOriginal = \(\)[\s\S]*target\.value = original\.value/,
-  'dictation keeps an exact rollback snapshot of the typed draft');
-assert.match(common, /catch \(e\) \{\s*restoreOriginal\(\);\s*alert\('Transcription failed:/,
-  'a failed transcription restores the draft before reporting the error');
+// Exercise the actual composer. A failed take must preserve the exact selection
+// and any edits made while recognition was in progress.
+globalThis.document = new EventTarget();
+globalThis.window = {};
+Object.defineProperty(globalThis, 'localStorage', { value: { getItem: () => null } });
+Object.defineProperty(navigator, 'mediaDevices', { value: {
+  getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+} });
+globalThis.MediaRecorder = class {
+  start() { this.state = 'recording'; }
+  stop() {
+    this.state = 'inactive';
+    this.ondataavailable({data:new Blob([new Uint8Array(1600)])});
+    this.onstop();
+  }
+};
+globalThis.fetch = async () => Response.json({error:'fixture offline'}, {status:503});
+const button = Object.assign(new EventTarget(), {classList:{toggle(){}}});
+const editor = {value:'Line one.\nKeep this phrase.  ',selectionStart:10,selectionEnd:15};
+const mic = wireMic(button,editor,{});
+const alerts = [];
+globalThis.alert = message => alerts.push({message,...editor});
+for (const extra of ['', 'Typed while recording']) {
+  button.dispatchEvent(new Event('click',{cancelable:true}));
+  await new Promise(resolve=>setImmediate(resolve));
+  editor.value += extra;
+  const wanted = {...editor};
+  await mic.stop();
+  assert.deepEqual(editor,wanted);
+  assert.deepEqual(alerts.at(-1),{message:'Transcription failed: fixture offline',...wanted});
+}
+assert.equal(alerts.length,2);
 
 console.log('session_viewport.test ok');
