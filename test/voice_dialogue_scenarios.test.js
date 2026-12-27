@@ -30,6 +30,42 @@ async function resolve(userText, { dialogue = createVoiceDialogueState(), sessio
   return { ...result, brainCalls };
 }
 
+// A completed ASR turn can combine acknowledgement, deferral and navigation.
+for (const utterance of [
+  '好，不管这个了，下一个。', '好不管这个了下一个', '嗯，好，这个先不管了，听下一条吧。',
+  '这个 OK 了，我想听下一个报告。', '当前这个OK了，想听下份报告', '下 一 个？', '下1个', '下一份汇报',
+  '這個沒問題了，請繼續下一條。', '好，这条就这样，我们来听下一份报告吧。',
+  '这条先过', '跳过这个报告，讲下一个', '好，换一个吧。', '可以给我讲下一个报告吗？',
+  '这条先跳过，继续下一个', '这个没问题了，下一条', '好啦，那就下一个', '先不管这个了，我们继续吧',
+  '这个就可以了，继续吧', '我想听下一个报告', '好，下一条', '下一个', '下一个报告？',
+  'OK，下一条。', 'This one looks good, play the next report.', 'Can we hear the next update?',
+]) {
+  for (const card of ['', 'send', 'dismiss']) assert.equal(assistantIntent(utterance, card), 'next', utterance);
+  const result = await resolve(utterance, { dialogue: staged() });
+  assert.equal(result.reply.action, 'next', utterance);
+  assert.equal(result.reply.message, '');
+  assert.equal(result.brainCalls, 0);
+}
+for (const utterance of ['这个 OK 了。', '这个就先这样吧', '这个没问题了', '这条我听完了', '这份报告我已经听完了', '这份报告我明白了']) {
+  assert.equal(assistantIntent(utterance), 'next', utterance);
+  assert.equal(assistantIntent(utterance, 'send'), 'wait', utterance);
+  assert.equal(assistantIntent(utterance, 'dismiss'), 'wait', utterance);
+  const held = await resolve(utterance, { dialogue: staged() });
+  assert.equal(held.reply.action, 'await', utterance);
+  assert.equal(scopedVoicePending(held.dialogue, 's_current'), 'Make the report shorter.');
+}
+for (const utterance of [
+  '先别跳到下一个', '我不想听下一个', '不听下一个', '请不要换下一条', '下一步是什么？',
+  '别跳过这个，下一个是什么', '不要听下一个', '这个OK了，但请先改界面', '过了', '下一步', '这个OK了吗？',
+  '下一个报告什么时候好？', '下一个版本会解决吗？', '下一个报告里有这个数据吗？',
+  '好，不管这个了，下一个。等一下，先别换。', '这个可以了，但是先改一下界面', '告诉代理修改下一个报告',
+  '为什么我说下一个没有用？', 'Do not play the next report.', 'What is the next report about?',
+]) {
+  for (const card of ['', 'send', 'dismiss']) {
+    assert.ok(!['next','confirm'].includes(assistantIntent(utterance, card)), utterance);
+  }
+}
+
 for (const utterance of [
   "Just leave it. I'll do a review later.",
   "I'll later do a review myself so nothing need the agent to do right now.",

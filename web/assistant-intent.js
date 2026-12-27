@@ -1,4 +1,4 @@
-import { voiceControlReply, isVoiceInformationQuestion } from './voice-turn.js';
+import { reportNavigation, voiceControlReply, isVoiceInformationQuestion } from './voice-turn.js';
 
 function normalize(input) {
   return input.trim().replace(/^(?:hey\s+)?super[ -]?calm[,，\s]*/i, '').replace(/\s+/g, ' ')
@@ -51,6 +51,9 @@ export function invalidAgentPrompt(text) {
 // Only an explicit confirmation of the currently visible decision can mutate a session.
 export function assistantIntent(input, pending = '') {
   const value = normalize(input);
+  const navigation = reportNavigation(value);
+  if (navigation === 'next') return 'next';
+  if (navigation === 'ack') return pending ? 'wait' : 'next';
   const question = /[?？]/.test(value);
   if (!question) {
     if (/^(end (the )?(call|conversation)|goodbye|结束对话|结束通话|挂断|再见)$/.test(value)) return 'end';

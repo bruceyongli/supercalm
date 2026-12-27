@@ -22,8 +22,62 @@ function clean(v) {
   return String(v || '').replace(/\s+/g, ' ').trim();
 }
 
+// A spoken review command can combine filler, closing the current topic and
+// requesting the next one. Consume the whole turn, even when ASR omits commas.
+// Never accept a trailing "下一条" after an arbitrary question or instruction.
+const CURRENT_REPORT = /^(?:这(?:一?[个条项份]|次|边)|当前的?(?:这一?[个条项份])?|刚才的?)(?:报告|汇报|消息|话题|项目|待办|更新)?/u;
+const WRAP_UP = /^我?(?:已经|就)?(?:ok(?:ay)?了?|没(?:有|什么)?问题了?|可以了|行了|好了|(?:听完|知道|明白|了解|清楚)了|收到(?:了)?|搞定了|处理好了|先?这样了?|到这(?:里|儿)?了?)(?:吧|啊|啦)?/u;
+const SET_ASIDE = /^(?:先|暂时)?(?:不用管|不用看|不用处理|不管|不看|不听|不聊|不说|不处理|跳过|略过|放一放|放着|过掉?)/u;
+// Repetition in one transcript ("下一个，下一个") still advances only once.
+const NEXT_REPORT = /^(下[一1]?[个条项份篇则](?:报告|汇报|消息|话题|项目|待办|更新|任务|session)?|下一?报告|next(?:report|update|topic|item|one)?)(?:\1)?(?:吧|呢|啊|啦|嘛|好吗|可以吗|谢谢|please)?$/u;
+const NAV_LEAD = /^(?:然后|接下来|那么|那就|那|再|直接|先|继续|接着|请|麻烦|帮我|给我|你|我们|咱们|我想要?|我要|想|可以|能不能|能否|可不可以|能|来|去|换到|切换到|转到|跳到|进入|换|汇报|看一?看|听一?听|讲一?讲|说一?说|播报|播放|介绍|[看听播读讲说](?:一下)?|就)/u;
+const simplified = { 這:'这', 個:'个', 條:'条', 項:'项', 報:'报', 聽:'听', 換:'换', 說:'说', 請:'请', 來:'来',
+  過:'过', 問:'问', 題:'题', 匯:'汇', 繼:'继', 續:'续', 沒:'没', 們:'们', 講:'讲', 樣:'样', 還:'还', 進:'进', 謝:'谢' };
+
+export function reportNavigation(text) {
+  if (!text || text.length > 180) return '';
+  const input = text.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'").trim();
+  const question = input.endsWith('?');
+  const words = input.replace(/\?$/, '').replace(/[\s,。.!、;:…]+/gu, ' ').trim();
+  if (!words || words.includes('?')) return '';
+  if (!/\p{Script=Han}/u.test(words)) {
+    const request = words.replace(/^(?:(?:ok(?:ay)?|alright|thanks|great|please|fine) )+/, '')
+      .replace(/^(?:this (?:one|report|update) (?:is |looks |sounds )?(?:fine|good|ok(?:ay)?|done)|(?:i'm |we're )?done with this(?: one)?)(?: |$)/, '');
+    if (!request && !question) return 'ack';
+    return /^(?:and |so )?(?:can (?:we|you) |could (?:we|you) |let's |please )?(?:i(?: want to|'d like to) |let me )?(?:hear |play |read |listen to |go to |move (?:on )?to |switch to )?(?:the )?next(?: (?:one|topic|item|report|update))?(?: please)?$/.test(request) ? 'next' : '';
+  }
+  let rest = words.replace(/ /g, '').replace(/\p{Script=Han}/gu, c => simplified[c] || c)
+    .replace(/^(?:小进|助手|supercalm)?(?:嗯|呃|啊|好(?:的|了|啦)?|行了?|ok(?:ay)?了?|谢谢|那就|那)*/u, '');
+  if (!rest && !question && /(?:好|行|ok)了$/u.test(words)) return 'ack';
+  const before = rest;
+  rest = rest.replace(CURRENT_REPORT, '');
+  const hasSubject = before !== rest;
+  const aside = SET_ASIDE.exec(rest);
+  if (aside) {
+    const object = rest.slice(aside[0].length);
+    rest = object.replace(CURRENT_REPORT, '');
+    // “不听下一个” negates navigation. “不听这个了，下一个” skips only this report.
+    if (object === rest && !/^[了吧]/u.test(rest) && /不/u.test(aside[0]) && rest) return '';
+    if (!hasSubject && object === rest && !/(?:跳过|略过)/u.test(aside[0]) && !/^了.+/u.test(rest)) return '';
+    rest = rest.replace(/^(?:了吧|了|吧)/u, '');
+    if ((!rest && !question) || /^(?:我们)?继续吧?$/u.test(rest)) return 'next';
+  } else {
+    const status = rest.replace(WRAP_UP, '');
+    if (status !== rest && !question) {
+      if (!status) return 'ack';
+      if (/^(?:我们)?继续吧?$/u.test(status)) return 'next';
+    }
+    rest = status.replace(/^(?:不用了|别说了|够了|没事了|先这样吧)/u, '');
+  }
+  if (/^换一?[个条份](?:报告|汇报|话题|项目)?吧?$/u.test(rest)) return 'next';
+  if (/^(?:你|请|能不能|能否|可以|可不可以|我们)/u.test(rest)) rest = rest.replace(/吗$/u, '');
+  while (NAV_LEAD.test(rest)) rest = rest.replace(NAV_LEAD, '');
+  return NEXT_REPORT.test(rest) ? 'next' : '';
+}
+
 export function confirmationFrom(text) {
   const value = clean(text);
+  if (reportNavigation(value) === 'next') return null;
   if (NO_PROBLEM_APPROVAL.test(value)) return { additional: '' };
   const chinese = value.match(ZH_CONFIRM);
   const strong = chinese || value.match(CONFIRM_PREFIX);
@@ -159,7 +213,7 @@ export function voiceDraftGrounding(userText, draft) {
 export function isNavigationIntent(text) {
   const value = clean(text).replace(DISCOURSE_PREFIX, '').replace(/[。！？]+$/, '');
   const review = reviewConversationIntent(text);
-  return !!value && (NEXT.test(value) || ZH_NEXT.test(value) || ZH_DEFER.test(value) || !!(review && review.kind !== 'ack'));
+  return reportNavigation(text) === 'next' || !!value && (NEXT.test(value) || ZH_NEXT.test(value) || ZH_DEFER.test(value) || !!(review && review.kind !== 'ack'));
 }
 
 // Strong conversational models sometimes answer an obvious follow-up directly despite the request
@@ -231,21 +285,22 @@ export function voiceControlReply(userText, { hasPending = false } = {}) {
   const zh = intent.replace(/^(?:好的?|可以)[，,\s]+/u, '').replace(/[。！？.!?]+$/, '').trim();
   if (/^(?:停止|停|结束(?:对话|通话|助手))$/u.test(zh)) return { say: '好，结束对话。', action: 'stop', message: '', deterministic: true };
   if (/^(?:等等|等一下|暂停|别读了|先别说|先停一下)$/u.test(zh)) return { say: '好，我停下来听你说。', action: 'await', message: '', pause: true, deterministic: true };
-  if (ZH_NEXT.test(zh) || ZH_DEFER.test(zh)) {
+  const navigation = reportNavigation(message);
+  if (ZH_NEXT.test(zh) || ZH_DEFER.test(zh) || (navigation === 'next' && /\p{Script=Han}/u.test(message))) {
     return { say: hasPending ? '好，没有发送这条反馈。我们看下一项。' : '好，我们看下一项。', action: 'next', message: '', deterministic: true, discardedPending: hasPending };
   }
   if (hasPending && /^(?:取消(?:发送)?|别发(?:送)?(?:了)?|不要发(?:送)?|先别发(?:送)?|不用发(?:送)?)$/u.test(zh)) {
     return { say: '好，不发送。我们继续讨论这一项。', action: 'cancel', message: '', deterministic: true };
   }
   if (STOP.test(intent)) return { say: 'Okay, stopping.', action: 'stop', message: '', deterministic: true };
-  if (NEXT.test(intent)) return {
+  if (NEXT.test(intent) || navigation === 'next') return {
     say: hasPending
       ? "Okay. I didn't send the pending feedback. Moving to the next item."
       : 'Okay, moving to the next item.',
     action: 'next', message: '', deterministic: true, discardedPending: hasPending,
   };
   if (hasPending && CANCEL_PENDING.test(intent)) return { say: "Okay, I won't send that. We can stay on this item.", action: 'cancel', message: '', deterministic: true };
-  const review = reviewConversationIntent(message);
+  const review = reviewConversationIntent(message) || (navigation === 'ack' ? { kind: 'ack' } : null);
   if (review?.kind === 'next' && hasPending && CONFIRM_PREFIX.test(message) && confirmationFrom(message)) return null;
   if (review?.kind === 'ack' && hasPending && !confirmationFrom(message)) return {
     say: /\p{Script=Han}/u.test(message) ? '好，收到。反馈草稿还没发送，你可以修改、确认发送，或跳过。'
