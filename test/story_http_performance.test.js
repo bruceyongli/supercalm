@@ -61,6 +61,15 @@ try {
   const stored = JSON.parse(store.getSession('s_http').structured_question);
   assert.equal(stored.id, 'instant_question', 'the real answers handler has durable identity before controls are returned');
   assert.deepEqual(stored.questions.map(q => q.question), ['Which check?', 'Which scope?']);
+  await appendFile(file, message('assistant','Next step complete',6));
+  const base = `http://127.0.0.1:${port}/api/session/s_http/story`;
+  const latest = await (await fetch(base)).json();
+  const preview = await (await fetch(base+'?outline=1&rounds=20&cursor='+encodeURIComponent(latest.meta.cursor))).json();
+  assert.equal(preview.sessionId,'s_http');
+  assert.equal(preview.events.length,1);
+  assert.equal(preview.events[0].body,'Keep my complete report');
+  assert.equal(preview.events[0].reply,'Complete report, including [plan](plan.md)');
+  assert.equal((await fetch(base+'?outline=1&full=1')).status,400);
   console.log(JSON.stringify({ handler: 'real HTTP Story route', exactIdentity: true, fullReport: true,
     coldMs: cold.ms, appendMs: fresh.ms, appendIoBytes: fresh.result.meta.ioBytes, timing: fresh.timing }));
 } finally {

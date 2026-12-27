@@ -102,7 +102,9 @@ argument. (Your own broken tooling you fix directly — that IS system improveme
   review for the life of the session. This marker does not extend managed job or session lifetime.
   Prefer AIOS_SCRATCH_RUN for browser QA and create each temporary profile inside the child job.
   Clear caches in Session actions or Health starts a device-side scan and removes only eligible
-  browser and build caches at least 24 hours old. A fresh review plan may be reused. Review files
+  browser and build caches at least 24 hours old. A fresh review plan may be reused. Scans and
+  cleanup continue across navigation. Reattach using the owning device's read-only
+  scratch status. Never replay cleanup requests to recover progress. Review files
   offers a separate confirmed selection for larger items. Browser state needs separate acknowledgement. Optional automatic cleanup is per session and device, disabled by default. It only
   targets known browser caches after 72 hours, checks waiting sessions on healthy hosts and processes
   up to 100 profiles per pass. No automatic removal of build output, saved media or browser state.
@@ -788,7 +790,11 @@ existing viewers for a fresh screen snapshot, then continue the live byte stream
 pipe used a registered offline archive, start a device-local log segment. Keep the original log
 untouched and addressable with `/api/session/:id/log?segment=original`.
 Use printable tmux format separators: launchd's C locale turns tabs into underscores.
-Story persists both reading position and follow-Latest intent per session. Latest/manual bottom
+Story persists both reading position and follow-Latest intent per session.
+The margin timeline uses the same keyed feed. A single cursor page of short excerpts
+can populate the timeline without adding rows to the feed. Only an explicit jump or
+request for older history expands the preview page. Scrolling the margin alone leaves
+the reading position unchanged. Latest/manual bottom
 continues following across updates, view switches and session navigation; scrolling up opts out.
 Hidden panels have zero geometry: never save it as the user's position. Flush pending persistence
 before teardown and restore only after showing the panel; delayed media layout must respect intent.

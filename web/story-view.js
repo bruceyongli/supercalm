@@ -263,6 +263,7 @@ function restoreFeedScroll() {
 }
 function nearBottom(feed) { return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 8; }
 function updateLatestBtn(feed) {
+  feed?.timeline?.position();
   const btn = panelEl && panelEl.querySelector('[data-story-latest]');
   if (btn && feed) btn.hidden = nearBottom(feed); // show it only when the user is NOT already at the newest
 }
@@ -1273,6 +1274,7 @@ function render(previews) {
     <div class="story-notice" role="status" data-story-notice></div>`;
     feed = panelEl.querySelector('.story-feed');
     feed.refreshMatches = installStoryFind(panelEl, feed);
+    if (panelEl.classList.contains('story-panel')) attachTimeline(panelEl, feed);
     feed.addEventListener('scroll', () => {
       if (!visibleFeed(feed) || feed !== panelEl?.querySelector('.story-feed')) return;
       // Our own restoration generates a scroll event too. It must not change reading intent or page
@@ -1343,6 +1345,7 @@ function render(previews) {
   });
   for (const row of old.values()) row.remove();
   groupActivity(feed);
+  feed.timeline?.refresh();
   if (narration && !narration.area.isConnected) closeNarration();
   feed.querySelector('.story-empty')?.remove();
   if (!feedEvents.length && !working && !liveProviderIssue && !['starting', 'exited', 'error'].includes(sessionState)) bar.insertAdjacentHTML('afterend', '<div class="story-empty">Nothing to tell yet — the story appears as the agent works.</div>');
@@ -1432,14 +1435,40 @@ async function continueProviderTask() {
   }
 }
 
-export async function loadEarlierStory() {
+function attachTimeline(panel, feed) {
+  const signal = actionListeners.signal, sessionId = sid;
+  import('./story-timeline.js').then(({ installTimeline }) => {
+    if (signal.aborted || !panel.contains(feed)) return;
+    feed.timeline = installTimeline({
+      panel, feed, sessionId, signal, key:evKey,
+      state: () => ({ cursor:historyCursor, identity:storyIdentity, loading:historyLoading, error:historyError }),
+      async outline(cursor) {
+        const abort = storyAbort.signal;
+        const page = await requestStory(`api/session/${sessionId}/story?cursor=${encodeURIComponent(cursor)}&rounds=20&outline=1`,
+          { signal:abort, sessionId });
+        if (!abort.aborted && responseStoryIdentity(page.meta) === storyIdentity) return page;
+      },
+      older: () => loadEarlierStory(20),
+      jump(row) {
+        if (!visibleFeed(feed) || !feed.contains(row)) return;
+        feed.scrollTop += row.getBoundingClientRect().top - feed.getBoundingClientRect().top - 20;
+        rememberFeedScroll(feed);
+        persistScroll();
+      },
+    });
+    feed.timeline.refresh();
+  }).catch(error => console.warn('Story timeline unavailable', error));
+}
+
+export async function loadEarlierStory(count = 1) {
   if (!trimmed || !historyCursor || historyLoading || !panelEl) return;
   const mySid = sid, cursor = historyCursor, identity = storyIdentity;
   const generation = storyGeneration, signal = storyAbort.signal;
   historyLoading = true; historyError = '';
   render();
   try {
-    const r = await requestStory(`api/session/${mySid}/story?cursor=${encodeURIComponent(cursor)}`, { signal, sessionId: mySid });
+    const batch = count === 20 ? '&rounds=20' : '';
+    const r = await requestStory(`api/session/${mySid}/story?cursor=${encodeURIComponent(cursor)}${batch}`, { signal, sessionId: mySid });
     if (sid !== mySid || generation !== storyGeneration || signal.aborted || identity !== storyIdentity) return;
     const responseIdentity = responseStoryIdentity(r.meta);
     if (responseIdentity !== identity) return; // a resumed CLI's old page must not enter its new story
@@ -1482,7 +1511,7 @@ function wire() {
   if (latest) latest.onclick = storyToLatest; // the only path that scrolls to the newest message
   // Manual history uses the same visible-content anchor as live/gap updates.
   const prev = panelEl.querySelector('[data-story-prev]');
-  if (prev) prev.onclick = loadEarlierStory;
+  if (prev) prev.onclick = () => loadEarlierStory();
   for (const t of panelEl.querySelectorAll('[data-story-steps-toggle]')) {
     t.onclick = () => {
       // toggle IN PLACE — a full re-render would detach the element mid-interaction (verifier
@@ -1724,7 +1753,10 @@ function pauseStoryRequests() {
   storyAbort.abort(); storyAbort = new AbortController(); refreshFlight = null; catchupFlight = null; historyLoading = false;
 }
 export function setStoryActive(active) {
-  if (active) restoreFeedScroll();
+  if (active) {
+    panelEl?.querySelector('.story-feed')?.timeline?.refresh();
+    restoreFeedScroll();
+  }
   else { clearTimeout(feedPersistT); persistScroll(); }
   liveUpdates?.setActive(active);
 }

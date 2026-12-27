@@ -121,6 +121,7 @@ function renderFiles(body, data, title, submit) {
   selectGroup();
 }
 function summary(data) {
+  if (data.reconnecting) return 'Reconnecting to cleanup…';
   switch (data.state) {
     case 'scanning': return data.quick ? 'Finding unused caches… You can keep working.' : 'Scanning temporary files… You can keep working.';
     case 'cleaning': return data.quick ? 'Clearing unused caches…' : 'Rechecking and removing your selection…';
@@ -140,13 +141,51 @@ function summary(data) {
   }
 }
 
+// A fast A → B → A can remount before the executor acknowledges the first POST.
+// Wait for its response before reading status. Never replay a mutation.
+const pendingStarts = new Map();
+const background = new Map();
+function notifyRail(id, state) {
+  window.dispatchEvent(new CustomEvent('aios:cleanup-state',{detail:{id,state}}));
+}
+
+// Observe only jobs this tab has seen, never poll the entire session list.
+// A remounted controller takes over, including during an in-flight read.
+function watchInBackground(id, path) {
+  const job = { failures:0 };
+  background.set(id,job);
+  async function poll() {
+    await pendingStarts.get(id)?.catch(() => {});
+    if (background.get(id) !== job) return;
+    let state;
+    try {
+      state = (await api(path + '?status=1')).state;
+      job.failures = 0;
+    } catch {
+      if (++job.failures < 6 && background.get(id) === job) {
+        job.timer = setTimeout(poll,10000);
+        return;
+      }
+    }
+    if (background.get(id) !== job) return;
+    notifyRail(id,state);
+    if (running(state)) job.timer = setTimeout(poll,4000);
+    else background.delete(id);
+  }
+  job.timer = setTimeout(poll,2000);
+}
+
 // One controller belongs to exactly one session. Only read requests are polled.
 // The executor owns the job after the first click, even if this view unmounts.
 function cleanupController(id, title, quick, open, update) {
   const path = 'api/session/' + encodeURIComponent(id) + '/scratch';
+  const takeover = background.get(id);
+  clearTimeout(takeover?.timer);
+  background.delete(id);
   let stopped = false, timer, modal, current, requesting = false;
   function show(data) {
     current = data;
+    notifyRail(id,data.state);
     quick.disabled = running(data.state);
     update(data);
     if (!modal) return;
@@ -170,7 +209,11 @@ function cleanupController(id, title, quick, open, update) {
     quick.disabled = true;
     if (action) show({state:action === 'cleanup' ? 'cleaning' : 'scanning',quick:action === 'quick'});
     try {
-      const data = action ? await post(path + '/' + action,payload) : await api(path);
+      const response = action ? post(path + '/' + action,payload) : api(path);
+      if (action) pendingStarts.set(id,response);
+      let data;
+      try { data = await response; }
+      finally { if (pendingStarts.get(id) === response) pendingStarts.delete(id); }
       if (stopped) return;
       requesting = false;
       if (review && modal && !running(data.state) && data.state !== 'ready')
@@ -179,7 +222,11 @@ function cleanupController(id, title, quick, open, update) {
       if (running(data.state)) timer = setTimeout(() => run(), 1800);
     } catch (error) {
       requesting = false;
-      if (!stopped) show({state:'failed', error:error.message});
+      if (stopped) return;
+      if (!action && running(current?.state) && (!error.status || error.status >= 500)) {
+        show({...current, reconnecting:true});
+        timer = setTimeout(() => run(), 5000);
+      } else show({state:'failed', error:error.message});
     }
   }
   function review(receipt = false) {
@@ -200,15 +247,37 @@ function cleanupController(id, title, quick, open, update) {
     });
     modal.onclose = () => { modal.remove(); modal = null; };
     modal.showModal();
-    if (current && (running(current.state) || receipt && current.state === 'done')) show(current);
+    if (current && (running(current.state) || receipt && ['done','failed'].includes(current.state))) show(current);
     else if (current?.state === 'ready' && current.expires > Date.now()) show(current);
     else run('',{},true);
   }
   quick.onclick = () => run('quick',{confirm:true});
   open.onclick = () => review();
-  return { refresh: () => run(), review, dispose() {
+  async function resume() {
+    try {
+      if (pendingStarts.has(id)) {
+        quick.disabled = true;
+        await pendingStarts.get(id).catch(() => {});
+        if (stopped || requesting || current) return;
+        quick.disabled = false;
+      }
+      const status = await api(path + '?status=1');
+      if (stopped || requesting || current) return; // an explicit action wins
+      notifyRail(id,status.state);
+      if (running(status.state)) {
+        show(status);
+        timer = setTimeout(() => run(),1800);
+      } else if (status.id && ['done','failed'].includes(status.state)) {
+        await run();
+      }
+    } catch {
+      if (!stopped && !current && !requesting && takeover) timer = setTimeout(resume,10000);
+    }
+  }
+  return { refresh: () => run(), resume, review, dispose() {
     stopped = true;
     clearTimeout(timer);
+    if (running(current?.state) || pendingStarts.has(id) || (!current && takeover)) watchInBackground(id,path);
     modal?.remove();
     quick.onclick = open.onclick = null;
   }};
@@ -216,13 +285,32 @@ function cleanupController(id, title, quick, open, update) {
 
 export function installSessionCleanup(menu, id, signal) {
   const quick = menu.querySelector('[data-quick-clean]'), open = menu.querySelector('[data-review-files]');
+  const trigger = document.getElementById('session-more');
+  const hint = quick.querySelector('span'), defaultHint = hint.textContent;
+  const seenKey = 'aios_cleanup_seen_' + id;
   const title = () => [document.getElementById('session-title-value')?.textContent, id].filter(Boolean).join(' · ');
   const note = document.createElement('div');
   note.className = 'scratch-ui scratch-note';
   note.innerHTML = '<span role="status"></span><button data-note-review>Details</button><button aria-label="Dismiss" data-note-close>×</button>';
   let hide, dismissed = false, last;
   const control = cleanupController(id, title, quick, open, data => {
+    const busy = running(data.state);
     const text = summary(data);
+    trigger?.toggleAttribute('data-cleaning',busy);
+    trigger?.setAttribute('title',busy ? text : 'Session actions');
+    hint.textContent = data.reconnecting ? 'Reconnecting…' : busy
+      ? data.state === 'scanning' ? 'Scanning in background…' : 'Cleaning in background…'
+      : data.state === 'done' ? data.removed ? 'Last cleared · ' + formatDiskBytes(data.estimated) :
+        data.errors || data.skipped.length ? 'Last run · Nothing removed' : 'Last run · No unused caches'
+      : data.state === 'failed' ? 'Cleanup failed · Try again' : defaultHint;
+    hint.title = text;
+    if (data.id && ['done','failed'].includes(data.state)) {
+      try {
+        const key = data.id + ':' + data.state;
+        if (sessionStorage.getItem(seenKey) === key) return;
+        sessionStorage.setItem(seenKey,key);
+      } catch {}
+    }
     if (document.querySelector('.scratch-files[open]')) { note.remove(); last = ''; return; }
     if (text === last) return;
     last = text;
@@ -241,6 +329,7 @@ export function installSessionCleanup(menu, id, signal) {
   note.querySelector('[data-note-close]').onclick = () => { dismissed = true; note.remove(); };
   note.querySelector('[data-note-review]').onclick = () => { note.remove(); control.review(true); };
   signal.addEventListener('abort', () => { control.dispose(); clearTimeout(hide); note.remove(); }, {once:true});
+  void control.resume();
 }
 
 export function mountScratchReview(host) {

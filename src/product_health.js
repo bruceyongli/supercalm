@@ -218,10 +218,16 @@ route('GET', '/api/product/storage/scratch', (_req, res) => {
 });
 for (const [method, path, action] of [['GET', '', 'state'], ['POST', '/scan', 'scan'],
   ['POST', '/quick', 'quick'], ['POST', '/cleanup', 'cleanup'], ['POST', '/cache-policy', 'setPolicy']]) {
-  route(method, '/api/session/:id/scratch' + path, async (req, res, { id }) => {
+  route(method, '/api/session/:id/scratch' + path, async (req, res, { id }, url) => {
     if (action === 'quick' && req.headers['content-type']?.split(';')[0].trim() !== 'application/json')
       return json(res, 415, { error: 'JSON required for cache cleanup.' });
-    try { json(res, 200, await scratchReview[action](id, method === 'POST' ? await readJson(req) : {})); }
+    try {
+      const result = await scratchReview[action](id, method === 'POST' ? await readJson(req) : {});
+      // Opening a session should never download the full scratch inventory.
+      if (action === 'state' && url.searchParams.get('status') === '1')
+        return json(res, 200, { state:result.state, id:result.id, quick:result.quick });
+      json(res, 200, result);
+    }
     catch (error) { json(res, error.status || 400, { error: error.message }); }
   });
 }

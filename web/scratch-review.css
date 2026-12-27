@@ -2,6 +2,21 @@
    outside document flow in the workspace, and reserve their space in Health. */
 #session-actions-menu .session-cleanup-row { display:flex; align-items:center; gap:4px }
 #session-actions-menu [data-quick-clean] { flex:1; min-width:0 }
+#session-actions-menu [data-quick-clean] span { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#session-more { position:relative }
+#session-more[data-cleaning]::after {
+  content:""; position:absolute; top:4px; right:3px; width:6px; height:6px;
+  border-radius:50%; background:#e1c087; box-shadow:0 0 0 2px var(--panel2);
+}
+#dk-side .dk-sess[data-cleaning] .dk-dot { position:relative }
+#dk-side .dk-sess[data-cleaning] .dk-dot::after {
+  content:""; position:absolute; inset:-4px;
+  border:1.5px solid #e1c087; border-right-color:transparent; border-radius:50%;
+}
+@media (prefers-reduced-motion:no-preference) {
+  #dk-side .dk-sess[data-cleaning] .dk-dot::after { animation:cleanup-rotate 1.4s linear infinite }
+}
+@keyframes cleanup-rotate { to { transform:rotate(1turn) } }
 #session-actions-menu [data-review-files] { width:auto; min-height:34px; margin-right:4px; border:1px solid #424a52; color:#b6d9d2; font-size:12px }
 #session-actions-menu [data-quick-clean]:disabled { opacity:.55; cursor:progress }
 .scratch-ui {

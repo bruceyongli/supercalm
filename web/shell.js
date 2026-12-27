@@ -19,6 +19,13 @@ import { bindPrompts, jumpOrder, reportKind, sessionMatch } from './workspace-ac
 import { projectMenu, projectOrganizer, projectHistory } from './project-organizer.js';
 
 const PIN_KEY = 'aios.session.pins.v1';
+const cleaning = new Map();
+window.addEventListener('aios:cleanup-state', ({detail:{id,state}}) => {
+  const label = state === 'scanning' ? 'Scanning temporary files' : state === 'cleaning' ? 'Cleaning temporary files' : '';
+  if ((cleaning.get(id) || '') === label) return;
+  if (label) cleaning.set(id,label); else cleaning.delete(id);
+  renderSide();
+});
 const pins = new Set();
 try {
   const saved = JSON.parse(localStorage.getItem(PIN_KEY) || '[]');
@@ -522,7 +529,8 @@ function renderSide() {
   const railSpec = (s) => ({ key: s.id, html: `
     <a class="dk-sess${s.id === cur ? ' active' : ''}" href="session?id=${esc(s.id)}" data-dk-sess data-sid="${esc(s.id)}"
        ${s.id === cur ? 'aria-current="page"' : ''} ${pins.has(s.id) ? 'data-pinned' : ''}
-       ${needsSessionAttention(s) ? `data-attention="${reportKind(s)}"` : ''} title="${esc(railTitle(s))}">
+       ${needsSessionAttention(s) ? `data-attention="${reportKind(s)}"` : ''} ${cleaning.has(s.id) ? 'data-cleaning' : ''}
+       title="${esc(railTitle(s))}${cleaning.has(s.id) ? ' · ' + cleaning.get(s.id) : ''}">
       <span class="dk-sess-l1"><i class="dk-dot ${sessionIndicator(s).state === 'waiting' && !needsSessionAttention(s) ? 'quiet' : sessionIndicator(s).dot}" role="img" aria-label="${esc(sessionIndicator(s).detail)}" title="${esc(sessionIndicator(s).detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
       <span class="dk-sess-l2">${s.project ? `<span class="dk-sess-proj" title="${esc(s.project)}">${esc(s.project)}</span>` : ''}${resourceLineHtml()}</span>
     </a>` });

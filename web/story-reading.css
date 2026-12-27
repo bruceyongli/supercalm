@@ -555,3 +555,67 @@
   .story-panel .story-ticks { margin-inline: calc(min(32%,88px) + 4px) 48px; }
   .story-panel .story-working button { gap: 7px; }
 }
+
+/* History stays inside the reading gutter. A bar's hit area never changes
+   when the adjacent marks grow, and the preview floats over the page. */
+.story-panel .story-timeline {
+  position:absolute; left:5px; top:50%; transform:translateY(-50%); z-index:7;
+  --rail:30px; --inset:7px; --pitch:12px; width:var(--rail);
+}
+.story-timeline .story-bars {
+  position:relative; max-height:min(50vh,360px); overflow:auto; scrollbar-width:none;
+  overscroll-behavior:contain; overflow-anchor:none; touch-action:pan-y;
+}
+.story-timeline .story-bars::-webkit-scrollbar { display:none }
+.story-timeline button {
+  display:block; margin:0; padding:0; background:none; color:inherit; border:0;
+  font:inherit; text-align:left; cursor:pointer; min-width:0; min-height:0;
+}
+.story-timeline .story-bars button {
+  width:100%; height:var(--pitch); padding-left:var(--inset); outline-offset:-2px;
+}
+.story-timeline .story-tick::before,.story-timeline .story-more::before {
+  content:""; display:block; width:6px; height:2px; background:#565b62;
+  transition:width .1s ease-out, background .1s;
+}
+.story-timeline .story-tick[aria-current]::before { width:11px; background:#a9b2bd }
+.story-timeline .story-tick[data-near="3"]::before { width:10px }
+.story-timeline .story-tick[data-near="2"]::before { width:14px }
+.story-timeline .story-tick[data-near="1"]::before { width:20px }
+.story-timeline .story-tick[data-saved]::before { background:#7bc5b6 }
+.story-timeline .story-tick[data-hover]::before { width:26px; background:#fff }
+.story-timeline .story-more::before {
+  width:5px; height:5px; border:solid #78818b; border-width:1px 1px 0 0;
+  background:none; transform:translateY(1px) rotate(-45deg);
+}
+.story-timeline .story-more:is(:hover,:focus-visible)::before { border-color:white }
+.story-timeline .story-more[data-wait]::before { border:1px dotted var(--story-mint); border-radius:50% }
+.story-timeline .story-peek {
+  position:absolute; left:calc(100% + 7px); width:min(330px,100cqw - 56px);
+  padding:10px 11px; border-radius:13px; background:#292b2f; border:1px solid #3c3e43;
+  box-shadow:0 8px 24px #0004; color:#f2f3f4; box-sizing:border-box;
+}
+.story-timeline .story-peek::before { content:""; position:absolute; inset:0 100% 0 -10px }
+.story-timeline .story-go { width:100%; overflow-wrap:anywhere; font:14px/1.55 var(--ui,system-ui) }
+.story-timeline .story-go strong,.story-timeline .story-go span {
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+}
+.story-timeline .story-go strong { padding-right:25px; font-weight:570 }
+.story-timeline .story-go span { margin-top:5px; color:#aeb1b7; -webkit-line-clamp:3 }
+.story-timeline .story-go span:empty { display:none }
+.story-timeline .story-save {
+  display:grid; place-items:center; width:30px; height:30px; color:#a7adb4;
+  position:absolute; right:4px; top:5px; border-radius:7px;
+}
+.story-timeline .story-save:hover { background:#ffffff0d; color:white }
+.story-timeline .story-save[aria-pressed=true] svg { fill:var(--story-mint); color:var(--story-mint) }
+@container story (max-width:640px) {
+  .story-panel .story-timeline { left:0; --rail:17px; --inset:4px }
+  .story-timeline .story-tick::before { max-width:12px }
+  .story-panel .story-feed { padding-left:22px }
+}
+@media (pointer:coarse) {
+  .story-panel .story-timeline { --pitch:24px; --rail:23px }
+  .story-panel .story-feed { padding-left:max(26px,(100% - var(--story-width)) / 2) }
+}
+@media (prefers-reduced-motion:reduce) { .story-timeline .story-tick::before { transition:none } }

@@ -397,14 +397,39 @@ route('GET', '/api/session/:id/story/updates', (req, res, { id: sid }) => {
   res.on('error', done);
 });
 
+// One bounded cursor page of excerpts for the Story margin. Use the same
+// normalized input identities as the full page, without tools, media or steps.
+function storyOutline(events) {
+  const out = [];
+  let turn;
+  for (const e of events) {
+    if (e.indent) continue;
+    const text = String(e.body || e.text || e.title || '').slice(0, 420);
+    if (e.kind === 'you' && !/^\s*\[supervisor\]/i.test(text)) {
+      turn = { kind:e.kind, ts:e.ts, messageId:e.messageId, inputMessageId:e.inputMessageId, body:text };
+      out.push(turn);
+    } else if (turn && (e.kind === 'report' || e.kind === 'note' && !turn.reply) && text) {
+      turn.reply = text;
+    }
+  }
+  return out.slice(-40);
+}
+
 route('GET', '/api/session/:id/story', async (req, res, { id: sid }, url) => {
   try {
     const full = url?.searchParams?.get('full') === '1';
     const rounds = Math.max(1, Math.min(20, Number(url?.searchParams?.get('rounds')) || DEFAULT_ROUNDS));
     const cursor = url?.searchParams?.get('cursor') || null;
+    const outline = url.searchParams.get('outline') === '1';
+    if (outline && (!cursor || full)) return json(res, 400, { error:'A bounded history page is required.' });
     const timings = {};
     const r = await storyFor(sid, { rounds, full, cursor, timings });
     if (r.error) return json(res, 404, { error: r.error });
+    if (outline) {
+      const { source, file, binding, cursor:next } = r.meta;
+      const previews = storyOutline(r.events);
+      return json(res, 200, { sessionId:r.sessionId, events:previews, meta:{ source, file, binding, cursor:next } });
+    }
     // Live session status (NOT baked into storyFor's cached meta — status changes far more often than
     // the transcript) so the story view can show a calming "working" animation while the agent runs.
     const s = getSession(sid);

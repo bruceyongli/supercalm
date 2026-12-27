@@ -80,6 +80,7 @@ try {
   assert.equal(plain.status, 415, 'a simple cross-origin form request cannot start cleanup');
   assert.equal((await post(scratch + '/quick', { confirm:'true' })).status, 409);
   assert.equal((await (await fetch(base + scratch)).json()).state, 'idle');
+  assert.deepEqual(await (await fetch(base + scratch + '?status=1')).json(), {state:'idle'});
   assert.equal((await post('/api/product/storage/plan', { sessions: ['s_disk_running'] })).status, 409);
   await fixture('s_disk_recovering'); store.updateSession('s_disk_recovering', { desired_status: 'working' });
   assert.equal((await post('/api/product/storage/plan', { sessions: ['s_disk_recovering'] })).status, 409);

@@ -64,6 +64,8 @@ try {
         return json({state:'scanning',quick:true,id:'first'});
       }
       if (path === 'api/session/s_main/scratch' || path === 'api/session/s_main/scratch/scan') {
+        if (url.searchParams.has('status')) return json(cleanups.length && !saved.scanned ?
+          {state:'cleaning',quick:true,id:'first'} : {state:'idle'});
         if (path.endsWith('/scan')) saved.scanned = true;
         if (cleanups.length && !saved.scanned) {
           return json({state:'done',quick:true,id:'first',removed:3,estimated:134217728,available:10*1024**3,
@@ -227,7 +229,24 @@ try {
       await page.locator('.scratch-note[data-busy]').waitFor();
       assert.deepEqual(await geometry(),before);
       await snap(page.locator('.scratch-note'),'busy');
+      const switchSession = async target => {
+        await page.evaluate(async id=>(await import('/aios/navigation.js')).navigate('session?id='+id),target);
+        await page.waitForURL('**/session?id='+target);
+        await page.locator('#story-panel .story-body').first().waitFor();
+      };
+      await switchSession('s_child');
+      assert.equal(await page.locator('.scratch-note').count(),0);
+      assert.equal(await page.locator('#session-more[data-cleaning]').count(),0);
+      const badge = page.locator('#dk-sessions [data-dk-sess][data-sid=s_main][data-cleaning]');
+      await badge.waitFor({state:'attached'});
+      assert.equal(await badge.locator('.dk-dot').evaluate(el=>getComputedStyle(el,'::after').borderTopStyle),'solid');
+      if (width===1440) await snap(badge,'background');
+      await switchSession('s_main');
+      await page.locator('#session-more[data-cleaning]').waitFor();
+      await page.locator('.scratch-note[data-busy]').waitFor();
+      assert.match(await page.locator('.scratch-note').innerText(),/Clearing unused caches/);
       await page.locator('.scratch-note:not([data-busy])').waitFor();
+      assert.equal(await badge.count(),0);
       assert.match(await page.locator('.scratch-note').innerText(),/128.0 MiB/);
       assert.deepEqual(cleanups,[{confirm:true}]);
       assert.deepEqual(await geometry(),before);
