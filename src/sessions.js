@@ -179,6 +179,11 @@ Report helper results back to the initiating agent; do not turn routine internal
 duplicate operator questions. This naming rule does not grant permission to spawn additional agents.
 
 All disposable files, QA screenshots, downloads, and test output must go under $AIOS_SESSION_TMPDIR.
+For browser QA use node "$AIOS_SCRATCH_RUN" -- <test command>. Inside the child process create
+each browser user-data directory, trace and video beneath its fresh AIOS_JOB_TMPDIR. Resolve that
+variable in the child, not in the parent shell. Do not accumulate per-round profiles or reuse a
+personal browser profile. Export required evidence before the job exits. If a reusable temporary
+fixture must survive separate commands, mark it with .aios-keep and remove it when done.
 Anything the operator needs to open after the session belongs under $AIOS_SESSION_ARTIFACTS instead.
 Link each deliverable using its full expanded artifact path in the report. If you also export a
 copy to Downloads, save the same folder under $AIOS_SESSION_ARTIFACTS/Downloads/ and keep the

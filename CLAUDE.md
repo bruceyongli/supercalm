@@ -96,6 +96,15 @@ argument. (Your own broken tooling you fix directly — that IS system improveme
   Exclude shared project source, deduplicate nested scopes,
   show unknown/stale honestly, and never trigger a full storage inventory from the rail. Needs You keeps
   its actionable descriptions; resource sampling never advances activity or attention clocks.
+- Health → Disk usage → Session scratch inspects local SSD tmp on the session's owning device.
+  A direct link uses `health?scratch=SESSION_ID`. Analysis is read-only. Keep user-facing evidence in
+  AIOS_SESSION_ARTIFACTS. Place an `.aios-keep` marker in a reusable scratch fixture to exclude it from
+  review for the life of the session. This marker does not extend managed job or session lifetime.
+  Prefer AIOS_SCRATCH_RUN for browser QA and create each temporary profile inside the child job.
+  Legacy scratch review requires a fresh plan and explicit selection. Browser state needs separate
+  acknowledgement. Optional automatic cleanup is per session and device, disabled by default. It only
+  targets known browser caches after 72 hours, checks waiting sessions on healthy hosts and processes
+  up to 100 profiles per pass. No automatic removal of build output, saved media or browser state.
 - Session families use only durable `parent_session_id`, never matching project names, titles or
   timestamps. Home includes live sessions and the exact ancestors of its bounded recent history.
   The rail/dashboard keep the original rows (harness, age, project and per-session CPU/RAM/Disk),

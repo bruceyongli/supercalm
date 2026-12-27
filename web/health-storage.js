@@ -1,3 +1,4 @@
+import { mountScratchReview } from './scratch-review.js';
 import { api, escapeHtml, isInteracting } from './common.js';
 
 const esc = value => escapeHtml(String(value ?? ''));
@@ -16,10 +17,11 @@ export function mountHealthStorage(host) {
   host.innerHTML = `<section class="health-section storage-section">
     <div class="storage-heading"><h2>Disk usage</h2><button data-storage-refresh>Refresh statistics</button></div>
     <div data-storage-overview>Reading disk capacity…</div>
+    <div data-scratch-review></div>
     <details data-storage-projects><summary>Project usage</summary><div data-storage-project-table></div></details>
     <details><summary>Largest sessions (including protected running sessions)</summary><div data-storage-largest></div></details>
     <h3>Stopped-session cleanup</h3>
-    <p class="health-meta">Nothing is deleted automatically. Running/recovering sessions and project source folders are protected. Saved outputs and uploads are kept unless explicitly selected.</p>
+    <p class="health-meta">This section only cleans stopped sessions. Project source folders are protected. Saved outputs and uploads are kept unless explicitly selected.</p>
     <div class="storage-controls"><label>Project <select data-storage-project><option value="">All projects</option></select></label>
       <label>Action <select data-storage-mode><option value="disposable">Clean temp files & terminal logs</option>
         <option value="outputs">Also clean outputs, uploads & safe worktrees</option><option value="delete">Delete killed sessions & their AIOS files</option></select></label>
@@ -30,6 +32,7 @@ export function mountHealthStorage(host) {
     <p data-storage-result role="status"></p>
     <p class="health-meta">Native CLI histories are retained. Deleted SQLite records free reusable database pages, not immediate database file space. Allocated blocks are estimates; APFS clones may share physical storage.</p>
   </section>`;
+  const stopReview = mountScratchReview(host.querySelector('[data-scratch-review]'),formatDiskBytes);
   const overview = host.querySelector('[data-storage-overview]'), list = host.querySelector('[data-storage-list]');
   const clean = host.querySelector('[data-storage-clean]'), refresh = host.querySelector('[data-storage-refresh]');
   const result = host.querySelector('[data-storage-result]'), filter = host.querySelector('[data-storage-project]');
@@ -159,7 +162,7 @@ export function mountHealthStorage(host) {
   capacityTimer = setTimeout(refreshCapacity, 10_000);
   load();
   return () => {
-    stopped = true; clearTimeout(timer); clearTimeout(capacityTimer);
+    stopped = true; stopReview(); clearTimeout(timer); clearTimeout(capacityTimer);
     window.removeEventListener('focus', onVisible); document.removeEventListener('visibilitychange', onVisible);
     document.querySelectorAll('.storage-confirm').forEach(dialog => { dialog.close(); dialog.remove(); });
   };

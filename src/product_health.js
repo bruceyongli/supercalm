@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { now } from './util.js';
 import { listProjects, listSessions, listLocalSessions, getSession, getProject } from './store.js';
+import { scratchReview } from './scratch_review.js';
 import { remoteSession } from './execution_identity.js';
 import { executionDeviceList } from './execution_routing.js';
 import { executionNode, nodeRequest } from './execution_transport.js';
@@ -206,6 +207,24 @@ route('GET', '/api/product/health', async (req, res, _params, url) => {
     issues,
   });
 });
+
+// The existing /api/session router sends each operation to the owning executor.
+route('GET', '/api/product/storage/scratch', (_req, res) => {
+  const names = new Map(listProjects().map(p => [p.id, p.name]));
+  json(res, 200, { sessions: listSessions().filter(s => !s.execution_dormant).map(s => ({
+    id: s.id, device: s.execution_node || 'local', status: s.status, title: s.title || s.id,
+    project: names.get(s.project_id) || 'Unassigned'
+  })) });
+});
+for (const [method, path, action] of [['GET', '', 'state'], ['POST', '/scan', 'scan'], ['POST', '/cleanup', 'cleanup'], ['POST', '/cache-policy', 'setPolicy']]) {
+  route(method, '/api/session/:id/scratch' + path, async (req, res, { id }) => {
+    try { json(res, 200, await scratchReview[action](id, method === 'POST' ? await readJson(req) : {})); }
+    catch (error) { json(res, error.status || 400, { error: error.message }); }
+  });
+}
+
+setInterval(() => scratchReview.sweep().catch(error =>
+  console.warn('[aios] scratch cache review deferred:', error.message)), 15 * 60_000).unref();
 
 route('GET', '/api/product/storage', async (req, res, _params, url) => {
   json(res, 200, { ...storageInventory.get({ refresh: url.searchParams.get('fresh') === '1' }),

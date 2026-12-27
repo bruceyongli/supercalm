@@ -23,7 +23,7 @@ const moving = store.db.prepare("SELECT 1 FROM execution_operations WHERE phase 
 export const canScanStorage = () => !moving.get();
 let measurements = 0;
 const measurementWaiters = [];
-async function withDiskSlot(fn) {
+export async function withDiskSlot(fn) {
   if (measurements >= 2) await new Promise(resolve => measurementWaiters.push(resolve));
   else measurements++;
   try { return await fn(); }
