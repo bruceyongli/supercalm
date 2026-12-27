@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mock } from 'node:test';
-import { sessionIndicator } from '../web/session-indicator.js';
+import { sessionIndicator, railIndicator } from '../web/session-indicator.js';
 
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 
@@ -95,13 +95,19 @@ const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
     'Records teardown invalidates every in-flight continuation before dropping its host');
 }
 
-// Attention UI: status marks stay circular and working sessions blink slowly; dismissing a Needs-you
+// Attention UI: the rail decorates the shared runtime indicator. Dismissing a Needs-you
 // report is a read-state transition bounded to that report, not a session stop/kill action.
 {
   const shell = read('web/shell.js');
   const css = read('web/desktop.css');
   const dash = read('web/views/dashboard.js');
-  assert.match(shell, /sessionIndicator\(s\)\.dot/, 'rail dots use the shared status projection');
+  assert.match(shell, /const indicator = railIndicator\(s\)[\s\S]*?dk-dot \$\{indicator\.dot\}.*data-indicator="\$\{esc\(indicator\.kind\)\}"/,
+    'rail renders the shared runtime dot with a task-specific marker');
+  assert.match(read('web/session-indicator.js'), /function railIndicator\(session\)\s*\{\s*const base = sessionIndicator\(session\)/);
+  for (const status of ['starting','working','waiting','exited','error']) {
+    const value = {status, unread:1, category:'decision'};
+    assert.equal(railIndicator(value).dot, sessionIndicator(value).dot, 'preserve the runtime class for ' + status);
+  }
   assert.equal(sessionIndicator({ status: 'working' }).dot, 'ok pulse', 'working rail dots use the slow pulse');
   assert.match(shell, /patchRailSession\(el, fresh\)/, 'sidebar activity patches retain the existing session row');
   assert.match(shell, /syncAttributes\(currentDot, nextDot\)/, 'sidebar status changes patch the connected dot instead of recreating it');
@@ -237,7 +243,10 @@ const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
   );
   const usageView = read('web/views/usage.js');
   assert.match(usageView, /api\/usage\/summary/, 'the screen avoids the legacy exhaustive report');
-  assert.match(usageView, /\.recent\[hidden\]\s*\{\s*display:\s*none/, 'the SPA recent-events disclosure is actually hidden when closed');
+  assert.match(usageView, /id="recent" class="recent" hidden/, 'usage events start collapsed');
+  assert.match(read('web/app.html'), /href="system-pages\.css"/);
+  assert.match(read('web/system-pages.css'), /\.sys \[hidden\][^{]*\{\s*display:\s*none!important/,
+    'the system page disclosure stays hidden even with explicit grid styling');
   assert.ok(usageView.indexOf("api('api/usage/subscriptions')") < usageView.indexOf('await api(`api/usage/summary'),
     'quota and usage requests start concurrently');
   const usageCollector = read('src/usage_collect.js');
