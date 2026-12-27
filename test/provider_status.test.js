@@ -9,6 +9,22 @@ import { sessionIndicator, railIndicator } from '../web/session-indicator.js';
 const message = 'Selected model is at capacity. Please try a different model.';
 const blocked = { code: 'capacity', phase: 'blocked' };
 const retrying = { code: 'capacity', phase: 'retrying' };
+const disconnect = '■ stream disconnected before completion: stream closed before response.completed';
+const codexFooter = '\n─────────────────\n› Ask Codex to do anything\n─────────────────\n  GPT-6.3 Astra medium';
+const codex = {id:'s_stream',tool:'codex',status:'waiting'};
+const wrapped = disconnect.replace('before response', 'before\nresponse');
+for (const error of [wrapped, disconnect.replace('before completion', 'before\ncompletion').replace('response.', 'response.\n')]) {
+  const snap = [error,'› continue',error,codexFooter].join('\n\n');
+  const result = classify({session:codex,snap,idleMs:60000});
+  assert.deepEqual(result.providerIssue,{code:'transient',phase:'blocked'});
+  assert.equal(result.status,'waiting');
+  assert.equal(result.confirm,undefined);
+  assert.deepEqual(detectProviderIssue(error+'\nReconnecting... 2/5'+codexFooter,codex),{code:'transient',phase:'retrying'});
+  for (const cleared of [error+'\n• Recovered', error+'\nWorking… (2s · esc to interrupt)', '> '+error, '\x60\x60\x60\n'+error+'\n\x60\x60\x60']) {
+    assert.equal(detectProviderIssue(cleared+codexFooter,codex),null);
+  }
+  assert.equal(detectProviderIssue('› Here is the log:\n'+error,codex),null);
+}
 for (const tool of ['codex', 'claude', 'agy']) {
   const session = { id: `s_capacity_${tool}`, tool, status: 'waiting', autonomy: 'ask' };
   clearHookState(session.id);
@@ -85,6 +101,10 @@ for (const [session, kind] of [
   [{...waiting, category:'review', stage:'awaiting_approval'}, 'decision'],
   [{...waiting, category:'review', stage:'blocked'}, 'action'],
   [{...waiting, category:'action', provider_issue:blocked}, 'blocked'],
+  [{...waiting, category:'decision', pending_input:true, dismissed:true, unread:0,
+    provider_issue:JSON.stringify({code:'transient',phase:'blocked'})}, 'blocked'],
+  [{...waiting, category:'decision', provider_issue:JSON.stringify(retrying)}, 'retrying'],
+  [{...waiting, category:'decision', provider_issue:'{broken'}, 'decision'],
   [{...waiting, category:'action', provider_issue:retrying}, 'retrying'],
   [{...waiting, category:'decision', dismissed:true}, 'quiet'],
   [{...waiting, category:'review'}, 'review'],

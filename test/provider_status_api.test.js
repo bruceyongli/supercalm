@@ -55,6 +55,7 @@ try {
   }
   const home = await request('/api/phone/home');
   const story = await request(`/api/session/${sid}/story`);
+  assert.equal(story.sessionRevision, home.sessions[0].revision, 'Story and sidebar compare the same session revision');
   assert.deepEqual(story.providerIssue, { code: 'capacity', phase: 'blocked', reportId: home.sessions[0].last_key.id }, 'Story shows a terminal-only failure without needing a native transcript record');
   assert.equal(story.pendingQuestion, null, 'a provider failure is not a question');
   assert.equal(home.counts.blocked, 1); assert.equal(home.counts.waiting, 0);
@@ -89,6 +90,19 @@ try {
   noteAgentStatus(sid, 'waiting', 'Allow access to the requested file?', { source: 'hook', activityBump: false });
   assert.equal(store.getSession(sid).provider_issue, null, 'a fresh native question supersedes an old capacity warning');
   assert.equal(store.getSession(sid).question, 'Allow access to the requested file?');
+  const disconnected = '■ stream disconnected before completion: stream closed before\nresponse.completed';
+  const frame = disconnected + '\n\n› continue\n\n' + disconnected + '\n─────────\n› Ask Codex to do anything\n─────────';
+  observe(frame);
+  const failure = await request(`/api/session/${sid}/story`);
+  assert.equal(failure.providerIssue.code, 'transient');
+  assert.equal(failure.providerIssue.phase, 'blocked');
+  assert.ok(failure.providerIssue.reportId, 'the operator can retry this failure from Story');
+  const failedHome = await request('/api/phone/home');
+  assert.deepEqual(failedHome.sessions[0].provider_issue, {code:'transient',phase:'blocked'});
+  assert.equal(failedHome.counts.blocked,1);
+  assert.equal(failedHome.sessions[0].last_key.id, failure.providerIssue.reportId);
+  observe(frame);
+  assert.equal((await request(`/api/session/${sid}/story`)).providerIssue.reportId, failure.providerIssue.reportId);
   store.updateSession(sid, { status: 'starting' });
   assert.equal(store.getSession(sid).provider_issue, null, 'relaunch clears old failure metadata');
   console.log(JSON.stringify({ trace: 'classifier -> noteAgentStatus/applyStatus -> SQLite -> session-status SSE payload -> real HTTP state/home/detail',

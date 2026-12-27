@@ -90,21 +90,22 @@
 #dk-side .dk-dot.warn { background: var(--rail-amber) }
 #dk-side .dk-dot.error { background: var(--rail-red) }
 
-/* One fixed dot. Only a request for input gets a breathing ring. */
+/* One fixed dot. Use Story's error red for a provider that stopped progressing. */
 #dk-side .dk-dot[data-indicator] { position:relative; border-radius:50% }
 #dk-side .dk-dot[data-indicator=quiet] { background:transparent }
 #dk-side .dk-dot[data-indicator=waiting] { background:var(--rail-dim) }
 #dk-side .dk-dot:is([data-indicator=starting],[data-indicator=retrying]) { background:#98b1c8 }
 #dk-side .dk-dot[data-indicator=decision] { color:var(--rail-amber); background:currentColor }
 #dk-side .dk-dot[data-indicator=action] { color:var(--rail-red); background:currentColor }
+#dk-side .dk-dot[data-indicator=blocked] { color:#f85149; background:currentColor }
 /* While cleaning, reserve the single outer ring for the progress arc.
    Keeping the quiet dot transparent also lets that arc remain visible. */
-#dk-side .dk-sess:not([data-cleaning]) .dk-dot:is([data-indicator=decision],[data-indicator=action])::after {
+#dk-side .dk-sess:not([data-cleaning]) .dk-dot:is([data-indicator=decision],[data-indicator=action],[data-indicator=blocked])::after {
   content:''; position:absolute; inset:-3px; border:1px solid currentColor;
   border-radius:50%; opacity:.72; pointer-events:none;
 }
 @media (prefers-reduced-motion:no-preference) {
-  #dk-side .dk-sess:not([data-cleaning]) .dk-dot:is([data-indicator=decision],[data-indicator=action])::after {
+  #dk-side .dk-sess:not([data-cleaning]) .dk-dot:is([data-indicator=decision],[data-indicator=action],[data-indicator=blocked])::after {
     animation:rail-request 3.2s ease-in-out infinite;
   }
 }

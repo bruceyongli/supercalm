@@ -1776,8 +1776,15 @@ async function refreshStoryNow({ quiet, flight }) {
     working = r.status === 'working';
     liveStatus = r.liveStatus || null;
     pendingQuestion = r.pendingQuestion || null;
-    liveProviderIssue = ['working', 'waiting'].includes(r.status) && providerIssue(r.providerIssue)
-      ? { ...providerIssue(r.providerIssue), reportId: r.providerIssue.reportId || null } : null;
+    const issue = ['working', 'waiting'].includes(r.status) ? providerIssue(r.providerIssue) : null;
+    liveProviderIssue = issue ? { ...issue, reportId: r.providerIssue.reportId || null } : null;
+    // Only a fresh response for the mounted session can inform the sidebar.
+    // Cached reports and historical failure events have no live authority.
+    if (Number.isSafeInteger(r.sessionRevision) && Object.hasOwn(r, 'providerIssue')) {
+      panelEl.dispatchEvent(new CustomEvent('aios:story-provider', { bubbles: true, detail: {
+        id: mySid, revision: r.sessionRevision, status: r.status, provider_issue: issue,
+      } }));
+    }
     reconcileEchoes(); // pending sends whose transcript event just arrived flip to ✓ read
     // re-render when anything user-visible changes: count, answers landing, a cluster/fail meta update
     // on the last events (count alone left stale ✓/recovered states), the live status line changing,

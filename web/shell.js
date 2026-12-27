@@ -48,6 +48,17 @@ const $ = (s) => document.querySelector(s);
 
 let home = { sessions: [], counts: {} };
 const sessionsById = new Map();
+// A remote Story comes straight from the worker and can beat its mirrored
+// status event. Bridge only the visible dot, never report IDs or read state.
+let storyProvider = null;
+function syncStoryProvider({ detail }) {
+  const row = sessionsById.get(detail.id);
+  const prior = storyProvider?.id === detail.id ? storyProvider : null;
+  if (detail.revision <= Math.max(row?.revision || 0, prior?.revision || 0)) return;
+  if (!detail.provider_issue && !prior?.provider_issue && !row?.provider_issue) return;
+  storyProvider = detail;
+  if (row) renderSide();
+}
 // Keep rows where the operator last saw them. `last_activity` can move every 1.5s while several agents
 // are producing output; sorting on every patch made the rail and dashboard continually trade places.
 // The first snapshot establishes recency order, new sessions are inserted at the top, and later patches
@@ -526,7 +537,9 @@ function renderSide() {
   // Rail rows (operator, 2026-07-16): the dot IS the status — no Working/Waiting words; the freed
   // width goes to the title (flex) and a right-aligned last-activity age (the triage signal the rail
   // lacked: waiting 30s and waiting 2h are different urgencies).
-  const railSpec = s => {
+  const railSpec = row => {
+    const s = row.id === cur && storyProvider?.id === row.id && storyProvider.revision > (row.revision || 0)
+      ? { ...row, ...storyProvider } : row;
     const indicator = railIndicator(s);
     return { key: s.id, html: `
     <a class="dk-sess${s.id === cur ? ' active' : ''}" href="session?id=${esc(s.id)}" data-dk-sess data-sid="${esc(s.id)}"
@@ -1038,6 +1051,8 @@ export async function refreshHome() {
 // main content there). `activeNav` marks the matching SYSTEM/Inbox nav row active.
 export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
   onData = cb;
+  document.addEventListener('aios:story-provider', syncStoryProvider);
+  window.addEventListener('aios:navigate', () => { storyProvider = null; });
   if ($('#rail-scroll')) mountRail($('#dk-side'));
   else window.addEventListener('aios:navigate', renderSide);
   if (activeNav) for (const a of document.querySelectorAll('.dk-nav-item')) a.classList.toggle('active', a.dataset.nav === activeNav);

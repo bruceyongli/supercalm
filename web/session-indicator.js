@@ -1,9 +1,9 @@
 // Shared by desktop, phone/PWA, session header and browser identity. The CLI can remain alive while
 // its provider is blocked; don't project that as a dead session or a question waiting for an answer.
-import { providerIssueInfo } from './provider-issue.js';
+import { providerIssue, providerIssueInfo } from './provider-issue.js';
 export const failedLaunch = s => s?.status === 'error' && s.status_reason === 'execution-launch-failed';
 export function sessionIndicator(session = {}) {
-  const issue = session.provider_issue;
+  const issue = providerIssue(session.provider_issue);
   const info = providerIssueInfo(issue);
   if (['working', 'waiting'].includes(session.status) && info) {
     if (issue.phase === 'blocked') return { state: 'error', label: info.title,

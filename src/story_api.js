@@ -473,7 +473,7 @@ route('GET', '/api/session/:id/story', async (req, res, { id: sid }, url) => {
     const liveIssue = issue ? { ...issue, reportId: getLatestAttentionReport(sid)?.id || null } : null;
     timings.pane = performance.now() - paneBegan;
     res.setHeader('server-timing', Object.entries(timings).map(([name, ms]) => `${name};dur=${ms.toFixed(1)}`).join(', '));
-    json(res, 200, { ok: true, ...r, status: current?.status || null, liveStatus,
+    json(res, 200, { ok: true, ...r, status: current?.status || null, sessionRevision: current?.revision, liveStatus,
       pendingQuestion: liveIssue ? null : pendingQuestion, providerIssue: liveIssue });
   } catch (e) {
     json(res, e.code === 'STORY_CURSOR_INVALID' ? 409 : 500, { error: String(e.message || e).slice(0, 300), code: e.code });

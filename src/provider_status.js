@@ -29,6 +29,10 @@ export function providerIssueMessage(issue) {
 }
 
 const CAPACITY = /^(?:[■⏺⎿✘✖⚠×]\s*)?(?:(?:API\s+)?Error:\s*)?Selected model is at capacity\.\s*Please try a different model\.?$/i;
+// A narrow Codex pane wraps even the final response.completed token at
+// column zero. Allow unindented continuations only for this exact native line.
+const CODEX_STREAM_CLOSED = 'stream disconnected before completion: stream closed before response.completed';
+const COMPACT_STREAM_CLOSED = CODEX_STREAM_CLOSED.replaceAll(' ', '');
 const RETRY = /^(?:[■⏺⎿✘✖⚠×⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s*)?(?:Retrying(?:\s+(?:automatically|request|in\s+\d+(?:\.\d+)?\s*(?:ms|s|seconds?|minutes?)))?|Reconnecting)(?:\s*\(?\d+\s*\/\s*\d+\)?|[. …:–—-].*)?$/i;
 const CHROME = /^(?:[─━═_-]{3,}|[?？] for shortcuts.*|(?:\d+%|[\d,.]+[kKmM]?) context (?:left|used).*|(?:gpt-|claude-)[\w. /-]+|(?:shift\+tab|ctrl\+|⌃|⏵⏵|⏸).*|(?:Ask Codex to do anything|Find and fix a bug in @filename|Run \/review on my current changes)|[✻✢✽✶✳✼*]\s*\w+ for \d.*)$/i;
 // An error keyword deep in a report, SQL row, test fixture or Bash result is not a provider event.
@@ -73,6 +77,10 @@ export function detectProviderIssue(screen, { tool } = {}) {
     const suffix = plain.match(/\s+[·—–]\s*((?:Retrying|Reconnecting)\b.*)$/i);
     const inlineRetry = !!suffix && RETRY.test(suffix[1]);
     if (inlineRetry) plain = plain.slice(0, suffix.index).trim();
+    if (tool === 'codex' && tail.startsWith('■') && count > 1
+      && plain.replaceAll(' ', '') === COMPACT_STREAM_CLOSED) {
+      return providerIssueFromError(CODEX_STREAM_CLOSED, { retrying: retrying || inlineRetry });
+    }
     if (!CAPACITY.test(plain) && !API_ERROR.test(plain) && !TRANSPORT_ERROR.test(plain)) continue;
     if (!CAPACITY.test(plain) && count > 1 && !lines.slice(-count + 1).every(line => continuations.has(line))) continue;
     if (ERR_CLEARED_RX.test(plain)) continue;

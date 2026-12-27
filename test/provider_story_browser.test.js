@@ -23,7 +23,7 @@ const server = createServer(async (req, res) => {
     streams.add(res); req.on('close', () => streams.delete(res)); res.on('error', () => streams.delete(res)); return;
   }
   if (path === `/aios/api/session/${sid}/story`) return json(res, { ok: true, sessionId: sid, events, status: session.status,
-    providerIssue: issue, pendingQuestion: null, meta: { source: 'transcript', file: '/fixture.jsonl' } });
+    sessionRevision: session.revision, providerIssue: issue, pendingQuestion: null, meta: { source: 'transcript', file: '/fixture.jsonl' } });
   if (path === `/aios/api/session/${sid}/input`) {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw); received.push(body);
@@ -34,12 +34,14 @@ const server = createServer(async (req, res) => {
       const message = { id: received.length, ts: Date.now() };
       accepted.set(body.client_message_id, message);
       events.push({ kind: 'you', ts: message.ts, body: body.text });
-      issue = null; session.status = 'working';
+      issue = null; session.status = 'working'; session.revision++;
       json(res, { ok: true, message });
     }; return;
   }
   if (path === `/aios/api/session/${sid}`) return json(res, session);
-  if (path === '/aios/api/phone/home') return json(res, { sessions: [], counts: {} });
+  if (path === '/aios/api/phone/home') return json(res, { sessions: [
+    { ...initial, project:'SemaMorph', last_activity:Date.now(), category:'decision', unread:1 },
+  ], counts: {} });
   if (path === '/aios/api/launch-options') return json(res, { projects: [], tools: [{ id: 'codex', models: [], efforts: ['xhigh'], autonomies: ['full'] }] });
   if (path === '/aios/api/version') return json(res, { version: 'test', channel: 'every' });
   if (path.startsWith('/aios/api/')) return json(res, {});
@@ -57,6 +59,7 @@ const waitFor = async predicate => {
   while (!predicate()) { if (Date.now() > deadline) throw new Error('Fixture request did not arrive'); await new Promise(resolve => setTimeout(resolve, 20)); }
 };
 function update(code, phase = 'blocked') {
+  session.revision++;
   issue = code ? { code, phase, reportId: ++reportId } : null;
   session.status = phase === 'retrying' || !code ? 'working' : 'waiting';
   for (const res of streams) res.write(`event: update\ndata: ${JSON.stringify({ session: sid })}\n\n`);
@@ -74,9 +77,24 @@ try {
         await page.goto(base + `session?id=${sid}&view=story&noresize&desktop=1`, { waitUntil: 'domcontentloaded' });
         await page.locator('.story-feed').waitFor(); await waitFor(() => streams.size);
         await page.locator('#reply').fill('Keep this unfinished message — 不要删除。');
-        update('capacity');
         const card = page.locator('[data-story-provider-issue]'), button = page.locator('[data-story-continue]');
+        // The worker's Story can arrive before the controller mirrors the row.
+        const dot = page.locator(`[data-dk-sess][data-sid="${sid}"] .dk-dot`);
+        await dot.waitFor({state:'attached'});
+        assert.equal(await dot.getAttribute('data-indicator'), 'decision');
+        update('transient');
         await card.waitFor();
+        assert.match(await card.innerText(), /Provider connection failed/);
+        assert.equal(await dot.getAttribute('data-indicator'), 'blocked');
+        assert.equal(await dot.evaluate(el => getComputedStyle(el).backgroundColor),
+          await card.locator('strong').evaluate(el => getComputedStyle(el).color));
+        assert.equal(received.length, 0);
+        if (process.env.AIOS_TEST_SCREENSHOTS && width === 1440) {
+          await mkdir(process.env.AIOS_TEST_SCREENSHOTS, {recursive:true});
+          await page.screenshot({path:join(process.env.AIOS_TEST_SCREENSHOTS, `provider-dot-${engine.name()}.png`)});
+        }
+        update('capacity');
+        await card.getByText('Model at capacity').waitFor();
         assert.match(await card.innerText(), /Model at capacity/);
         assert.equal(await page.locator('[data-kind="ask"]').count(), 0, 'not a false question');
         const box = await button.boundingBox();
@@ -104,6 +122,7 @@ try {
         assert.equal(received[1].text, PROVIDER_CONTINUE_TEXT);
         assert.equal(received[1].provider_retry.code, 'capacity');
         release(); await card.waitFor({ state: 'detached' });
+        assert.equal(await dot.getAttribute('data-indicator'), 'working');
         await page.waitForFunction(text => [...document.querySelectorAll('[data-kind="you"]')].filter(el => el.textContent.includes(text)).length === 1, PROVIDER_CONTINUE_TEXT);
         assert.equal(await page.locator('#reply').inputValue(), 'Keep this unfinished message — 不要删除。');
         for (const code of ['authentication', 'billing', 'permission', 'context', 'model', 'request', 'generic']) {
@@ -118,7 +137,14 @@ try {
         }
         update('overloaded', 'retrying');
         await page.waitForFunction(() => document.querySelector('[data-story-provider-issue]')?.classList.contains('retrying'));
+        assert.equal(await dot.getAttribute('data-indicator'), 'retrying');
         assert.match(await card.innerText(), /no action needed yet/); assert.equal(await button.count(), 0);
+        // A delayed Story must not overwrite a newer session-status update.
+        await page.evaluate(async ({id,revision})=>{
+          (await import('/aios/shell.js')).upsertSession({id, revision, status:'working', provider_issue:null});
+          await (await import('/aios/story-view.js')).refreshStory();
+        }, {id:sid, revision:session.revision + 1});
+        assert.equal(await dot.getAttribute('data-indicator'), 'working');
         // A navigation while delivery is in flight must not add a Continue echo to the new session.
         update('capacity'); await button.waitFor();
         await button.click(); await waitFor(() => release);
