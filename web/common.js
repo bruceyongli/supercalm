@@ -256,7 +256,7 @@ async function requestTranscription(blob, agentHint, extraQuery = '') {
     if (!r.ok) throw new Error(j.error || r.status);
     // A rejected take must not poison the on-device recognizer's language preference either.
     if (!j.rejected) rememberSpeechLanguage(j.language, j.text);
-    return { text: (j.text || '').trim(), rejected: j.rejected || '' };
+    return { text: joinSpeech((j.text || '').split(/\r?\n\s*\r?\n/)), rejected: j.rejected || '' };
   } finally {
     clearTimeout(timeout);
   }
@@ -286,14 +286,12 @@ export function createLiveSpeechRecognizer({ onUpdate, onStatus } = {}) {
           onStatus?.('live');
         };
         rec.onresult = (event) => {
-          let finalText = '';
-          let interimText = '';
+          const pieces = [];
           for (let i = 0; i < event.results.length; i += 1) {
             const piece = event.results[i][0]?.transcript || '';
-            if (event.results[i].isFinal) finalText += ' ' + piece;
-            else interimText += ' ' + piece;
+            pieces.push(piece);
           }
-          emit(`${finalText} ${interimText}`);
+          emit(joinSpeech(pieces));
         };
         rec.onerror = () => onStatus?.('offline');
         rec.onend = () => {
@@ -329,14 +327,29 @@ export function createLiveSpeechRecognizer({ onUpdate, onStatus } = {}) {
 // which deleted the user's newlines and always appended at the end, ignoring the cursor. A single space is
 // added only to avoid gluing words together; punctuation/whitespace edges are respected. Caret ends after
 // the inserted text so the user can keep typing.
-function insertAtAnchor(target, anchor, dictated) {
-  const ins = String(dictated || '');
-  const before = anchor.before || '';
-  const after = anchor.after || '';
-  const glueBefore = before && !/\s$/.test(before) && ins && !/^[\s.,!?;:)]/.test(ins) ? ' ' : '';
-  const glueAfter = after && !/^\s/.test(after) && ins && !/\s$/.test(ins) ? ' ' : '';
-  const head = before + glueBefore + ins;
-  target.value = head + glueAfter + after;
+function speechGap(left, right) {
+  if (!left || !right || /[\s(\[“‘]$/u.test(left) || /^[\s.,!?;:)\]”’，。！、？：；]/u.test(right)) return '';
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}，。！？；：、]$/u.test(left) ||
+    /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(right) ? '' : ' ';
+}
+
+// Silence ends an ASR segment, not a paragraph. Only join the separators
+// introduced between speech chunks, leaving newlines in the typed draft alone.
+export function joinSpeech(parts) {
+  let text = '';
+  for (const part of parts) {
+    const piece = part?.trim();
+    if (!piece) continue;
+    const list = /^(?:[-*•]|\d+[.)、]|#{1,6})\s/u;
+    const gap = text && (list.test(piece) || list.test(text.slice(text.lastIndexOf('\n') + 1))) ? '\n' : speechGap(text,piece);
+    text += gap + piece;
+  }
+  return text;
+}
+
+function insertAtAnchor(target, { before, after }, dictated) {
+  const head = before + speechGap(before, dictated) + dictated;
+  target.value = head + speechGap(dictated, after) + after;
   try { target.selectionStart = target.selectionEnd = head.length; } catch {}
   target.dispatchEvent(new Event('input', { bubbles: true }));
 }
@@ -386,7 +399,7 @@ export async function startSpeechTake({ agent = '', query = '', signal, preview,
   } catch (error) { release(); throw error; }
 }
 
-export function wireMic(btn, target, statusEl, { hold = false, hint = null, stt = null, signal } = {}) {
+export function wireMic(btn, target, statusEl, { hold = false, hint = null, stt = null, signal, inline } = {}) {
   const holdMode = hold && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
   let take;
   function state(phase, text) {
@@ -395,6 +408,10 @@ export function wireMic(btn, target, statusEl, { hold = false, hint = null, stt 
     btn.innerHTML = phase === 'recording' ? ICON.stop : phase === 'busy' ? ICON.spin : ICON.mic;
     btn.title = phase === 'recording' ? 'Stop & transcribe' : 'Dictate';
     if (statusEl) statusEl.textContent = text || '';
+    if (inline) {
+      btn.setAttribute('aria-label', phase === 'recording' ? 'Stop dictation' : text || 'Dictate');
+      inline(phase);
+    }
   }
   function abort() {
     if (!take) return;
@@ -406,14 +423,17 @@ export function wireMic(btn, target, statusEl, { hold = false, hint = null, stt 
     state('idle');
   }
   function hidden() { if (document.hidden) abort(); }
-  function insert(current, text) {
+  function anchor(current) {
     // Manual edits always win. Insert at the updated caret without replacing
     // anything the operator changed during recording or finalization.
     const changed = target.value !== current.value;
     const pos = target.selectionStart ?? target.value.length;
     const before = target.value.slice(0, changed ? pos : current.start);
     const after = target.value.slice(changed ? pos : current.end);
-    insertAtAnchor(target, { before, after }, text);
+    return { before, after };
+  }
+  function insert(current, text) {
+    insertAtAnchor(target, anchor(current), text);
     target.focus();
   }
   function failure(current, error, confirmed) {
@@ -434,7 +454,13 @@ export function wireMic(btn, target, statusEl, { hold = false, hint = null, stt 
         agent: String((typeof hint === 'function' ? hint() : hint) || ''), query: stt?.() || '',
         signal: current.controller.signal,
         preview: text => {
-          if (current === take && !current.stopping && statusEl) statusEl.textContent = '● ' + (text.slice(-46) || 'listening…');
+          if (current !== take) return;
+          if (inline) {
+            const { before, after } = anchor(current);
+            inline(current.stopping ? 'busy' : 'recording', {
+              before: before + speechGap(before,text), spoken: text, after: speechGap(text,after) + after,
+            });
+          } else if (statusEl && !current.stopping) statusEl.textContent = '● ' + (text.slice(-46) || 'listening…');
         },
         interrupted: (error, confirmed) => failure(current, error, confirmed),
       });

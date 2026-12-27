@@ -165,3 +165,9 @@
   .pj-wrap .pj-actions { display:grid; width:100%; grid-template-columns:repeat(2,minmax(0,1fr)) }
   .pj-wrap .pj-actions :is(button,.pj-btn) { min-height:40px }
 }
+.pj-wrap [data-pj-find] {margin-left:auto;width:min(325px,40%);padding:8px 12px;font:inherit}
+.pj-wrap #pj-list [hidden] {display:none}
+@media (max-width:650px) {
+  .pj-wrap .pj-head:has([data-pj-find]) {flex-wrap:wrap}
+  .pj-wrap [data-pj-find] {width:100%;flex-basis:100%;order:3;font-size:16px}
+}

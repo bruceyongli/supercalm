@@ -256,13 +256,13 @@
 #composer-quote [data-quote-text] { flex: 1; overflow: hidden; white-space: nowrap; text-align: left; text-overflow: ellipsis; }
 #composer-quote [data-quote-text][aria-expanded=true] { white-space: pre-wrap; overflow-wrap: anywhere; }
 #composer-quote [data-unquote] { font-size: 18px; padding: 0; width: 28px; color: var(--muted); }
-#message-box #reply {
+#message-box :is(#reply,#dictation-preview) {
   grid-area: 5 / 2; width: 100%; min-width: 0; min-height: 34px; margin: 0; box-sizing: border-box;
   padding: 5px 3px; background: none; color: var(--ink); font: 15px/24px var(--ui);
   caret-color: var(--green); scrollbar-color: #50565e transparent; scrollbar-width: thin;
 }
 #message-box #reply::placeholder { color: #929aa5; white-space: nowrap; text-overflow: ellipsis; }
-#message-box.long-draft #reply { grid-area: 4 / 1 / 5 / -1; width: 100%; padding-inline: 6px; margin: 0 0 7px; }
+#message-box.long-draft :is(#reply,#dictation-preview) { grid-area: 4 / 1 / 5 / -1; width: 100%; padding-inline: 6px; margin: 0 0 7px; }
 #message-box.long-draft #composer-quote { max-height: 8dvh; }
 #message-box.long-draft #attachments { max-height: max(36px,12dvh); }
 @media (max-width: 600px) and (min-height: 760px) {
@@ -281,10 +281,21 @@
 #message-box #send:disabled { opacity: 1; background: #333942; color: #99a2ae; }
 #message-box #send:hover:not(:disabled) { background: #8ce4d2; }
 #message-box #send svg { width: 19px; height: 19px; }
-#message-box #mic-status:not(:empty) {
-  max-width: 92%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  display: block; position: absolute; right: 12px; bottom: calc(100% + 8px);
-  color: var(--green); background: var(--panel); border-radius: 9px; padding: 5px 10px;
+#message-box #mic-status { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+#message-box:has(#dictation-preview:not([hidden])) #reply { display:none }
+#message-box #dictation-preview {
+  position:relative; white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto; cursor:text;
+}
+#dictation-preview span {color:#b2dfd6}
+#session-shell #message-box[data-dictating] {
+  border-color:#588f86; animation:dictation-breathe 2.6s ease-in-out infinite;
+}
+#session-shell #message-box[data-dictating=busy] { animation-duration:1.6s }
+@keyframes dictation-breathe {
+  50% {border-color:#76c8b9;box-shadow:0 0 0 2px #68ddc618,0 0 15px #68ddc615}
+}
+@media (prefers-reduced-motion:reduce) {
+  #session-shell #message-box[data-dictating] {animation:none}
 }
 #message-box #composer-settings-toggle {
   display: flex; align-items: center; gap: 7px; color: #c2c8d0; font: 500 12.5px var(--ui);
@@ -342,7 +353,7 @@
 }
 @media (max-width: 600px) {
   #session-shell.keyboard-open #message-box { margin-bottom: 3px; }
-  #message-box #reply { font-size: 16px; }
+  #message-box :is(#reply,#dictation-preview) { font-size: 16px; }
   #message-box :is(#attach-desktop,#send,#mic) { min-width: 36px; min-height: 36px; }
   #s-settings .setting select { font-size: 16px; }
 }

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { extname } from 'node:path';
 import { chromium, webkit } from 'playwright';
 
-const names = ['views/settings.js', 'settings-storage.js', 'settings-tools.js', 'execution-devices.js', 'common.js', 'session-indicator.js', 'provider-issue.js',
+const names = ['views/settings.js', 'system-pages.css', 'system-panels.js', 'settings-storage.js', 'settings-tools.js', 'execution-devices.js', 'common.js', 'session-indicator.js', 'provider-issue.js',
   'markdown-inline.js', 'file-reference.js', 'onboarding.css', 'desktop.css', 'styles.css', 'redesign-skin.css'];
 const assets = new Map(names.map(name => [`/aios/${name}`, readFileSync(new URL(`../web/${name}`, import.meta.url))]));
 const local = { available_bytes: 138 * 1024 ** 3, total_bytes: 460 * 1024 ** 3 };
@@ -65,7 +65,7 @@ const server = createServer(async (req, res) => {
   if (path !== '/aios/') { res.writeHead(404); return res.end(); }
   res.writeHead(200, { 'content-type': 'text/html' });
   res.end(`<!doctype html><meta name="viewport" content="width=device-width"><base href="/aios/">
-    <link rel="stylesheet" href="desktop.css"><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="redesign-skin.css">
+    <link rel="stylesheet" href="desktop.css"><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="redesign-skin.css"><link rel="stylesheet" href="system-pages.css">
     <style>body{overflow:auto;display:block}main#view{position:static;display:block;overflow:visible;width:100%}</style><main id="view"></main>
     <script type="module">window.errors=[];addEventListener('unhandledrejection',e=>window.errors.push(String(e.reason)));window.settings=await import('./views/settings.js');window.settings.init(document.querySelector('#view'));</script>`);
 });
@@ -77,7 +77,7 @@ try {
     state = base(); failReads = false; failConnect = false; failSelect = false; getDelay = 0; connectDelay = 0; posts = [];
     const page = await browser.newPage({ viewport: { width, height: 1000 } });
     await page.goto(`http://127.0.0.1:${server.address().port}/aios/`);
-    await page.waitForSelector('[data-storage-device="local"]');
+    await page.waitForSelector('[data-storage-device="local"]', {state:'attached'});
     const tools=page.locator('#st-tools');
     await tools.locator('[data-update-tool="codex"][data-destination="alpha"]').waitFor();
     assert.match(await tools.innerText(),/0\.177\.4[\s\S]*0\.164\.0 × 1/);
@@ -92,6 +92,10 @@ try {
     }
     assert.equal(await tools.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
     assert.equal(await page.locator('[data-st-nav] a[href="#st-storage"]').count(), 1, 'Storage is a real Settings section');
+    const storageLink = page.locator('[data-st-nav] a[href="#st-storage"]');
+    if (await storageLink.isVisible()) await storageLink.click();
+    else await page.locator('.sys-picker').selectOption('st-storage');
+    assert.ok(await tools.isHidden());
     assert.match(await page.locator('[data-storage-device="local"]').innerText(), /Default for new files[\s\S]*Factory default[\s\S]*138\.0 GiB available/);
     assert.equal(await page.locator('[data-action="select"][data-device="local"]').isDisabled(), true);
     const refresh = async () => {
@@ -219,7 +223,7 @@ try {
   // A short-interval component fixture proves timers stop in background and resume without overlap.
   state = base(); getDelay = 0; failReads = true;
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  await page.goto(`http://127.0.0.1:${server.address().port}/aios/`);
+  await page.goto(`http://127.0.0.1:${server.address().port}/aios/#st-storage`);
   await page.waitForFunction(() => document.querySelector('[data-storage-error]')?.textContent.includes('Try Refresh'));
   assert.equal(await page.locator('[data-storage-devices]').getAttribute('aria-busy'), 'false');
   assert.equal(await page.locator('[data-storage-save]').isDisabled(), true);

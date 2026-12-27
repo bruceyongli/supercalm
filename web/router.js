@@ -72,7 +72,11 @@ async function render() {
   try { current?.teardown?.(); } catch (e) { console.error('view teardown error:', e); }
   current = null; currentRoute = null;
   const host = view();
-  if (host) host.innerHTML = '<div class="view-loading"></div>';
+  if (host) {
+    host.dataset.route = r.nav;
+    host.scrollTop = 0;
+    host.innerHTML = '<div class="view-loading"></div>';
+  }
   let mod;
   try { mod = await r.load(); } catch (e) {
     if (token === navToken && host) host.innerHTML = `<div class="dk-allclear">Failed to load view: ${e.message || e}</div>`;
@@ -115,6 +119,7 @@ document.addEventListener('click', (e) => {
   const href = a.getAttribute('href');
   if (!href) return;
   if (href.startsWith('#')) {
+    if (a.closest('.sys') && document.getElementById(href.slice(1))?.hasAttribute('data-panel')) return;
     // In-page anchor. The browser CANNOT be left to handle this: the app ships <base href="/aios/">,
     // so a bare "#x" resolves against the BASE and really navigates to /aios/#x — the dashboard
     // (observed: the settings sub-nav "redirected home"). Scroll in place instead.

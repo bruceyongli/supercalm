@@ -94,9 +94,9 @@ export function mountExecutionSettings(host) {
       if (added?.online) note.textContent = added.label + ' is connected and ready for new sessions.';
       else if (added?.error) note.textContent = added.label + ' is registered but offline. Check that the Mac is awake and SSH is reachable.';
       list.innerHTML = `<div class="ob-card"><p>Code, Git, dependencies, builds and live conversations stay on the executing Mac’s SSD. Spark is for archives.</p>
-        ${(data.devices || []).map(d => `<div data-execution-device="${esc(d.id)}" style="display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--border,#333)">
-          <b>${esc(d.label)}</b><span>${d.online ? 'Connected' : !d.checked_at && !d.error ? 'Connecting…' : 'Offline · sessions preserved'}</span>
-          <small style="opacity:.7">${d.local ? 'Controller · existing sessions' : `Local SSD ${gib(d.health?.disk?.available_bytes)} free · ${esc(d.health?.host?.cores || '—')} cores · v${esc(d.health?.version || '—')}${d.default ? ' · default' : ''}`}</small>
+        ${(data.devices || []).map(d => `<div data-execution-device="${esc(d.id)}" class="ob-row">
+          <b>${esc(d.label)}</b><span class="${d.online ? 'health-ok' : 'health-info'}">${d.online ? 'Connected' : !d.checked_at && !d.error ? 'Connecting…' : 'Offline · sessions preserved'}</span>
+          <small class="ob-fine">${d.local ? 'Controller · existing sessions' : `Local SSD ${gib(d.health?.disk?.available_bytes)} free · ${esc(d.health?.host?.cores || '—')} cores · v${esc(d.health?.version || '—')}${d.default ? ' · default' : ''}`}</small>
         </div>`).join('')}
         <p class="dk-hint">Choose a device in New session. For an existing paused session, open ••• → Move to device.</p></div>`;
     } catch (e) { if (!stopped && ticket === refreshId) list.textContent = 'Device list unavailable: ' + e.message; }

@@ -1,10 +1,20 @@
 import { OmniASR } from './vendor/omni/omni-asr.mjs';
 
+import { joinSpeech } from './common.js';
+
+export function speechDocument(text, segments) {
+  // The gateway mirrors the SDK's blank-line separators. Retain a deliberately
+  // structured edit (including line breaks inside a single segment).
+  if (segments.length < 2) return text;
+  const parts = text.split(/\r?\n[ \t]*\r?\n/);
+  return parts.length > 1 && parts.length <= segments.length ? joinSpeech(parts) : text;
+}
+
 // Revisions are display-only. Keep them out of the editable/submittable input.
 export function dictationPreview(asr, update) {
   const edits = new Map();
   return event => {
-    if (event?.event === 'document_final') return update(event.text);
+    if (event?.event === 'document_final') return update(speechDocument(event.text, asr.segments));
     if (event) {
       const id = event.segment_id;
       if (!Number.isInteger(id) || id < 0 || id > asr.segments.length
@@ -12,7 +22,7 @@ export function dictationPreview(asr, update) {
       edits.set(id, event);
     }
     const segments = [...asr.segments, asr.draft];
-    update(segments.map((text, id) => edits.get(id)?.text ?? text).filter(Boolean).join('\n\n'));
+    update(joinSpeech(segments.map((text, id) => edits.get(id)?.text ?? text)));
   };
 }
 
@@ -29,12 +39,12 @@ export async function openDictation({ processing, agent, query, langs, signal, p
   signal.addEventListener('abort', () => void asr.stop(), { once: true });
   await asr.listen();
   signal.throwIfAborted();
-  asr.done.catch(error => { if (!signal.aborted) interrupted(error, asr.confirmedText); });
+  asr.done.catch(error => { if (!signal.aborted) interrupted(error, joinSpeech(asr.segments)); });
   asr.media?.getAudioTracks()[0]?.addEventListener('ended', () => {
     if (!asr.settled && !asr.finishing) asr.fail(Error('Microphone disconnected'));
   }, { once: true });
   return async () => {
     const done = await asr.finish();
-    return { text: done.aios_rejected ? '' : done.text, rejected: done.aios_rejected, raw_text: asr.confirmedText };
+    return { text: done.aios_rejected ? '' : speechDocument(done.text, asr.segments), rejected: done.aios_rejected, raw_text: asr.confirmedText };
   };
 }

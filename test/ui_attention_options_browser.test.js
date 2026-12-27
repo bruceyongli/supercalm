@@ -225,6 +225,19 @@ try {
   assert.deepEqual(await page.locator('[data-dk-sessions] [data-dk-sess]').evaluateAll((rows) => rows.map((row) => row.dataset.sid)), initialOrder,
     'activity updates do not reshuffle the sidebar');
 
+  const mark = id => page.locator(`[data-dk-sess][data-sid="${id}"] .dk-dot`);
+  assert.equal(await mark('s_done').getAttribute('data-indicator'), 'review');
+  assert.equal(await mark('s_reply').getAttribute('data-indicator'), 'action');
+  const decision = mark('s_opt');
+  assert.equal(await decision.getAttribute('data-indicator'), 'decision');
+  assert.match(await decision.getAttribute('aria-label'), /Needs your decision/);
+  const motion = () => decision.evaluate(el => getComputedStyle(el, '::after').animationName);
+  assert.equal(await motion(), 'rail-request');
+  assert.equal(await mark('s_done').evaluate(el => getComputedStyle(el, '::after').animationName), 'none');
+  await page.emulateMedia({ reducedMotion:'reduce' });
+  assert.equal(await motion(), 'none');
+  assert.equal(await decision.evaluate(el => getComputedStyle(el, '::before').content), '"!"');
+  await page.emulateMedia({ reducedMotion:'no-preference' });
   const workingDot = page.locator('[data-dk-sess][data-sid="s_work"] .dk-dot');
   const dotStyle = await workingDot.evaluate((dot) => {
     const style = getComputedStyle(dot);
@@ -311,6 +324,23 @@ try {
     assert.equal(await recent.evaluate((el) => getComputedStyle(el).display), 'grid', `${relative}: open disclosure renders its rows`);
     await toggle.click();
     assert.equal(await recent.evaluate((el) => getComputedStyle(el).display), 'none', `${relative}: closing the disclosure removes it from layout`);
+    await usage.locator('#u-group').selectOption('project');
+    assert.match(await usage.locator('#by-model').innerText(), /test-project/);
+    await usage.route('**/api/product/health*', route => route.fulfill({ json: {
+      auth: {mode:'cli'}, graphs: Array.from({length:60}, (_,i) => ({name:'Project ' + i,project_id:'p'+i,status:'ready'}))
+    }}));
+    await usage.goto(base + 'health#health-graphs', {waitUntil:'domcontentloaded'});
+    await usage.locator('[data-graphs] tbody tr').last().waitFor();
+    const side = usage.locator('#dk-side');
+    const rail = await side.boundingBox();
+    await usage.mouse.move(900, 600);
+    await usage.mouse.wheel(0, 1800);
+    await usage.waitForFunction(() => document.querySelector('#view').scrollTop > 500);
+    assert.deepEqual(await side.boundingBox(), rail);
+    assert.equal(await usage.evaluate(() => window.scrollY), 0);
+    assert.equal((await usage.locator('.sys-top').boundingBox()).y, 0);
+    await usage.locator('.sys-nav a[href="#health-root"]').click();
+    assert.equal(await usage.locator('#view').evaluate(el => el.scrollTop), 0);
     await usage.close();
   }
 
@@ -407,6 +437,32 @@ try {
   await phone.waitForFunction(() => window.__voiceAlerts.some((message) => message.includes('Transcription failed')));
   assert.equal(await phone.locator('#reply').inputValue(), 'Keep this typed draft exactly.',
     'failed phone dictation restores the exact pre-recording draft');
+
+  await phone.evaluate(() => {
+    window.SpeechRecognition = class {
+      start() {
+        this.onstart();
+        this.onresult({ results: [[{transcript:'就是命'}], [{transcript:'令。'}]] });
+      }
+      stop() {}
+      abort() {}
+    };
+  });
+  const reply = phone.locator('#reply');
+  await reply.fill('第一行\n之前之后');
+  await reply.evaluate(field => field.setSelectionRange(6, 6));
+  await phone.route('**/api/transcribe*', route => route.fulfill({json: {text:'就是命\n\n令。'}}));
+  await phone.locator('#mic').click();
+  const preview = phone.locator('#message-box #dictation-preview');
+  await preview.waitFor();
+  assert.equal(await preview.textContent(), '第一行\n之前就是命令。之后');
+  assert.equal(await reply.inputValue(), '第一行\n之前之后');
+  assert.equal(await phone.locator('#send').isDisabled(), true);
+  await phone.screenshot({path: join(outDir, 'phone-speech-preview.png')});
+  await phone.locator('#mic').click();
+  await preview.waitFor({state:'hidden'});
+  assert.equal(await reply.inputValue(), '第一行\n之前就是命令。之后');
+  assert.ok(await phone.locator('#send').isEnabled());
 
   // The optimistic echo clears the editor before the POST (and any Terminal retry) completes.
   const waitForPhoneDelivery = () => phone.waitForFunction(() =>

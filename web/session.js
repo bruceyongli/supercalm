@@ -182,6 +182,7 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
           </div>
           <div class="attachment-list" id="attachments" hidden></div>
           <textarea id="reply" rows="1" aria-label="Message" placeholder="Ask a follow-up or type / for templates…"></textarea>
+          <div id="dictation-preview" hidden></div>
           <div class="composer-notice" id="composer-notice" role="status" aria-live="polite" hidden></div>
           <div class="composer-bottom">
             <div class="composer-options">
@@ -202,7 +203,7 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
               <button class="btn ghost icon-btn attach-btn attach-mobile" id="attach" type="button" aria-label="Attach files/images">+</button>
               <button class="composer-settings-toggle" id="composer-settings-toggle" type="button" aria-expanded="false" aria-label="Run settings" aria-controls="composer-settings-popover">${glyph('shield')}<span>Loading…</span>${glyph('down')}</button>
               <span class="composer-action-spacer"></span>
-              <span class="mic-status" id="mic-status"></span>
+              <span class="mic-status" id="mic-status" role="status"></span>
               <button class="btn mic" id="mic" type="button" aria-label="Dictate"></button>
               <button class="btn ghost send-btn" id="send" type="button" aria-label="Send">↑</button>
             </div>
@@ -3262,6 +3263,7 @@ const micBtn = $('#mic');
 const attachBtns = [...document.querySelectorAll('.attach-btn')];
 const fileInput = $('#file-input');
 const messageBox = $('#message-box');
+const speechPreview = $('#dictation-preview');
 const quote = installQuote($('#composer-quote'), id, reply);
 const attachmentBox = $('#attachments');
 const MAX_ATTACHMENTS = 20;
@@ -3428,7 +3430,7 @@ function uploadsPending() {
 }
 
 function updateSendState() {
-  sendBtn.disabled = sendInFlight || uploadsPending() || (!reply.value.trim() && !readyAttachments().length);
+  sendBtn.disabled = !!messageBox.dataset.dictating || sendInFlight || uploadsPending() || (!reply.value.trim() && !readyAttachments().length);
 }
 
 function replyHeightCap() {
@@ -3444,16 +3446,18 @@ function updatePopoverSpace() {
 }
 
 function autoExpandReply() {
-  reply.style.height = 'auto';
+  const field = speechPreview.hidden ? reply : speechPreview;
+  field.style.height = 'auto';
   // Grow until the composer has used a useful share of the viewport, then scroll the text itself.
   // Unbounded growth pushed the action row (including Send) below the iPhone viewport.
   messageBox.classList.remove('long-draft');
-  reply.style.overflowY = 'hidden';
-  if (reply.value && (reply.value.includes('\n') || reply.scrollHeight > 36)) messageBox.classList.add('long-draft');
-  const desired = reply.value ? Math.max(34, reply.scrollHeight) : 34;
+  field.style.overflowY = 'hidden';
+  const text = speechPreview.hidden ? reply.value : speechPreview.textContent;
+  if (text && (text.includes('\n') || field.scrollHeight > 36)) messageBox.classList.add('long-draft');
+  const desired = text ? Math.max(34, field.scrollHeight) : 34;
   const cap = replyHeightCap();
-  reply.style.height = Math.min(desired, cap) + 'px';
-  reply.style.overflowY = desired > cap ? 'auto' : 'hidden';
+  field.style.height = Math.min(desired, cap) + 'px';
+  field.style.overflowY = desired > cap ? 'auto' : 'hidden';
   updatePopoverSpace();
   updateSendState();
   clearTimeout(rzTimer);
@@ -3987,7 +3991,7 @@ window.addEventListener('aios:story-action', ({detail}) => {
 async function sendInput({ resend } = {}) {
   // Button disabled alone is not a lock: keyboard sends bypass it, and input/viewport/upload
   // updates used to re-enable it during delivery. Claim synchronously before doing any async work.
-  if (sendInFlight) return;
+  if (sendInFlight || messageBox.dataset.dictating) return;
   const draftAtSend = reply.value;
   // Sending recalled text is an explicit choice. Make it the live draft before taking the snapshot.
   if (!resend && histIdx !== null) {
@@ -4477,7 +4481,35 @@ installSessionViewportSync({
   },
 });
 compactComposerQuery.addEventListener?.('change', syncReplyPlaceholder, { signal: _sig });
+// Render tentative words in the same grid cell. The real textarea remains
+// the sole source for keyboard edits, draft persistence and delivery.
+function hideDictationPreview() {
+  speechPreview.hidden = true;
+  speechPreview.replaceChildren();
+  autoExpandReply();
+}
+speechPreview.onclick = () => { hideDictationPreview(); reply.focus(); };
 wireMic(micBtn, reply, $('#mic-status'), {
+  inline(phase, preview) {
+    if (phase === 'idle') {
+      delete messageBox.dataset.dictating;
+      if (!speechPreview.hidden) hideDictationPreview();
+    } else {
+      // Safari may leave the textarea focused when the microphone is tapped.
+      if (phase === 'starting') reply.blur();
+      messageBox.dataset.dictating = phase;
+      if (preview && !reply.matches(':focus')) {
+        if (!preview.spoken) return hideDictationPreview();
+        const spoken = document.createElement('span');
+        spoken.textContent = preview.spoken;
+        speechPreview.replaceChildren(preview.before, spoken, preview.after);
+        speechPreview.hidden = false;
+        autoExpandReply();
+        speechPreview.scrollTop = spoken.offsetTop + spoken.offsetHeight - speechPreview.clientHeight + 6;
+      }
+    }
+    updateSendState();
+  },
   signal: _sig,
   hint: () => latestSessionInfo?.tool,
   stt: () => `&session=${encodeURIComponent(id)}`, // ground STT in THIS session's task/project context

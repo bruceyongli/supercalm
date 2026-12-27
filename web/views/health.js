@@ -1,214 +1,154 @@
-// SPA health view. Mounts into #view; renders the system-health dashboard from /api/product/health and
-// re-polls every 30s. Faithful port of the standalone health.js — the module-top `root`/`pill` binds are
-// moved into init() so they resolve against the freshly-rendered markup, and the 30s setInterval is
-// captured in a module var and cleared in teardown() so leaving the view leaks no timer.
-// View contract: export init(host, params) + teardown().
 import { api, escapeHtml } from '../common.js';
 import { mountHealthStorage } from '../health-storage.js';
 import { mountHealthResources } from '../health-resources.js';
+import { systemPanels } from '../system-panels.js';
 
-const HEALTH_CSS = `
-      /* width:100% — the generic \`main { margin: 0 auto }\` disables flex-stretch sizing inside the SPA
-         #view (auto cross-axis margins), so without it the wrap sizes to its widest table's max-content
-         and the whole page clips at a phone's right edge. */
-      .health-wrap { width: 100%; max-width: 1180px; margin: 0 auto; padding: 14px; box-sizing:border-box; }
-      .health-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
-      .health-card { border: 1px solid #232c38; border-radius: 8px; padding: 13px; background: #10151d; min-height: 92px; }
-      .health-card h2 { margin: 0 0 10px; font-size: 12px; color: #8a95a5; text-transform: uppercase; letter-spacing: 0.08em; }
-      .health-num { font-size: 30px; font-weight: 800; color: #e2e8f1; line-height: 1; }
-      .health-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid #202a35; }
-      .health-row:first-child { border-top: 0; }
-      .health-meta { color: #8a95a5; font-size: 12px; overflow-wrap:anywhere; }
-      .health-ok { color: #4ecb6c; }
-      .health-warn { color: #f2554d; }
-      .health-info { color: #e2b23e; }
-      .health-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-      .health-table th, .health-table td { border-top: 1px solid #202a35; text-align: left; padding: 8px 6px; vertical-align: top; }
-      .health-table th { color: #8a95a5; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
-      .health-section { border: 1px solid #232c38; border-radius: 8px; background: #10151d; padding: 13px; margin: 10px 0; overflow-x:auto; }
-      .health-section h2 { margin: 0 0 8px; font-size: 14px; }
-      /* design's notice bar (replaces the "Issues" section): a subtle bordered callout with an area
-         chip + message + optional re-index action, shown only when there are live issues. */
-      .health-notice { display: flex; align-items: center; gap: 12px; border: 1px solid #3c3620; background: #14130d; border-radius: 8px; padding: 11px 13px; margin: 10px 0; }
-      .health-notice.warn { border-color: #4a2622; background: #171010; }
-      .health-notice .n-chip { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #e2b23e; border: 1px solid #4a3f22; background: #221d10; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
-      .health-notice.warn .n-chip { color: #f2554d; border-color: #4a2622; background: #221110; }
-      .health-notice .n-msg { flex: 1; min-width: 0; color: #e2e8f1; font-size: 13px; }
-      .health-notice button { background: #10151d; border: 1px solid #232c38; color: #e2e8f1; border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
-      .health-notice button:hover { border-color: #58a6ff; }
-      .health-notice button:disabled { opacity: 0.6; cursor: default; }
-      .storage-heading, .storage-capacity, .storage-controls { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
-      .storage-heading h2 { flex:1; }
-      .storage-section button, .storage-section select, .storage-confirm button { font:inherit; padding:8px; border:1px solid #364152; border-radius:6px; background:#151c27; color:#e2e8f1; }
-      .storage-section button:disabled, .storage-confirm button:disabled { opacity:.5; }
-      .storage-controls label { display:flex; gap:6px; align-items:center; min-width:0; }
-      .storage-controls select { max-width:100%; min-width:0; }
-      .storage-section details { margin:10px 0; }
-      .storage-section summary { cursor:pointer; }
-      .storage-path { overflow-wrap:anywhere; font-size:12px; margin:6px 0; }
-      .storage-confirm { color:#e2e8f1; background:#10151d; border:1px solid #364152; border-radius:10px; width:min(620px,calc(100vw - 32px)); max-height:85dvh; padding:18px; overflow:auto; box-sizing:border-box; }
-      .storage-confirm::backdrop { background:#000a; }
-      .storage-confirm-paths { max-height:35dvh; overflow:auto; margin:12px 0; }
-      .storage-confirm-actions { display:flex; justify-content:flex-end; gap:10px; margin-top:16px; }
-      .storage-table td:nth-child(n+3) { white-space:nowrap; }
-      .storage-table input { width:20px; height:20px; }
-      .storage-section .health-row a { min-width:0; overflow-wrap:anywhere; }
-      .resource-table { table-layout:fixed; }
-      .resource-table th:first-child { width:54%; }
-      .resource-with-disk th:first-child { width:42%; }
-      .resource-table td { overflow-wrap:anywhere; }
-      .resource-table details { font-size:11px; }
-      [data-resource-disk] { margin-top:14px; padding-top:12px; border-top:1px solid #202a35; }
-      .resource-disk-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:12px; }
-      .resource-disk-meter { display:block; width:100%; height:8px; margin:8px 0; accent-color:#8191a7; }
-      .resource-disk-meter::-webkit-meter-bar { background:#202a35; border:0; border-radius:8px; }
-      .resource-disk-meter::-webkit-meter-optimum-value { background:#8191a7; }
-      .resource-disk-meter::-webkit-meter-suboptimum-value { background:#c4a66a; }
-      .resource-disk-meter::-webkit-meter-even-less-good-value { background:#ce7e74; }
-      @media (max-width: 800px) {
-        .health-grid { grid-template-columns: 1fr; }
-        /* phones: wide tables scroll inside their section; the notice's re-index action wraps under
-           the message instead of running off-screen */
-        .health-notice { flex-wrap: wrap; }
-        .health-row { flex-wrap: wrap; }
-      }
-`;
+const esc = value => escapeHtml(String(value ?? ''));
+let dispose;
 
-let host = null;
-let root = null;
-let pill = null;
-let timer = null;
-let stopStorage = null;
-let stopResources = null;
-
-const esc = (s) => escapeHtml(String(s ?? ''));
-
-function fmtAge(ts) {
-  if (!ts) return 'never';
-  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (s < 60) return `${s}s ago`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
-}
-
-function statusText(h) {
-  if (!h.auth) return { cls: 'health-warn', text: 'Auth unavailable' };
-  if (h.issues?.some((i) => i.severity === 'warn')) return { cls: 'health-warn', text: 'Needs attention' };
-  if (h.issues?.length) return { cls: 'health-info', text: 'Notice' };
-  return { cls: 'health-ok', text: 'Healthy' };
-}
-
-// Design's notice bars (yellow/red callout with an area chip + message + optional re-index),
-// shown only when there are live issues — replaces the old always-present "Issues" section.
-function renderNotices(issues = [], graphs = []) {
-  if (!issues.length) return '';
-  const canReindex = graphs.some((g) => g.stale && g.project_id);
-  return issues.map((i) => `
-    <div class="health-notice${i.severity === 'warn' ? ' warn' : ''}">
-      <span class="n-chip">${esc(i.area)}</span>
-      <span class="n-msg">${esc(i.message)}</span>
-      ${i.area === 'graph' && canReindex ? '<button data-reindex>re-index</button>' : ''}
-    </div>`).join('');
+function age(seconds) {
+  if (seconds < 60) return Math.floor(seconds) + 's';
+  if (seconds < 3600) return Math.floor(seconds / 60) + 'm';
+  if (seconds < 86400) return Math.floor(seconds / 3600) + 'h';
+  return Math.floor(seconds / 86400) + 'd';
 }
 
 function renderAuth(auth, error) {
-  if (!auth) return `<div class="health-row"><span class="health-warn">auth</span><span>${esc(error || 'unavailable')}</span></div>`;
+  if (!auth) return `<p class="health-warn">${esc(error || 'Sign-in status unavailable')}</p>`;
   return [
     `<div class="health-row"><span>Mode</span><b>${esc(auth.mode)}${auth.proxyUp ? ' · proxy up' : ''}</b></div>`,
-    ...(auth.providers || []).map((p) => {
+    ...(auth.providers || []).map(p => {
       const ok = p.loggedIn || (p.id === 'antigravity' && (p.proxyLoggedIn || p.cliLoggedIn));
-      return `<div class="health-row"><span>${esc(p.label || p.id)}</span><span class="${ok ? 'health-ok' : 'health-warn'}">${ok ? 'logged in' : 'missing'}${p.expiresInSec ? ` · ${Math.round(p.expiresInSec / 3600)}h` : ''}</span></div>`;
+      return `<div class="health-row"><span>${esc(p.label || p.id)}</span><span class="${ok ? 'health-ok' : 'health-warn'}">${ok ? 'Signed in' : 'Missing'}${p.expiresInSec ? ' · ' + age(p.expiresInSec) + ' left' : ''}</span></div>`;
     }),
   ].join('');
 }
 
-function renderGraphs(graphs = []) {
-  const rows = graphs.slice(0, 12).map((g) => `
-    <tr>
-      <td><b>${esc(g.name)}</b><div class="health-meta">${esc(g.path)}</div></td>
-      <td class="${g.ok ? 'health-ok' : 'health-warn'}">${esc(g.status)}</td>
-      <td>${g.stale ? `<span class="health-info">${esc((g.stale_reasons || []).join(', ') || 'stale')}</span>` : '<span class="health-ok">fresh</span>'}</td>
-      <td>${fmtAge(g.indexed_at)}</td>
-      <td>${Object.entries(g.counts || {}).slice(0, 5).map(([k, v]) => `${esc(k)}=${esc(v)}`).join(' · ') || '—'}</td>
-    </tr>`).join('');
-  return `<table class="health-table"><thead><tr><th>Project</th><th>Status</th><th>Freshness</th><th>Indexed</th><th>Counts</th></tr></thead><tbody>${rows}</tbody></table>`;
-}
-
-function render(h) {
-  if (!root || !pill) return;
-  const st = statusText(h);
-  pill.textContent = st.text;
-  pill.className = 'pill ' + (st.cls === 'health-ok' ? 'go' : st.cls === 'health-warn' ? 'warn' : '');
-  const s = h.sessions || {};
-  root.innerHTML = `
-    <section class="health-grid">
-      <div class="health-card"><h2>Version</h2><div class="health-num">${esc(h.version)}</div><div class="health-meta">uptime ${esc(h.uptime_sec)}s</div></div>
-      <div class="health-card"><h2>Live Sessions</h2><div class="health-num">${esc(s.live || 0)}</div><div class="health-meta">${esc(s.waiting || 0)} waiting · ${esc(s.working || 0)} working · ${esc(s.exited || 0)} exited</div></div>
-      <div class="health-card"><h2>Projects</h2><div class="health-num">${esc(h.projects?.total || 0)}</div><div class="health-meta">${esc((h.graphs || []).filter((g) => g.ok).length)} graph indexes ready</div></div>
+export function init(host) {
+  host.innerHTML = `<div class="sys health-wrap">
+    <div class="sys-top">
+      <div class="sys-heading"><h1>Health</h1><span id="health-pill" role="status">Checking…</span>
+        <button type="button" data-health-refresh>Refresh</button></div>
+      <nav class="sys-nav" aria-label="Health section"></nav>
+    </div>
+    <section id="health-root" data-panel="Overview">
+      <div data-notices></div>
+      <div class="health-grid" data-stats>Loading health…</div>
+      <div class="health-columns">
+        <section class="health-section"><div class="sys-line"><h2>Host resources</h2><a href="#health-resources">Sessions →</a></div>
+          <div data-host-summary>Measuring resources…</div>
+        </section>
+        <section class="health-section"><div class="sys-line"><h2>Authentication</h2><a href="settings#st-agents">Sign-in →</a></div><div data-auth></div></section>
+      </div>
     </section>
-    ${renderNotices(h.issues || [], h.graphs || [])}
-    <section class="health-section"><h2>Auth</h2>${renderAuth(h.auth, h.auth_error)}</section>
-    <section class="health-section"><h2>Project Graphs</h2>${renderGraphs(h.graphs || [])}</section>
-  `;
-  // Wire the design's re-index action: rebuild every stale project graph, then refresh.
-  root.querySelectorAll('[data-reindex]').forEach((btn) => btn.addEventListener('click', async () => {
-    btn.disabled = true;
-    btn.textContent = 're-indexing…';
-    const stale = (h.graphs || []).filter((g) => g.stale && g.project_id);
-    await Promise.all(stale.map((g) => api(`api/project/${g.project_id}/graph/rebuild`, { method: 'POST' }).catch(() => {})));
+    <section id="health-resources" data-panel="Resources"></section>
+    <section id="health-storage" data-panel="Storage &amp; cleanup"></section>
+    <section id="health-graphs" data-panel="Project graphs">
+      <div class="sys-line"><h2>Project graphs</h2><input type="search" placeholder="Find a project" aria-label="Find a project" data-graph-search>
+        <label><input type="checkbox" data-stale> Stale only</label></div>
+      <div data-graphs></div>
+    </section>
+    <div role="status" data-health-note></div>
+  </div>`;
+  const page = host.querySelector('.health-wrap');
+  const $ = selector => page.querySelector(selector);
+  const pill = $('#health-pill'), refresh = $('[data-health-refresh]');
+  const query = $('[data-graph-search]'), stale = $('[data-stale]');
+  let graphs = [], stopped = false, working = false, stopStorage, active;
+  function renderGraphs() {
+    const term = query.value.trim().toLowerCase();
+    const rows = graphs.filter(g => (!stale.checked || g.stale) &&
+      (g.name + ' ' + g.path).toLowerCase().includes(term)).sort((a,b) => Number(!!b.stale) - Number(!!a.stale));
+    $('[data-graphs]').innerHTML = rows.length ? `<div class="sys-table"><table class="health-table">
+      <thead><tr><th>Project</th><th>Status</th><th>Freshness</th><th>Indexed</th></tr></thead>
+      <tbody>${rows.map(g => `<tr><td><a href="projects?project=${encodeURIComponent(g.project_id)}">${esc(g.name)}</a>
+        <details><summary class="health-meta">Path &amp; counts</summary><div class="health-meta">${esc(g.path)}<br>
+        ${Object.entries(g.counts || {}).map(([k,v]) => esc(k) + ' ' + esc(v)).join(' · ')}</div></details></td>
+        <td class="${g.ok ? 'health-ok' : 'health-warn'}">${esc(g.status)}</td>
+        <td class="${g.stale ? 'health-info' : 'health-ok'}">${g.stale ? esc(g.stale_reasons?.join(', ') || 'Stale') : g.ok ? 'Fresh' : '—'}</td>
+        <td>${g.indexed_at ? age((Date.now()-g.indexed_at)/1000) + ' ago' : 'Never'}</td></tr>`).join('')}</tbody></table></div>`
+      : '<p class="empty">No matching projects.</p>';
+  }
+  query.oninput = stale.onchange = renderGraphs;
+
+  let health, pressure;
+  function showStatus() {
+    if (!health) return;
+    const issues = health.issues || [];
+    const warn = !health.auth || pressure === 'critical' || issues.some(i => i.severity === 'warn');
+    const notice = issues.length || pressure === 'warning';
+    pill.className = warn ? 'health-warn' : notice ? 'health-info' : 'health-ok';
+    pill.textContent = !health.auth ? 'Auth unavailable' : warn ? 'Needs attention' : notice ? 'Notice' : 'Healthy';
+  }
+
+  function render(h) {
+    const issues = h.issues || [], s = h.sessions || {};
+    health = h;
+    showStatus();
+    const next = h.graphs || [];
+    if (JSON.stringify(graphs) !== JSON.stringify(next) || !$('[data-graphs]').childElementCount) {
+      graphs = next;
+      renderGraphs();
+    }
+    const staleCount = graphs.filter(g => g.stale && g.project_id).length;
+    $('[data-notices]').innerHTML = issues.map(i => `<div class="health-notice ${i.severity === 'warn' ? 'warn' : ''}">
+      <b>${esc(i.area)}</b><span>${esc(i.message)}</span></div>`).join('') +
+      (staleCount ? `<div class="sys-line graph-repair"><a href="#health-graphs">${staleCount} stale graph${staleCount > 1 ? 's' : ''} →</a><button data-reindex>Re-index stale graphs</button></div>` : '');
+    $('[data-stats]').innerHTML = `
+      <a href="#health-resources"><span>Live sessions</span><strong>${esc(s.live || 0)}</strong><small>${esc(s.working || 0)} working · ${esc(s.waiting || 0)} waiting · ${esc(s.exited || 0)} exited</small></a>
+      <a href="#health-graphs"><span>Projects</span><strong>${esc(h.projects?.total || 0)}</strong><small>${graphs.filter(g => g.ok).length} graphs ready</small></a>
+      <div><span>Version</span><strong>${esc(h.version)}</strong><small>Uptime ${age(h.uptime_sec || 0)}</small></div>`;
+    $('[data-auth]').innerHTML = renderAuth(h.auth, h.auth_error);
+  }
+
+  async function load(force = false) {
+    if (stopped || working) return;
+    refresh.disabled = true;
+    working = true;
+    try {
+      const data = await api('api/product/health' + (force ? '?fresh=1' : ''));
+      if (stopped) return;
+      render(data);
+      $('[data-health-note]').textContent = '';
+    } catch (e) {
+      health = null;
+      pill.textContent = 'Unavailable';
+      pill.className = 'health-warn';
+      $('[data-health-note]').textContent = 'Health check failed. ' + e.message;
+    } finally { working = false; refresh.disabled = false; }
+  }
+
+  $('[data-notices]').onclick = async e => {
+    const btn = e.target.closest('[data-reindex]');
+    if (!btn || working) return;
+    working = true;
+    refresh.disabled = btn.disabled = true;
+    btn.textContent = 'Re-indexing…';
+    const results = await Promise.allSettled(graphs.filter(g => g.stale && g.project_id).map(g =>
+      api('api/project/' + encodeURIComponent(g.project_id) + '/graph/rebuild', { method:'POST' })));
+    working = false;
+    await load(true);
+    if (results.some(r => r.status === 'rejected')) $('[data-health-note]').textContent = 'Some graphs could not be rebuilt. Check Project graphs.';
+  };
+  refresh.onclick = () => {
     load(true);
-  }));
-}
-
-async function load(force = false) {
-  if (!root || !pill) return;
-  try {
-    const data = await api(`api/product/health${force ? '?fresh=1' : ''}`);
-    if (!root || !pill) return; // torn down mid-fetch → sentinels nulled by teardown()
-    render(data);
-  } catch (e) {
-    if (!root || !pill) return;
-    pill.textContent = 'Error';
-    pill.className = 'pill out';
-    root.innerHTML = `<div class="empty">Health failed: ${esc(e.message)}</div>`;
-  }
-}
-
-export function init(el) {
-  host = el;
-  if (!document.getElementById('view-health-css')) {
-    const st = document.createElement('style');
-    st.id = 'view-health-css';
-    st.textContent = HEALTH_CSS;
-    document.head.appendChild(st);
-  }
-  host.innerHTML = `
-    <header>
-      <div class="brand"><a href=".">←</a> <h1>Health</h1></div>
-      <div class="spacer"></div>
-      <span class="pill" id="health-pill">…</span>
-    </header>
-    <div class="health-wrap" id="health-resources"></div>
-    <main class="health-wrap" id="health-root">
-      <div class="empty">Loading health…</div>
-    </main><div class="health-wrap" id="health-storage"></div>`;
-  if (new URLSearchParams(location.search).has('scratch'))
-    host.querySelector('#health-resources').before(host.querySelector('#health-storage'));
-  root = host.querySelector('#health-root');
-  pill = host.querySelector('#health-pill');
+    if (active.id === 'health-root') $('[data-resource-refresh]').click();
+  };
+  const stopResources = mountHealthResources($('#health-resources'), $('[data-host-summary]'), level => {
+    pressure = level;
+    showStatus();
+  });
+  systemPanels(page, {
+    initial: new URLSearchParams(location.search).has('scratch') ? 'health-storage' : '',
+    onSelect(panel) {
+      active = panel;
+      refresh.hidden = ['health-storage','health-resources'].includes(panel.id);
+      if (panel.id === 'health-storage' && !stopStorage) stopStorage = mountHealthStorage(panel);
+    },
+  });
   load();
-  stopResources = mountHealthResources(host.querySelector('#health-resources'));
-  stopStorage = mountHealthStorage(host.querySelector('#health-storage'));
-  timer = setInterval(load, 30000);
+  const timer = setInterval(() => { if (!document.hidden) load(); }, 30000);
+  dispose = () => { stopped = true; clearInterval(timer); stopResources(); stopStorage?.(); };
 }
 
-export function teardown() {
-  stopResources?.(); stopResources = null;
-  stopStorage?.(); stopStorage = null;
-  if (timer) clearInterval(timer);
-  timer = null;
-  host = null;
-  root = null;
-  pill = null;
-}
+export function teardown() { dispose?.(); dispose = null; }

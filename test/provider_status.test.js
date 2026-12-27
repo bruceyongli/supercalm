@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { sessionsByStatus } from '../web/session-indicator.js';
 import { detectProviderIssue, providerIssue, providerIssueMessage } from '../src/provider_status.js';
 import { classify, clearHookState } from '../src/detect_classify.js';
-import { sessionIndicator } from '../web/session-indicator.js';
+import { sessionIndicator, railIndicator } from '../web/session-indicator.js';
 
 const message = 'Selected model is at capacity. Please try a different model.';
 const blocked = { code: 'capacity', phase: 'blocked' };
@@ -78,3 +78,20 @@ for (const status of ['blocked', 'waiting', 'working']) assert.equal(phoneRedire
 assert.equal(phoneRedirect(''), '/aios/phone#home', 'ordinary phone/PWA home still uses the phone inbox');
 assert.equal(phoneRedirect('?status=invalid'), '/aios/phone#home', 'unknown filters do not change phone defaults');
 console.log('provider_status.test ok');
+
+const waiting = {status:'waiting', unread:1};
+for (const [session, kind] of [
+  [{...waiting, category:'decision', unread:0}, 'decision'],
+  [{...waiting, category:'review', stage:'awaiting_approval'}, 'decision'],
+  [{...waiting, category:'review', stage:'blocked'}, 'action'],
+  [{...waiting, category:'action', provider_issue:blocked}, 'blocked'],
+  [{...waiting, category:'action', provider_issue:retrying}, 'retrying'],
+  [{...waiting, category:'decision', dismissed:true}, 'quiet'],
+  [{...waiting, category:'review'}, 'review'],
+  [{...waiting, category:'review', unread:0}, 'quiet'],
+  [{status:'working', pending_input:true}, 'decision'],
+  [{status:'working', category:'decision'}, 'working'],
+  [{status:'starting'}, 'starting'],
+  [{status:'exited', category:'action'}, 'exited'],
+  [{status:'error', category:'decision'}, 'error'],
+]) assert.equal(railIndicator(session).kind, kind);

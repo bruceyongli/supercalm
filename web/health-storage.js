@@ -16,7 +16,8 @@ export function mountHealthStorage(host) {
     <details><summary>Largest sessions (including protected running sessions)</summary><div data-storage-largest></div></details>
     <h3>Stopped-session cleanup</h3>
     <p class="health-meta">This section only cleans stopped sessions. Project source folders are protected. Saved outputs and uploads are kept unless explicitly selected.</p>
-    <div class="storage-controls"><label>Project <select data-storage-project><option value="">All projects</option></select></label>
+    <div class="storage-controls"><label>Session <input type="search" data-storage-find placeholder="Name or ID"></label>
+      <label>Project <select data-storage-project><option value="">All projects</option></select></label>
       <label>Action <select data-storage-mode><option value="disposable">Clean temp files & terminal logs</option>
         <option value="outputs">Also clean outputs, uploads & safe worktrees</option><option value="delete">Delete killed sessions & their AIOS files</option></select></label>
       <button data-storage-select>Select eligible (up to 100)</button><button data-storage-clean disabled>Clean selected (0)</button></div>
@@ -31,6 +32,13 @@ export function mountHealthStorage(host) {
   const clean = host.querySelector('[data-storage-clean]'), refresh = host.querySelector('[data-storage-refresh]');
   const result = host.querySelector('[data-storage-result]'), filter = host.querySelector('[data-storage-project]');
   const more = host.querySelector('[data-storage-more]');
+  const find = host.querySelector('[data-storage-find]');
+  function matches(s) {
+    const term = find.value.trim().toLowerCase();
+    return s.cleanable && (!project || s.project_id === project)
+      && (!term || [s.id, s.title].some(v => v?.toLowerCase().includes(term)))
+      && (mode === 'delete' || (mode === 'disposable' ? s.disposable_bytes : s.bytes) > 0);
+  }
   function allowed(s) { return s.cleanable && (mode !== 'delete' || s.deletable); }
   function updateButton() {
     clean.disabled = busy || !selected.size; clean.textContent = `Clean selected (${selected.size})`;
@@ -41,8 +49,7 @@ export function mountHealthStorage(host) {
   }
   function renderList() {
     if (!data) return;
-    const sessions = (data.sessions || []).filter(s => s.cleanable && (!project || s.project_id === project)
-      && (mode === 'delete' || (mode === 'disposable' ? s.disposable_bytes : s.bytes) > 0));
+    const sessions = (data.sessions || []).filter(matches);
     for (const id of selected) if (!(data.sessions || []).some(s => s.id === id && allowed(s))) selected.delete(id);
     list.innerHTML = sessions.length ? `<table class="health-table storage-table"><thead><tr><th>Select</th><th>Session</th><th>Total occupied</th><th>Temp/logs only</th><th>Saved outputs</th></tr></thead><tbody>${sessions.slice(0, shown).map(s => `<tr>
       <td><input type="checkbox" data-storage-session="${esc(s.id)}" aria-label="Select ${esc(s.title)}" ${selected.has(s.id) ? 'checked' : ''} ${allowed(s) ? '' : 'disabled'}></td>
@@ -107,12 +114,13 @@ export function mountHealthStorage(host) {
     finally { if (!stopped) { refresh.disabled = false; timer = setTimeout(() => load(), data?.state === 'scanning' ? 2000 : 60_000); } }
   }
   refresh.addEventListener('click', () => load(true));
-  filter.addEventListener('change', () => { project = filter.value; shown = 30; renderList(); });
-  host.querySelector('[data-storage-mode]').addEventListener('change', event => { mode = event.target.value; renderList(); });
+  function resetSelection() { selected.clear(); shown = 30; renderList(); }
+  find.oninput = resetSelection;
+  filter.addEventListener('change', () => { project = filter.value; resetSelection(); });
+  host.querySelector('[data-storage-mode]').addEventListener('change', event => { mode = event.target.value; resetSelection(); });
   more.addEventListener('click', () => { shown += 30; renderList(); });
   host.querySelector('[data-storage-select]').addEventListener('click', () => {
-    for (const s of (data?.sessions || []).filter(s => allowed(s) && (!project || s.project_id === project)
-      && (mode === 'delete' || (mode === 'disposable' ? s.disposable_bytes : s.bytes) > 0))) {
+    for (const s of (data?.sessions || []).filter(s => allowed(s) && matches(s))) {
       if (selected.size >= 100) break; selected.add(s.id);
     }
     renderList();

@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright';
 
-const assets = new Map(['views/health.js', 'scratch-review.css', 'health-storage.js', 'scratch-review.js', 'health-resources.js', 'common.js', 'session-indicator.js', 'provider-issue.js', 'markdown-inline.js', 'file-reference.js']
+const assets = new Map(['views/health.js', 'system-panels.js', 'system-pages.css', 'scratch-review.css', 'health-storage.js', 'scratch-review.js', 'health-resources.js', 'common.js', 'session-indicator.js', 'provider-issue.js', 'markdown-inline.js', 'file-reference.js']
   .map(name => [`/${name}`, readFileSync(new URL(`../web/${name}`, import.meta.url))]));
 const component = { label: 'Terminal log', path: '/private/fixture/logs/s_killed.log', exclusive_bytes: 4096, bytes: 4096 };
 const rows = [
@@ -63,7 +63,7 @@ const server = createServer(async (req, res) => {
     return json({ results: [{ id: 's_killed', ok: true }], estimated_bytes: 4096, net_available_change_bytes: -2 * 1024 ** 3,
       capacity_after: { available_bytes: 18 * 1024 ** 3 }, note: 'Confirmed cleanup receipt.' });
   }
-  res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/scratch-review.css"><style>body{margin:0}.shell{display:flex}aside{width:280px;flex-shrink:0}#view{flex:1;min-width:0}main{margin:0 auto}@media(max-width:800px){aside{display:none}}</style><div class="shell"><aside></aside><main id="view"></main></div><script type="module">window.errors=[];addEventListener('unhandledrejection',e=>window.errors.push(String(e.reason)));window.health=await import('/views/health.js');window.health.init(document.querySelector('#view'));</script>`);
+  res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/scratch-review.css"><link rel="stylesheet" href="/system-pages.css"><style>body{margin:0}.shell{display:flex}aside{width:280px;flex-shrink:0}#view{flex:1;min-width:0}main{margin:0 auto}@media(max-width:800px){aside{display:none}}</style><div class="shell"><aside></aside><main id="view"></main></div><script type="module">window.errors=[];addEventListener('unhandledrejection',e=>window.errors.push(String(e.reason)));window.health=await import('/views/health.js');window.health.init(document.querySelector('#view'));</script>`);
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch({ headless: true });
@@ -72,15 +72,23 @@ try {
     const page = await browser.newPage({ viewport });
     scanning = true;
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    async function section(id) {
+      const picker = page.locator('.sys-picker');
+      await picker.waitFor({state:'attached'});
+      if (await picker.isVisible()) await picker.selectOption(id);
+      else await page.locator('.sys-nav [href="#' + id + '"]').click();
+    }
+    await section('health-storage');
     await page.waitForFunction(() => document.querySelector('[data-storage-overview]')?.textContent.includes('stopped-session temp/logs measuring'));
     assert.doesNotMatch(await page.locator('[data-storage-overview]').innerText(), /temp\/logs 0 B/,
       'an unfinished scan never claims zero cleanup bytes');
     scanning = false; await page.locator('[data-storage-refresh]').click();
     await page.waitForSelector('[data-storage-session="s_killed"]');
+    await section('health-resources');
     await page.waitForSelector('[data-resource-group="session:s_running"]');
     assert.match(await page.locator('[data-resource-overview]').innerText(), /swap unknown/);
     assert.match(await page.locator('[data-resource-disk]').innerText(), /70\.0 GiB available \/ 500\.0 GiB/);
-    assert.equal(await page.locator('.resource-disk-meter').getAttribute('value'), '86');
+    assert.equal(await page.locator('[data-resource-disk] .resource-disk-meter').getAttribute('value'), '86');
     assert.match(await page.locator('[data-resource-sessions]').innerText(), /130\.0%[\s\S]*4\.0 GiB footprint/);
     assert.match(await page.locator('[data-resource-sessions]').innerText(), /7\.0 GiB/);
     assert.equal(await page.locator('[data-resource-sessions] script').count(), 0);
@@ -89,6 +97,12 @@ try {
     await page.waitForFunction(() => !document.querySelector('[data-resource-refresh]').disabled);
     assert.equal(await page.locator('[data-resource-group="session:s_running"]').getAttribute('open'), '');
     assert.equal(await page.locator('[data-resource-services]').getAttribute('open'), null);
+    await page.locator('[data-resource-find]').fill('no-such-session');
+    assert.match(await page.locator('[data-resource-sessions]').innerText(), /No matching/);
+    await page.locator('[data-resource-find]').fill('');
+    await page.locator('[data-resource-sort]').selectOption('disk');
+    assert.equal(await page.locator('[data-resource-group="session:s_running"]').getAttribute('open'), '');
+    await section('health-storage');
     assert.match(await page.locator('[data-storage-overview]').innerText(), /11\.0 GiB reusable inside the database, not free disk space/);
     assert.match(await page.locator('[data-storage-overview]').innerText(), /Archive storage: 1\.4 TiB[\s\S]*2\.5 TiB on backing disk[\s\S]*0\/12 registered roots on archive/);
     assert.equal(await page.locator('[data-storage-session="s_running"]').count(), 0);
@@ -108,6 +122,10 @@ try {
     assert.equal(await page.locator('[data-storage-list] details').first().getAttribute('open'), '');
     await page.locator('[data-storage-mode]').selectOption('delete');
     assert.equal(await page.locator('[data-storage-session="s_stopped"]').isDisabled(), true);
+    assert.ok(await page.locator('[data-storage-clean]').isDisabled(), 'changing action clears the previous selection');
+    await page.locator('[data-storage-find]').fill('s_killed');
+    assert.equal(await page.locator('[data-storage-session]').count(), 1);
+    await page.locator('[data-storage-session="s_killed"]').check();
     await page.locator('[data-storage-clean]').click();
     await page.waitForSelector('.storage-confirm[open]');
     assert.equal(await page.locator('[data-confirm]').isDisabled(), true);

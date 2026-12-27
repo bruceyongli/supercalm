@@ -1,7 +1,7 @@
 import { escapeHtml as esc } from './common.js';
 import { sessionFamilies, isLiveSession, needsSessionAttention } from './session-family.js';
 import { splitSessionRecency, SESSION_RECENCY_WINDOW_MS } from './session-recency.js';
-import { sessionIndicator, failedLaunch } from './session-indicator.js';
+import { sessionIndicator, railIndicator, failedLaunch } from './session-indicator.js';
 import { navigate } from './navigation.js';
 
 const EXPANSION_KEY = 'aios.session-groups.v1';
@@ -185,11 +185,20 @@ export function renderGroupedSessionList(container, sessions, {
           const button = node.querySelector(`[data-helper-${type}]`);
           button.textContent = rows.length ? `${rows.length} ${label}` : '';
           button.hidden = !rows.length;
-          if (workspace) button.dataset.count = rows.length;
+          if (workspace) {
+            button.dataset.count = rows.length;
+            // Keep a helper request on its own button, separate from the parent's state.
+            const requests = rows.filter(s => ['decision', 'action'].includes(railIndicator(s).kind));
+            button.toggleAttribute('data-needs-input', requests.length > 0);
+          }
           const showGroup = workspace && rows.length > 1 && onHelperFilter;
           const action = showGroup ? 'Show helpers' : rows.length ? `Open ${rows[0].title || rows[0].id}` : '';
           button.title = workspace && rows.length ? `${type === 'needs' ? 'Needs you' : 'Blocked'} · ${action}` : action;
-          if (workspace) button.setAttribute('aria-label', `${rows.length} ${label} · ${action}`);
+          if (workspace) {
+            const priority = button.hasAttribute('data-needs-input') ? ' · Reply or action needed' : '';
+            button.title += priority;
+            button.setAttribute('aria-label', `${rows.length} ${label}${priority} · ${action}`);
+          }
           button.onclick = event => {
             event.preventDefault(); event.stopPropagation();
             if (showGroup) return onHelperFilter(family.id, type);

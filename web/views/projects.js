@@ -91,14 +91,38 @@ async function catalog(host, force = false) {
   }
   const temporary = graphs.filter(p => p.lifecycle === 'temporary');
   host.innerHTML = `
-    <div class="pj-head"><h1>Projects</h1><button class="pj-primary" data-pj-add>+ Add project</button></div>
+    <div class="pj-head"><h1>Projects</h1><input type="search" data-pj-find placeholder="Find by name or path" aria-label="Find projects"><button class="pj-primary" data-pj-add>+ Add project</button></div>
     <p class="pj-sub">Select a project to configure its context, repository, working agreements and release checks.</p>
+    <p data-pj-empty hidden>No matching projects.</p>
     <div id="pj-list">
       ${persistent.filter(p => !p.parent_id).map(showProject).join('')}
       ${temporary.length ? `<details class="pj-temp-group"><summary>Temporary work (${temporary.length}) · cleaned automatically after its sessions finish</summary>${temporary.map(p => projectRow(p)).join('')}</details>` : ''}
       ${persistent.length || temporary.length ? '' : '<div class="pj-empty">No projects yet. Add a project to start a session in a new directory.</div>'}
     </div>`;
   updateActivity(host);
+  const search = host.querySelector('[data-pj-find]');
+  const rows = [...host.querySelectorAll('[data-pj-row]')];
+  const temp = host.querySelector('.pj-temp-group');
+  let wasOpen;
+  search.oninput = () => {
+    const term = search.value.trim().toLowerCase();
+    for (const row of rows) {
+      const match = [...row.querySelectorAll('.pj-l1 a,.pj-path,.pj-sources a')]
+        .some(node => node.textContent.toLowerCase().includes(term));
+      row.hidden = !match;
+    }
+    for (const children of [...host.querySelectorAll('.pj-children')].reverse()) {
+      children.hidden = !children.querySelector('[data-pj-row]:not([hidden])');
+      if (!children.hidden) children.previousElementSibling.hidden = false;
+    }
+    if (temp) {
+      if (term && wasOpen === undefined) wasOpen = temp.open;
+      temp.hidden = !temp.querySelector('[data-pj-row]:not([hidden])');
+      if (term) temp.open = !temp.hidden;
+      else if (wasOpen !== undefined) { temp.open = wasOpen; wasOpen = undefined; }
+    }
+    host.querySelector('[data-pj-empty]').hidden = !term || rows.some(row => !row.hidden);
+  };
   // One fleet read keeps release health visible from the catalog. Fetch per-project isolation
   // warnings only for live projects. Detailed settings are always read from the owning project.
   const targets = api('api/release').then(r => new Map(r.targets.map(t => [t.project_id, t]))).catch(() => new Map());

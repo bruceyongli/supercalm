@@ -1,230 +1,58 @@
-// SPA settings view. Mounts into #view; sticky sub-nav + 1:1 homes for every onboarding step, real
-// endpoints. Faithful port of the standalone settings.js — the module-top sub-nav `links` binding + the
-// initial load*() calls are moved into init() so DOM lookups resolve against the freshly-rendered markup.
-// The page depends on onboarding.css (.ob-* classes) which the app shell does NOT load, so init() injects
-// that stylesheet + the inline <style> once (guarded by id). The window 'scroll' listener that drives the
-// sub-nav active state is captured and removeEventListener'd in teardown() so it leaks nothing on leave.
-// View contract: export init(host, params) + teardown().
+import { systemPanels } from '../system-panels.js';
 import { api, escapeHtml as esc } from '../common.js';
 import { mountStorageSettings } from '../settings-storage.js';
 import { mountExecutionSettings } from '../execution-devices.js';
 import { mountToolSettings } from '../settings-tools.js';
 let teardownTools = null;
 let teardownExecution = null;
-let stopDeviceLink = null;
-
-// Settings above Devices arrive independently. Honor the initial fragment while
-// they fill in, but hand control to the reader at the first click, key or scroll.
-function revealDeviceLink(section) {
-  if (location.hash !== '#st-devices') return null;
-  const button = section.querySelector('#st-add-device'), listeners = new AbortController();
-  let frame = 0, first = true;
-  const observer = new ResizeObserver(() => {
-    if (frame) return;
-    frame = requestAnimationFrame(() => {
-      frame = 0;
-      if (!section.isConnected || location.hash !== '#st-devices') return stop();
-      const r = button.getBoundingClientRect();
-      if (!button.hidden && (first || r.top < 0 || r.bottom > innerHeight)) section.scrollIntoView({block:'start',behavior:'instant'});
-      first = false;
-    });
-  });
-  const timer = setTimeout(stop, 20000);
-  function stop() { observer.disconnect(); listeners.abort(); clearTimeout(timer); cancelAnimationFrame(frame); }
-  for (const event of ['wheel','touchstart','pointerdown','keydown','hashchange'])
-    window.addEventListener(event, stop, {signal:listeners.signal,capture:true,passive:true});
-  observer.observe(section.parentElement);
-  return stop;
-}
-
-const SETTINGS_CSS = `
-    .st-tool {margin:10px 0;overflow-wrap:anywhere}
-    .st-tool-row {display:grid;grid-template-columns:1fr 1.1fr 1.7fr 88px;align-items:center;gap:10px;padding:10px 0;border-top:1px solid #2c3540;font-size:13px;font-variant-numeric:tabular-nums}
-    .st-tool small,.st-tool-head,.st-tool-label {display:block;color:#9baaba;font-size:12px}
-    .st-tool small {margin-top:4px}
-    .st-tool .st-tool-head {display:grid;border:0;padding:4px 0}
-    .st-tool-label {display:none}
-    .st-tool summary {cursor:pointer}
-    .st-tool details div {font-size:12px;color:#9baaba;margin-top:6px}
-    .st-tool .st-tool-error {grid-column:1/-1}
-    .st-tool [data-phase=failed],.st-tool .st-tool-error {color:#ffa996}
-    .st-tool [data-phase=verified] {color:#4ecb6c}
-    .st-tool button:disabled {opacity:.5;cursor:default}
-    @media(max-width:760px){
-      .st-tool .st-tool-head {display:none}
-      .st-tool-row {grid-template-columns:minmax(0,1fr) auto;gap:5px}
-      .st-tool-row>div {grid-column:1}
-      .st-tool-row>button {grid-column:2;grid-row:1/4;min-height:44px}
-      .st-tool-label {display:inline}
-      .st-tool .st-device-heading {flex-wrap:wrap}
-    }
-    .st-device-heading {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
-    .st-sec .st-device-heading h2 {margin:0}
-    .st-device-heading button {flex:none}
-    .st-device-pair {display:grid;gap:12px;margin-bottom:12px;min-width:0}
-    .st-device-pair[hidden] {display:none}
-    .st-device-pair p,.st-device-pair h3 {margin:0}
-    .st-device-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:10px}
-    .st-device-pair label {display:grid;gap:5px}
-    .st-device-pair input,.st-device-pair textarea {min-width:0;width:100%;box-sizing:border-box;background:#0c1017;color:#e9eef5;border:1px solid #34404e;border-radius:8px;padding:9px 10px;font:inherit}
-    .st-device-pair textarea {font-family:monospace;resize:vertical;overflow-wrap:anywhere}
-    .st-device-pair summary {cursor:pointer;color:#9baaba}
-    .st-device-pair details p {margin:6px 0 0}
-    .st-device-actions {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-    .st-device-pair [role=status]:empty,.st-device-note:empty {display:none}
-    /* Design: sub-nav is a VERTICAL column on the left, content on the right (2-col grid). */
-    .st-wrap { width: 100%; max-width: 1080px; margin: 0 auto; padding: 32px; display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 30px; align-items: start; }
-    .st-head { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 390px); gap: 18px; align-items: end; }
-    .st-head h1 { font-family: 'IBM Plex Sans', sans-serif; font-size: 26px; font-weight: 600; letter-spacing: -0.01em; color: #e9eef5; margin: 0 0 6px; }
-    .st-head p { margin: 0; color: #6f7d8f; font-size: 12.5px; }
-    .st-search { position: relative; display: block; }
-    .st-search::before { content: '⌕'; position: absolute; left: 12px; top: 50%; transform: translateY(-52%); color: #667487; font-size: 18px; pointer-events: none; }
-    .st-search input { -webkit-appearance: none; appearance: none; width: 100%; min-height: 42px; padding: 9px 36px 9px 38px; border: 1px solid #293442; border-radius: 11px; background: #0b1017; color: #e3eaf2; font: 13px/1.2 'IBM Plex Sans', system-ui, sans-serif; box-sizing: border-box; }
-    .st-search input::-webkit-search-cancel-button { display: none; }
-    .st-search input:focus { outline: 2px solid #173252; border-color: #4b78aa; }
-    .st-search input::placeholder { color: #596779; }
-    .st-search-clear { position: absolute; right: 7px; top: 6px; width: 30px; height: 30px; border: 0; border-radius: 7px; background: transparent; color: #6f7d8f; cursor: pointer; }
-    .st-search-clear:hover { color: #e9eef5; background: #18202b; }
-    .st-search-empty { padding: 24px 14px; border: 1px dashed #293442; border-radius: 12px; color: #8a95a5; text-align: center; }
-    .st-search-empty[hidden] { display: none; }
-    .st-nav { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 3px; padding: 0; margin: 0; align-items: stretch; }
-    .st-nav a { color: #8a95a5; text-decoration: none; font-size: 13px; font-weight: 500; padding: 8px 12px; border-radius: 9px; }
-    .st-nav a:hover { background: #10151d; }
-    .st-nav a.active { background: #121a26; box-shadow: inset 2px 0 0 #58a6ff; color: #e9eef5; }
-    .st-body { min-width: 0; }
-    /* Phone: stack the sub-nav over the content (full-width, readable) + clear the shell's ☰ menu button. */
-    @media (max-width: 720px) {
-      .st-device-pair input,.st-device-pair textarea {font-size:16px}
-      .st-device-heading button,.st-device-actions button {min-height:44px}
-      .st-wrap { grid-template-columns: 1fr; padding: 52px 14px 90px; gap: 14px; }
-      .st-head { grid-template-columns: 1fr; align-items: stretch; }
-      .st-nav { position: static; flex-direction: row; flex-wrap: wrap; gap: 6px; }
-      .st-nav a { border: 1px solid #232c38; border-radius: 999px; padding: 8px 12px; min-height: 38px; display: inline-flex; align-items: center; }
-      /* provider rows: name + "use" toggle on the first line, the long endpoint details wrap
-         full-width below (the desktop three-across row crushed into unreadable columns) */
-      .st-wrap .ob-row { flex-wrap: wrap; row-gap: 4px; } /* every settings row (CLI tools too — the Codex row crowded version/badges/buttons into overlap) */
-      #st-prov .ob-row { flex-wrap: wrap; row-gap: 4px; }
-      #st-prov .ob-row span.ob-ver { flex: 1 1 100%; order: 3; }
-      #st-prov .ob-row label.ob-ver { flex: 0 0 auto; }
-      #st-prov .ob-row input[type="checkbox"] { width: 19px; height: 19px; }
-      /* add-provider form: one field per row — side-by-side 150px fields clipped their placeholders */
-      .st-form-row { flex-direction: column; align-items: stretch; }
-      /* width+max-width (not just min-width): a select intrinsic max-content (long option text)
-         was 470px and dragged the whole document to 511px on a 390px phone */
-      .st-form-row .st-inp, .st-form-row .st-sel { width: 100%; max-width: 100%; min-width: 0; }
-      .st-nav a.active { box-shadow: none; border-color: #58a6ff; }
-    }
-    .st-sec { margin-bottom: 34px; scroll-margin-top: 64px; }
-    .st-sec h2 { font-family: 'IBM Plex Sans', sans-serif; font-size: 17px; font-weight: 600; color: #e9eef5; margin: 0 0 10px; }
-    .st-pref { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-bottom: 1px solid #10151d; }
-    .st-pref b { font-weight: 600; color: #dde5ee; font-size: 13.5px; }
-    .st-pref .sub { color: #5c6675; font-size: 12px; }
-    .st-toggle { margin-left: auto; width: 40px; height: 22px; border-radius: 999px; background: #232c38; border: none; position: relative; cursor: pointer; transition: background 0.15s; }
-    .st-toggle.on { background: #238636; }
-    .st-toggle::after { content: ''; position: absolute; top: 1px; left: 1px; width: 20px; height: 20px; border-radius: 99px; background: #e9eef5; transition: left 0.15s; }
-    .st-toggle.on::after { left: 19px; }
-    .st-step { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #dde5ee; }
-    .st-step button { width: 26px; height: 26px; border-radius: 8px; background: #0b0f16; border: 1px solid #232c38; color: #b9c4d4; cursor: pointer; }
-    /* voice chooser — one question ("which voice?"), one tap per answer */
-    .vc-status { display: flex; flex-wrap: wrap; gap: 6px 18px; color: #8a95a5; font-size: 12.5px; margin: 2px 0 12px; }
-    .vc-status b { color: #dde5ee; font-weight: 600; }
-    .vc-cards { display: grid; gap: 8px; }
-    .vc-card { border: 1px solid #232c38; border-radius: 12px; padding: 12px 14px; cursor: pointer; background: #0d1219; display: grid; gap: 4px; }
-    .vc-card:hover { border-color: #2f3b4c; }
-    .vc-card.on { border-color: #58a6ff; background: #0f1622; cursor: default; }
-    .vc-head { display: flex; align-items: center; gap: 10px; }
-    .vc-dot { width: 16px; height: 16px; border-radius: 99px; border: 2px solid #3a4453; flex-shrink: 0; box-sizing: border-box; }
-    .vc-card.on .vc-dot { border-color: #58a6ff; }
-    .vc-card.on .vc-dot::after { content: ''; display: block; width: 8px; height: 8px; margin: 2px; border-radius: 99px; background: #58a6ff; }
-    .vc-title { font-weight: 600; color: #dde5ee; font-size: 13.5px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    .vc-sub { color: #5c6675; font-size: 12px; line-height: 1.5; padding-left: 26px; }
-    .vc-body { display: grid; gap: 8px; padding: 8px 0 2px 26px; }
-    .vc-adv { margin-top: 14px; }
-    .vc-adv summary { color: #5c6675; font-size: 12px; cursor: pointer; user-select: none; }
-    .vc-adv summary:hover { color: #8a95a5; }
-    /* inline voice editing (gpt redesign): the active card expands to prefilled, always-editable fields */
-    .vc-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin: 6px 0 2px; }
-    .vc-field { display: grid; gap: 4px; min-width: 0; }
-    .vc-field.full { grid-column: 1 / -1; }
-    .vc-field > label { display: flex; align-items: center; gap: 7px; color: #8a95a5; font-size: 11.5px; }
-    .vc-badge { font-size: 9px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; border: 1px solid; border-radius: 4px; padding: 0 5px; line-height: 15px; white-space: nowrap; }
-    .vc-badge.env { color: #5c6675; border-color: #2a3341; }
-    .vc-badge.ov { color: #e2b23e; border-color: #e2b23e55; }
-    .vc-reset { margin-left: auto; background: none; border: 0; color: #e2b23e; cursor: pointer; font-size: 14px; padding: 0 2px; line-height: 1; }
-    .vc-reset:hover { color: #f0c869; }
-    .vc-field-ro { background: #0b0f16; border: 1px solid #1b2430; border-radius: 8px; color: #8a95a5; font-size: 12.5px; padding: 8px 10px; font-family: 'JetBrains Mono', ui-monospace, monospace; }
-    .vc-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
-    .vc-dirty { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 8px 10px; border: 1px solid #e2b23e33; background: #e2b23e0f; border-radius: 9px; }
-    .vc-dirty[hidden] { display: none; }
-    .vc-fallbacks { margin-top: 16px; padding-top: 12px; border-top: 1px solid #10151d; }
-    .vc-fallbacks h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: #5c6675; margin: 0 0 8px; font-weight: 600; }
-    .vc-fallbacks .ob-row { flex-wrap: wrap; row-gap: 6px; }
-    @media (max-width: 720px) { .vc-field-grid { grid-template-columns: 1fr; } } /* stack fields on phone/narrow */
-    /* config forms (voice / API providers — migrated from the auth page) */
-    .st-form { display: grid; gap: 8px; margin-top: 10px; }
-    .st-form[hidden] { display: none; } /* [hidden] UA rule loses to .st-form's explicit display — restore it so Edit/Add toggles work */
-    .st-form-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    .st-form-row .st-inp { flex: 1; min-width: 150px; }
-    .st-inp, .st-sel { background: #0b0f16; border: 1px solid #232c38; border-radius: 8px; color: #dde5ee; font-size: 12.5px; padding: 8px 10px; width: 100%; box-sizing: border-box; font-family: 'JetBrains Mono', ui-monospace, monospace; }
-    .st-inp::placeholder { color: #3f4856; }
-    /* Safari can paint a native select's long option outside its fitted flex box. */
-    .st-sel { width: auto; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    /* provider-centric voice: two capability rows (Speaks/Hears) + collapsed fallbacks + a providers table */
-    .vc2-row { border: 1px solid #1d2632; border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; background: #0d1219; }
-    .vc2-rowhead { font-size: 13.5px; color: #dde5ee; margin-bottom: 8px; }
-    .vc2-rowhead b { font-weight: 600; }
-    .vc2-sub { color: #5c6675; font-size: 12px; margin-left: 4px; }
-    .vc2-primary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-    .vc2-primary > label { display: inline-flex; align-items: center; gap: 8px; color: #8a95a5; font-size: 12px; }
-    .vc2-chain { color: #6cc04a; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace; }
-    .vc2-fb { margin-top: 8px; }
-    .vc2-fb summary { color: #5c6675; font-size: 12px; cursor: pointer; user-select: none; }
-    .vc2-fb summary:hover { color: #8a95a5; }
-    .vc2-fbwrap { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; }
-    .vc2-fbchip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #b9c4d4; }
-    .vc2-fbchip.dis { opacity: 0.5; }
-    .vc2-cloud { color: #e2b23e; font-size: 10.5px; }
-    .vc2-cap { font-size: 9px; font-weight: 800; letter-spacing: 0.04em; color: #79b8ff; border: 1px solid #79b8ff44; border-radius: 4px; padding: 0 4px; line-height: 15px; }
-    .vc2-manage { margin-top: 6px; border-top: 1px solid #10151d; padding-top: 10px; }
-    .vc2-manage > summary { color: #8a95a5; font-size: 13px; font-weight: 600; cursor: pointer; user-select: none; padding: 4px 0; }
-    .vc2-manage > summary:hover { color: #dde5ee; }
-    .vc2-provlist { display: grid; gap: 8px; margin-top: 8px; }
-    .vc2-prov { border: 1px solid #1c2230; border-radius: 10px; padding: 10px 12px; background: #0b0f16; }
-    .vc2-provhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: #dde5ee; }
-    .vc2-provdetail { color: #5c6675; font-size: 11.5px; margin-left: auto; }
-    .vc2-provbody { margin-top: 8px; }
-    .vc2-provbody:empty { display: none; }
-`;
-
 let host = null;
-let onScroll = null;
 let searchObserver = null;
 let teardownStorage = null;
-const $ = (s) => document.querySelector(s);
+const $ = s => host?.querySelector(s);
 
-function applySettingsSearch() {
-  if (!host) return;
-  const input = host.querySelector('[data-st-search]');
-  const query = String(input?.value || '').trim().toLowerCase();
-  const sections = [...host.querySelectorAll('.st-sec')];
-  for (const section of sections) {
-    const heading = `${section.querySelector('h2')?.textContent || ''} ${section.dataset.search || ''}`.toLowerCase();
-    const headingMatch = !!query && heading.includes(query);
-    const items = [...section.querySelectorAll('.ob-row, .st-pref, .vc2-row, .vc2-prov')];
-    for (const item of items) item.hidden = !!query && !headingMatch && !item.textContent.toLowerCase().includes(query);
-    const textMatch = !query || headingMatch || section.textContent.toLowerCase().includes(query);
-    const itemMatch = items.some((item) => !item.hidden);
-    section.hidden = !textMatch || (!!query && items.length > 0 && !headingMatch && !itemMatch);
+function settingsNavigation(page) {
+  const search = page.querySelector('[data-st-search]');
+  const clear = page.querySelector('[data-st-clear]');
+  const empty = page.querySelector('[data-st-empty]');
+  const matches = page.querySelector('[data-st-matches]');
+  let current;
+  const { panels, show } = systemPanels(page, { onSelect(section) {
+    current = section;
+    search.value = '';
+    clear.hidden = matches.hidden = empty.hidden = true;
+    page.classList.remove('searching');
+    for (const row of page.querySelectorAll('[data-search-hidden]')) row.removeAttribute('data-search-hidden');
+  }});
+  function filter() {
+    const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!terms.length) return show(current.id, false);
+    page.classList.add('searching');
+    matches.hidden = clear.hidden = false;
+    const has = text => terms.every(t => text.toLowerCase().includes(t));
+    const results = [];
+    for (const panel of panels) {
+      const label = panel.dataset.panel + ' ' + panel.dataset.search;
+      const direct = has(label);
+      panel.hidden = !direct && !has(label + ' ' + panel.textContent);
+      if (panel.hidden) continue;
+      results.push(panel);
+      const rows = [...panel.querySelectorAll('.st-tool,.st-pref,.vc2-prov,.vc2-row,#st-clis .ob-row,#st-prov [data-proxy],#st-prov [data-id]')];
+      const hits = rows.filter(r => has(r.textContent));
+      for (const row of rows) row.toggleAttribute('data-search-hidden', hits.length > 0 && !hits.includes(row));
+      if (hits.some(row => row.matches('.vc2-prov'))) panel.querySelector('.vc2-manage').open = true;
+    }
+    empty.hidden = results.length > 0;
+    matches.textContent = results.length + (results.length === 1 ? ' matching section' : ' matching sections');
   }
-  for (const link of host.querySelectorAll('[data-st-nav] a')) {
-    const section = host.querySelector(link.getAttribute('href'));
-    link.hidden = !!section?.hidden;
-  }
-  const visible = sections.filter((section) => !section.hidden);
-  const empty = host.querySelector('[data-st-empty]');
-  if (empty) empty.hidden = visible.length > 0;
-  const clear = host.querySelector('[data-st-clear]');
-  if (clear) clear.hidden = !query;
+  search.oninput = () => { host.scrollTop = 0; filter(); };
+  clear.onclick = () => { show(current.id, false); search.focus(); };
+  search.onkeydown = e => {
+    if (e.key === 'Escape' && search.value) { e.preventDefault(); clear.click(); }
+  };
+  // Data arrives independently. Refilter only the content, never observe the
+  // result counter itself or rewrite an operator's in-progress form.
+  searchObserver = new MutationObserver(() => { if (search.value.trim()) filter(); });
+  for (const panel of panels) searchObserver.observe(panel, { childList:true, subtree:true });
 }
 
 // ---- Agents & sign-in --------------------------------------------------------------------------
@@ -236,7 +64,7 @@ async function loadAgents() {
       <div class="ob-row"><b>Session auth path</b><span class="dk-chip" style="color:#79b8ff;border-color:#79b8ff55">${esc((st.mode || '?').toUpperCase())}</span>
       <span class="ob-ver">${st.proxyUp ? '● proxy reachable' : 'no local proxy'}</span>
       <button class="dk-reply-btn" id="st-recheck">Re-check proxy</button></div>
-      <p class="ob-fine">Sessions auto-detect their auth: an external proxy if present, else Supercalm's own login via a local shim, else the CLI's own login.</p>`;
+      <p class="ob-fine">Sessions try the proxy first, then Supercalm sign-in, then the tool’s own login.</p>`;
     $('#st-recheck').onclick = loadAgents;
     // r4 4b: ONE merged card per CLI — install/version state + login state together, never two rows.
     let tools = [];
@@ -296,8 +124,8 @@ async function loadProviders() {
         <span class="ob-msg" data-role="msg"></span>
       </div>`).join('');
     const pr = r.pricing || {};
-    box.innerHTML = `${builtin}${rows || (builtin ? '' : '<p class="ob-fine">No API providers yet — add one below to use API models without a local proxy fleet.</p>')}
-      <div class="st-form">
+    box.innerHTML = `<div class="ob-card">${builtin}${rows || (builtin ? '' : '<p class="ob-fine">No API providers yet — add one below to use API models without a local proxy fleet.</p>')}
+      </div><details class="ob-card"><summary>Add a provider</summary><div class="st-form">
         <div class="st-form-row">
           <select class="st-sel" id="st-ap-kind">
             <option value="anthropic">Anthropic API (serves claude sessions + agents)</option>
@@ -313,14 +141,14 @@ async function loadProviders() {
         </div>
         <span class="ob-msg" id="st-ap-msg"></span>
       </div>
-      <div class="ob-row" style="margin-top:10px"><b>Cost stats</b><span class="ob-ver">${pr.configured ? `✓ ${pr.count} priced models (${esc(pr.source_kind || '')})` : 'optional — point at a price manifest for $ estimates on Usage'}</span></div>
+      </details><details class="ob-card"><summary>Model pricing</summary><div class="ob-row"><b>Cost stats</b><span class="ob-ver">${pr.configured ? `✓ ${pr.count} priced models (${esc(pr.source_kind || '')})` : 'optional — point at a price manifest for $ estimates on Usage'}</span></div>
       <div class="st-form-row">
         <input class="st-inp" id="st-price-url" placeholder="Price manifest URL (Supercalm / LiteLLM shapes)" value="${esc(pr.configured ? pr.url : '')}" />
         <button class="dk-reply-btn" id="st-price-set">Set</button>
         <button class="dk-reply-btn" id="st-price-ours" title="${esc(pr.suggested_url || '')}">Use Supercalm's list</button>
         ${pr.configured ? '<button class="dk-reply-btn" id="st-price-clear">Clear</button>' : ''}
         <span class="ob-msg" id="st-price-msg"></span>
-      </div>`;
+      </div></details>`;
     for (const row of box.querySelectorAll('[data-proxy]')) {
       row.querySelector('[data-act="bi-toggle"]').onchange = async (e) => {
         await api(`api/models/providers/builtin/${row.dataset.proxy}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: e.target.checked }) }).catch(() => {});
@@ -519,8 +347,8 @@ async function loadVoice() {
     try { localStorage.setItem('aios_tts', cfg.tts.primary === 'browser' ? 'browser' : 'neural'); } catch {}
 
     host.innerHTML = `
-      ${capabilityRow('tts', '🔊 Speaks', 'reports &amp; voice replies', cfg.tts, ttsP, resolved.tts)}
-      ${capabilityRow('stt', '🎙 Hears you', 'dictation to the agent', cfg.stt, sttP, resolved.stt)}
+      ${capabilityRow('tts', 'Speech output', 'reports &amp; voice replies', cfg.tts, ttsP, resolved.tts)}
+      ${capabilityRow('stt', 'Speech input', 'dictation to the agent', cfg.stt, sttP, resolved.stt)}
       <details class="vc2-manage"><summary>Manage providers</summary>
         <div class="vc2-provlist">
           ${providers.map((p) => `
@@ -615,15 +443,15 @@ function renderPrefs() {
   $('#st-prefscard').innerHTML = PREFS.map((p) => {
     if (p.type === 'toggle') {
       const on = localStorage.getItem(p.key) == null ? !!p.dflt : localStorage.getItem(p.key) === '1';
-      return `<div class="st-pref"><div><b>${esc(p.label)}</b><div class="sub">${esc(p.sub)}</div></div><button class="st-toggle${on ? ' on' : ''}" data-pref="${p.key}" role="switch" aria-checked="${on}"></button></div>`;
+      return `<div class="st-pref"><div><b>${esc(p.label)}</b><div class="sub">${esc(p.sub)}</div></div><button class="st-toggle${on ? ' on' : ''}" data-pref="${p.key}" role="switch" aria-label="${esc(p.label)}" aria-checked="${on}"></button></div>`;
     }
     if (p.type === 'select') {
       const cur = localStorage.getItem(p.key) || p.dflt;
       const opts = p.options.map(([v, lbl]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(lbl)}</option>`).join('');
-      return `<div class="st-pref"><div><b>${esc(p.label)}</b><div class="sub">${esc(p.sub)}</div></div><select class="st-sel" data-pref-sel="${p.key}">${opts}</select></div>`;
+      return `<div class="st-pref"><div><b>${esc(p.label)}</b><div class="sub">${esc(p.sub)}</div></div><select class="st-sel" aria-label="${esc(p.label)}" data-pref-sel="${p.key}">${opts}</select></div>`;
     }
     const v = Number(localStorage.getItem(p.key) || p.dflt);
-    return `<div class="st-pref"><div><b>${esc(p.label)}</b><div class="sub">${esc(p.sub)}</div></div><span class="st-step"><button data-dec="${p.key}">−</button>${v.toFixed(1)}×<button data-inc="${p.key}">+</button></span></div>`;
+    return `<div class="st-pref"><div><b>${esc(p.label)}</b><div class="sub">${esc(p.sub)}</div></div><span class="st-step"><button aria-label="Decrease voice rate" data-dec="${p.key}">−</button>${v.toFixed(1)}×<button aria-label="Increase voice rate" data-inc="${p.key}">+</button></span></div>`;
   }).join('');
   for (const b of document.querySelectorAll('[data-pref]')) b.onclick = () => { const on = b.classList.toggle('on'); localStorage.setItem(b.dataset.pref, on ? '1' : '0'); b.setAttribute('aria-checked', on); };
   for (const s of document.querySelectorAll('[data-pref-sel]')) s.onchange = () => localStorage.setItem(s.dataset.prefSel, s.value);
@@ -646,56 +474,39 @@ function showTransport() {
 
 export function init(el) {
   host = el;
-  // The page uses onboarding.css (.ob-* classes) which the app shell does not load — inject it once.
-  if (!document.getElementById('view-settings-onboarding-css')) {
-    const link = document.createElement('link');
-    link.id = 'view-settings-onboarding-css';
-    link.rel = 'stylesheet';
-    link.href = 'onboarding.css';
-    document.head.appendChild(link);
-  }
-  if (!document.getElementById('view-settings-css')) {
-    const st = document.createElement('style');
-    st.id = 'view-settings-css';
-    st.textContent = SETTINGS_CSS;
-    document.head.appendChild(st);
-  }
   host.innerHTML = `
-    <div class="st-wrap" data-st>
-      <div class="st-head">
-        <div><h1>Settings</h1><p>Models, access, voice, storage, and operator preferences.</p></div>
-        <div class="st-search"><input type="search" data-st-search placeholder="Search settings…" autocomplete="off" aria-label="Search settings" /><button class="st-search-clear" data-st-clear type="button" title="Clear search" hidden>×</button></div>
-      </div>
-      <nav class="st-nav" data-st-nav>
-        <a href="#st-agents" class="active">Agents &amp; access</a>
-        <a href="#st-providers">Models &amp; providers</a>
-        <a href="#st-voice">Voice</a>
-        <a href="#st-remote">Remote access</a>
-        <a href="#st-storage">Storage</a>
-        <a href="#st-devices">Execution devices</a>
-        <a href="#st-prefs">Preferences</a>
-      </nav>
-      <div class="st-body">
-      <section class="st-sec" id="st-agents" data-st-agents data-search="cli login authentication subscription codex claude coding tools upgrade update versions">
-        <h2>Agents &amp; access</h2>
-        <div class="ob-card" id="st-authpath">loading…</div>
-        <div id="st-tools">
-          <div class="st-device-heading"><h2>Coding tools · execution devices</h2><button class="dk-reply-btn" type="button" data-tool-refresh>Check versions</button></div>
-          <p class="ob-fine">Updates apply to new launches. Running sessions keep their version. Update all sets the version for new devices and queues offline devices until they reconnect.</p>
-          <div role="status"></div><div data-tool-list>Checking versions…</div>
+    <div class="sys st-wrap" data-st>
+      <div class="sys-top">
+        <div class="sys-heading"><h1>Settings</h1>
+          <div class="st-search"><input type="search" data-st-search placeholder="Search all settings" autocomplete="off" aria-label="Search settings" /><button class="st-search-clear" data-st-clear type="button" aria-label="Clear search" hidden>×</button></div>
         </div>
-        <h2>Controller only · tools &amp; sign-in</h2>
-        <div class="ob-card" id="st-clis">loading…</div>
+        <nav class="sys-nav st-nav" data-st-nav aria-label="Settings section"></nav>
+        <div data-st-matches role="status" hidden></div>
+      </div>
+      <div class="st-body">
+      <section class="st-sec" id="st-tools" data-panel="Coding tools" data-search="cli agent codex claude coding tools upgrade update versions 版本 工具 升级">
+        <div class="st-device-heading"><h2>Coding tools</h2><button class="dk-reply-btn" type="button" data-tool-refresh>Check versions</button></div>
+        <p class="ob-fine">Updates affect new sessions only. Update all includes future devices and queues offline devices until they reconnect.</p>
+        <div role="status"></div><div data-tool-list>Checking versions…</div>
       </section>
-      <section class="st-sec" id="st-providers" data-st-providers data-search="models api endpoints keys pricing openai anthropic aliyun">
+      <section class="st-sec" data-panel="Devices" id="st-devices" data-search="设备 配对 add pair connect mac bb1 bb2 execution devices ssh local SSD sessions migration">
+        <div class="st-device-heading"><h2>Execution devices</h2><button class="dk-new" type="button" id="st-add-device" aria-expanded="false" aria-controls="st-device-pair">Add device</button></div><div id="st-devicecard"></div>
+      </section>
+      <section class="st-sec" id="st-agents" data-panel="Sign-in" data-st-agents data-search="agents access cli login authentication subscription proxy controller 登录 授权">
+        <h2>Session access</h2>
+        <div class="ob-card" id="st-authpath">Loading…</div>
+        <h2>Controller sign-in &amp; tools</h2>
+        <div class="ob-card" id="st-clis">Loading…</div>
+      </section>
+      <section class="st-sec" data-panel="Models" id="st-providers" data-st-providers data-search="模型 供应商 models api endpoints keys pricing openai anthropic aliyun">
         <h2>Models &amp; providers</h2>
-        <div class="ob-card" id="st-prov">loading…</div>
+        <div id="st-prov">loading…</div>
       </section>
-      <section class="st-sec" id="st-voice" data-st-voice data-search="speech tts stt dictation microphone spark nano ming omni">
+      <section class="st-sec" data-panel="Voice" id="st-voice" data-st-voice data-search="语音 听写 speech tts stt dictation microphone spark nano ming omni">
         <h2>Voice</h2>
-        <div class="ob-card" id="st-voicecard">loading…</div>
+        <div id="st-voicecard">loading…</div>
       </section>
-      <section class="st-sec" id="st-remote" data-st-remote data-search="webrtc direct connection tailscale phone url network expose">
+      <section class="st-sec" data-panel="Remote access" id="st-remote" data-st-remote data-search="网络 远程 webrtc direct connection tailscale phone url network expose">
         <h2>Remote access</h2>
         <div class="ob-card">
           <div class="ob-row"><b>Workspace connection</b><span class="ob-ver" id="st-transport" role="status"></span>
@@ -704,16 +515,13 @@ export function init(el) {
         </div>
         <div class="ob-card" id="st-remotecard">loading…</div>
       </section>
-      <section class="st-sec" id="st-storage" data-st-storage data-search="disk local remote spark smb nas files folders migration keychain storage device">
-        <h2>Storage</h2>
+      <section class="st-sec" data-panel="Storage" id="st-storage" data-st-storage data-search="存储 磁盘 disk local remote spark smb nas files folders migration keychain storage device">
+        <div class="st-device-heading"><h2>Storage</h2><a href="health#health-storage">Usage &amp; cleanup →</a></div>
         <div id="st-storagecard"></div>
       </section>
-      <section class="st-sec" id="st-prefs" data-st-prefs data-search="notifications autoplay quick keys voice rate interface">
+      <section class="st-sec" data-panel="Preferences" id="st-prefs" data-st-prefs data-search="偏好 通知 notifications autoplay quick keys voice rate interface">
         <h2>Preferences</h2>
         <div class="ob-card" id="st-prefscard"></div>
-      </section>
-      <section class="st-sec" id="st-devices" data-search="add pair connect mac bb1 bb2 execution devices ssh local SSD sessions migration">
-        <div class="st-device-heading"><h2>Execution devices</h2><button class="dk-new" type="button" id="st-add-device" aria-expanded="false" aria-controls="st-device-pair">Add device</button></div><div id="st-devicecard"></div>
       </section>
       <div class="st-search-empty" data-st-empty hidden>No settings match that search.</div>
       </div>
@@ -722,32 +530,7 @@ export function init(el) {
   showTransport();
   window.addEventListener('supercalm-transport', showTransport);
   $('#st-reconnect').onclick = () => window.dispatchEvent(new Event('supercalm-reconnect'));
-  const search = host.querySelector('[data-st-search]');
-  const clear = host.querySelector('[data-st-clear]');
-  search.oninput = applySettingsSearch;
-  search.onkeydown = (event) => {
-    if (event.key === 'Escape' && search.value) {
-      event.preventDefault();
-      search.value = '';
-      applySettingsSearch();
-    }
-  };
-  clear.onclick = () => {
-    search.value = '';
-    applySettingsSearch();
-    search.focus();
-  };
-  searchObserver = new MutationObserver(() => applySettingsSearch());
-  searchObserver.observe(host.querySelector('.st-body'), { childList: true, subtree: true });
-
-  // sticky sub-nav active state follows scroll
-  const links = [...host.querySelectorAll('[data-st-nav] a')];
-  onScroll = () => {
-    let cur = links[0];
-    for (const a of links) { const sec = document.querySelector(a.getAttribute('href')); if (sec && sec.getBoundingClientRect().top < 120) cur = a; }
-    links.forEach((a) => a.classList.toggle('active', a === cur));
-  };
-  addEventListener('scroll', onScroll, { passive: true });
+  settingsNavigation(host.querySelector('[data-st]'));
 
   loadAgents(); loadProviders(); loadVoice(); loadRemote(); renderPrefs();
   teardownTools?.();
@@ -756,20 +539,15 @@ export function init(el) {
   teardownStorage = mountStorageSettings(host.querySelector('#st-storagecard'));
   teardownExecution?.();
   teardownExecution = mountExecutionSettings(host.querySelector('#st-devicecard'));
-  stopDeviceLink?.();
-  stopDeviceLink = revealDeviceLink(host.querySelector('#st-devices'));
 }
 
 export function teardown() {
   window.removeEventListener('supercalm-transport', showTransport);
   teardownTools?.(); teardownTools = null;
-  stopDeviceLink?.(); stopDeviceLink = null;
   teardownExecution?.(); teardownExecution = null;
   teardownStorage?.();
   teardownStorage = null;
-  if (onScroll) removeEventListener('scroll', onScroll);
   searchObserver?.disconnect();
   searchObserver = null;
-  onScroll = null;
   host = null;
 }

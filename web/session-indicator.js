@@ -27,3 +27,23 @@ export function sessionsByStatus(sessions, status) {
     return ['waiting', 'working'].includes(status) && session.status === status && !sessionIndicator(session).blocked;
   });
 }
+
+// A session's runtime state can stay "waiting" through both an approval and
+// a completed report. Reading the question alone does not unblock the agent.
+export function railIndicator(session) {
+  const base = sessionIndicator(session);
+  const mark = (kind, label = base.label, detail = label) => ({ ...base, kind, label, detail });
+  if (base.blocked) return mark('blocked', base.label, base.detail);
+  if (base.state === 'retrying') return mark('retrying', base.label, base.detail);
+  if (base.state === 'waiting' || (base.state === 'working' && session.pending_input)) {
+    if (session.dismissed) return mark('quiet', 'Dismissed');
+    if (session.pending_input || session.category === 'decision' || session.stage === 'awaiting_approval')
+      return mark('decision', 'Needs your decision', 'Needs your decision to continue');
+    if (session.category === 'action' || session.stage === 'blocked')
+      return mark('action', 'Needs your action', 'Needs your help to continue');
+    if (!session.unread) return mark('quiet', 'Waiting');
+    if (session.category === 'review') return mark('review', 'Ready for review');
+    return mark('waiting', 'Waiting');
+  }
+  return mark(base.state);
+}

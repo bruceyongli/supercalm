@@ -11,7 +11,7 @@ import { attentionCopy, cleanAttentionText } from './attention-preview.js';
 import { observeOnTheGoNeeds } from './on-the-go.js';
 import { renderGroupedSessionList } from './session-groups.js';
 import { resourceLineHtml, mountSessionResources, compareSessionResources } from './session-resources.js';
-import { sessionIndicator, sessionsByStatus } from './session-indicator.js';
+import { sessionIndicator, railIndicator, sessionsByStatus } from './session-indicator.js';
 import { providerIssueInfo } from './provider-issue.js';
 import { needsSessionAttention, isLiveSession, sessionFamilies } from './session-family.js';
 import { splitSessionRecency } from './session-recency.js';
@@ -377,7 +377,7 @@ function mountRail(side) {
     const needs = helpers.filter(s => needsSessionAttention(s) && !sessionIndicator(s).blocked);
     const isCurrent = new URLSearchParams(location.search).get('id') === id;
     menu.innerHTML = `<div class="rail-preview"><b>${esc(railTitle(session))}</b><span>${esc(title)}</span>
-      <span>${esc(sessionIndicator(session).label)} · ${esc(fmtAgo(session.last_activity))}</span>
+      <span>${esc(railIndicator(session).label)} · ${esc(fmtAgo(session.last_activity))}</span>
       ${resourceLineHtml()}</div><hr>
       <a href="${link(id)}">${isCurrent ? 'Back to conversation' : 'Open session'}</a>
       <button type="button" data-rail-pin="${esc(id)}">${pinLabel(id)}</button>
@@ -526,14 +526,17 @@ function renderSide() {
   // Rail rows (operator, 2026-07-16): the dot IS the status — no Working/Waiting words; the freed
   // width goes to the title (flex) and a right-aligned last-activity age (the triage signal the rail
   // lacked: waiting 30s and waiting 2h are different urgencies).
-  const railSpec = (s) => ({ key: s.id, html: `
+  const railSpec = s => {
+    const indicator = railIndicator(s);
+    return { key: s.id, html: `
     <a class="dk-sess${s.id === cur ? ' active' : ''}" href="session?id=${esc(s.id)}" data-dk-sess data-sid="${esc(s.id)}"
        ${s.id === cur ? 'aria-current="page"' : ''} ${pins.has(s.id) ? 'data-pinned' : ''}
        ${needsSessionAttention(s) ? `data-attention="${reportKind(s)}"` : ''} ${cleaning.has(s.id) ? 'data-cleaning' : ''}
        title="${esc(railTitle(s))}${cleaning.has(s.id) ? ' · ' + cleaning.get(s.id) : ''}">
-      <span class="dk-sess-l1"><i class="dk-dot ${sessionIndicator(s).state === 'waiting' && !needsSessionAttention(s) ? 'quiet' : sessionIndicator(s).dot}" role="img" aria-label="${esc(sessionIndicator(s).detail)}" title="${esc(sessionIndicator(s).detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
+      <span class="dk-sess-l1"><i class="dk-dot ${indicator.dot}" data-indicator="${esc(indicator.kind)}" role="img" aria-label="${esc(indicator.detail)}" title="${esc(indicator.detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
       <span class="dk-sess-l2">${s.project ? `<span class="dk-sess-proj" title="${esc(s.project)}">${esc(s.project)}</span>` : ''}${resourceLineHtml()}</span>
-    </a>` });
+    </a>` };
+  };
   if (workspace) {
     const filtered = railFilter !== 'all' || !!railFamily;
     $('#dk-sessions').dataset.view = filtered ? 'filtered' : railGroup;

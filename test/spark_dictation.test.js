@@ -4,7 +4,7 @@ import { dictationContext, sparkTranscript, supportsEditing } from '../src/dicta
 import { createOmniInput } from '../src/omni_input.js';
 import { omniHttpError } from '../src/omni_client.js';
 import { OmniASR } from '../web/vendor/omni/omni-asr.mjs';
-import { dictationPreview } from '../web/dictation.js';
+import { dictationPreview, speechDocument } from '../web/dictation.js';
 import { allowed } from '../web/direct-protocol.js';
 
 const a = {}, b = {};
@@ -75,3 +75,16 @@ assert.throws(()=>asr.event('done',{...done,llm_calls:1}),/completion/);
 asr.event('done',done);
 assert.equal((await asr.done).text,'Do not restart.');
 console.log('Spark transport, live dictation, edit revisions and isolated ASR passed');
+
+const chunks = ['然后就是命', '令的处理，', '需要确认。'];
+const live = { segments: chunks.slice(0, 2), draft: chunks[2] };
+const preview = dictationPreview(live, text => { shown = text; });
+preview();
+assert.equal(shown, '然后就是命令的处理，需要确认。');
+preview({ segment_id: 1, revision: 3, text: '令的执行，' });
+preview({ segment_id: 1, revision: 1, text: 'stale' });
+assert.equal(shown, '然后就是命令的执行，需要确认。');
+assert.equal(speechDocument(chunks.join('\n\n'), chunks), '然后就是命令的处理，需要确认。');
+assert.equal(speechDocument('Please\n\ncheck this\n\n, thanks.', chunks), 'Please check this, thanks.');
+assert.equal(speechDocument('Summary\n\n- One\n\n- Two', chunks), 'Summary\n- One\n- Two');
+assert.equal(speechDocument('A\n\nB', ['A\n\nB']), 'A\n\nB');
