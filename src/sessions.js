@@ -3791,9 +3791,10 @@ route('POST', '/api/session', async (req, res) => {
     try { linkDesign = prepareDesignHandoff(store.db, project.id, b.studioDesign); }
     catch { return json(res, 409, {error:'Choose an approved design in this project.'}); }
   }
-  function launched(session) {
-    const designLinked = linkDesign?.(session);
-    json(res, 202, linkDesign ? {...decorate(session), designLinked} : decorate(session));
+  function launched(s) {
+    if (!linkDesign) return json(res, 202, decorate(s));
+    const designLinked = linkDesign(s);
+    return json(res, 202, {...decorate(s), designLinked});
   }
   if (!project && b.path) {
     let prepared;
