@@ -69,6 +69,28 @@ assert.ok(repeatsVoiceAnswer('摄像头可以接入。当前推荐智能截帧�
 assert.ok(!repeatsVoiceAnswer('这是一个不同的答案，预览在本地完成。', openingText));
 assert.equal(voiceTopic([...thread, { role: 'assistant', content: 'Unsent draft', draft: true }]), openingText);
 
+// Both the opening and follow-ups must keep neighbouring benchmark rows
+// distinct, including when the table header falls in a previous chunk.
+const benchmark = [
+  '## 性能实测', '360p 和 540p 的合成画面，仅测模型。', '',
+  '| 图片分辨率 | 首字耗时 | 完整短回答 | 比纯文字增加 |', '|---|---:|---:|---:|',
+  '| **640×360** | **0.51s** | 0.70s | +0.33s |', '| **960×540** | **0.77s** | 0.98s | +0.59s |',
+  '', '## 预计端到端', '| 场景 | 听到回答 |', '|---|---|', '| 540p | 2.5–4 秒 |',
+].join('\n');
+for (const question of ['', '540p 首字耗时和端到端分别是多少？']) {
+  const p = projectConversation({ item: camera.item, evidence: { reportContext: benchmark }, question, opening: !question });
+  const context = p.history[0].content;
+  assert.match(context, /640×360 \(360p\) — 首字耗时=0\.51s, 完整短回答=0\.70s, 比纯文字增加=\+0\.33s/);
+  assert.match(context, /960×540 \(540p\) — 首字耗时=0\.77s, 完整短回答=0\.98s, 比纯文字增加=\+0\.59s/);
+  assert.match(context, /预计端到端[^]*540p — 听到回答=2\.5–4 秒/);
+  assert.ok(Buffer.byteLength(p.text + p.system + context) <= 5550);
+}
+const longTable = '| Run | Median | Peak |\n|---|---:|---:|\n' +
+  Array.from({ length: 120 }, (_, i) => '| sample' + i + ' | ' + i + ' ms | ' + (i + 8) + ' ms |').join('\n');
+const lateRow = projectConversation({ item: camera.item, evidence: { reportContext: longTable },
+  question: 'What was the peak for sample118?' });
+assert.match(lateRow.history[0].content, /sample118 — Median=118 ms, Peak=126 ms/);
+
 const folder = mkdtempSync(join(tmpdir(), 'voice-history-'));
 const path = join(folder, 'history.db');
 const db = new DatabaseSync(path);
