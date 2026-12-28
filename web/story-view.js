@@ -701,6 +701,21 @@ async function copyStoryText(button, text) {
 function bindStoryActions(panel, sessionId, signal) {
   const selectionTools = () => panel.querySelector('.story-selection');
   const options = { signal };
+  // Removing an attachment can clamp scrollTop. If another is attached before
+  // the next frame, ResizeObserver sees the original size and the queued
+  // scroll looks like an upward gesture. Reconcile each visibility change
+  // before the next input task, using the reader's existing anchor or tail.
+  const composer = panel.closest('#session-shell')?.querySelector('#message-box');
+  if (composer) {
+    const visibility = new MutationObserver(changes => {
+      if (panel !== panelEl || !changes.some(c => (c.oldValue !== null) !== c.target.hidden)) return;
+      restoreFeedScroll();
+    });
+    for (const row of composer.querySelectorAll('#attachments, #composer-quote, #composer-notice')) {
+      visibility.observe(row, { attributes: true, attributeFilter: ['hidden'], attributeOldValue: true });
+    }
+    signal.addEventListener('abort', () => visibility.disconnect(), { once: true });
+  }
   let selection = null;
   function closeSelection() {
     selection = null;

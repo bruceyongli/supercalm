@@ -38,8 +38,10 @@ const server = createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'text/html' });
   res.end(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
     <style>.story-feed{height:420px;overflow:auto;overflow-anchor:none}.story-ev{margin:20px}
+    #session-shell:has(#attachments[hidden]) .story-feed{height:460px}
     .story-body p{line-height:24px;margin:16px 0}</style>
-    <button id="hide">Terminal</button><button id="show">Story</button><div id="story"></div>
+    <button id="hide">Terminal</button><button id="show">Story</button>
+    <div id="session-shell"><div id="story"></div><div id="message-box"><div id="attachments"></div></div></div>
     <script type="module">import * as story from '/story-view.js'; window.story=story;
     hide.onclick=()=>{document.querySelector('#story').hidden=true;story.setStoryActive(false);};
     show.onclick=()=>{document.querySelector('#story').hidden=false;story.setStoryActive(true);};
@@ -51,6 +53,16 @@ const settle = page => page.evaluate(() => new Promise(resolve => requestAnimati
 const position = page => page.locator('[data-story-key="claude|report"] .story-body p').filter({ hasText: /^Reading paragraph 6:/ }).evaluate(el =>
   el.getBoundingClientRect().top - document.querySelector('.story-feed').getBoundingClientRect().top);
 const bottom = page => page.waitForFunction(() => { const f = document.querySelector('.story-feed'); return f.scrollHeight - f.clientHeight - f.scrollTop < 2; });
+// Removing a chip expands the feed, clamping scrollTop. A replacement can
+// appear before the next frame, so the final dimensions never changed.
+const replaceAttachment = page => page.evaluate(async () => {
+  const box = document.querySelector('#attachments'), feed = document.querySelector('.story-feed');
+  box.hidden = true;
+  const clamped = feed.scrollTop;
+  await Promise.resolve();
+  box.hidden = false;
+  return clamped;
+});
 
 try {
   for (const [engine, width] of [[chromium, 1440], [webkit, 820], [webkit, 390]]) {
@@ -61,12 +73,19 @@ try {
       const errors = []; page.on('pageerror', e => errors.push(e.message));
       await page.goto(`http://127.0.0.1:${server.address().port}/`); await page.waitForFunction(() => window.ready);
       await bottom(page);
+      await settle(page);
+      const previous = await page.locator('.story-feed').evaluate(f => f.scrollTop);
+      assert.equal(await replaceAttachment(page), previous - 40);
+      await settle(page);
+      assert.equal(await page.locator('.story-feed').evaluate(f => f.scrollTop), previous, 'replacing an attachment keeps the latest message visible');
       await page.evaluate(() => {
         const f = document.querySelector('.story-feed'), p = document.querySelectorAll('[data-story-key="claude|report"] .story-body p')[6];
         f.scrollTop += p.getBoundingClientRect().top - f.getBoundingClientRect().top - 12;
       });
       await settle(page);
       const before = await position(page);
+      await replaceAttachment(page); await settle(page);
+      assert.ok(Math.abs(await position(page) - before) <= 2, 'replacing an attachment preserves manual reading position');
       // The same live SSE updates that repair missed reports must not replace what the reader sees
       // with earlier commentary. Pixel scrollTop equality is NOT a reading-position assertion.
       for (revision = 1; revision <= 3; revision++) {
