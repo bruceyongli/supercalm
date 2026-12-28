@@ -3,10 +3,29 @@ import { mkdtemp, realpath, mkdir, writeFile, readFile, rm, lstat, rename, symli
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const exec = promisify(execFile);
-const fixture = await realpath(await mkdtemp(join(tmpdir(), 'aios-worktree-archive-test-')));
+// Importing sessions starts real background pollers even without an HTTP listener.
+// Tear down that runtime before removing its database and fake tmux log. A final
+// tmux subprocess may still be exiting, so allow bounded filesystem retries.
+if (isMainThread) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'aios-worktree-archive-test-')));
+  try {
+    const runtime = new Worker(new URL(import.meta.url), { workerData: root });
+    let completed = false;
+    runtime.once('message', message => { completed = message === 'verified'; });
+    const [code] = await once(runtime, 'exit');
+    assert.equal(code, 0, 'archive fixture failed');
+    assert.ok(completed, 'archive fixture exited before verification');
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+  process.exit(0);
+}
+const fixture = workerData;
 process.env.AIOS_DATA = join(fixture, 'data');
 process.env.AIOS_WORKTREE_ROOT = join(fixture, 'worktrees');
 process.env.AIOS_NO_LISTEN = '1';
@@ -117,6 +136,6 @@ try {
   console.log('worktree_archive.test ok: stopped-only lease, Git prune protection, dirty/staged/untracked restore, same branch, preview, offline/collision fail-safe');
 } finally {
   store.db.close();
-  await rm(fixture, { recursive: true, force: true });
 }
+parentPort.postMessage('verified');
 process.exit(0);
