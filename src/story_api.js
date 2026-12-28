@@ -450,7 +450,7 @@ route('GET', '/api/session/:id/story', async (req, res, { id: sid }, url) => {
     // durable waiting question into Story whenever no unanswered transcript ask already represents it.
     // This field is deliberately outside the cached story: it vanishes as soon as the reply resumes.
     let pendingQuestion = null;
-    const hasTranscriptAsk = r.events.some((event) => event.kind === 'ask' && !event.answered && !event.historical);
+    const hasTranscriptAsk = r.events.some((event) => event.kind === 'ask' && !event.answered && !event.closed && !event.historical);
     if (!cursor && s?.status === 'waiting' && s.tool !== 'pi' && !hasTranscriptAsk) {
       let terminal = null;
       try { terminal = terminalQuestionPrompt(await snapshot(sid, 32)); } catch {}

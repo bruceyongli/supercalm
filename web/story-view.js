@@ -381,7 +381,7 @@ function rollup(evs) {
   const fails = recent.filter((e, i) => e.kind === 'fail'
     && !recent.slice(i + 1).some(resolvesFailure)).length;
   const checks = recent.filter((e) => e.kind === 'check').length;
-  const asks = evs.filter((e) => e.kind === 'ask' && !e.answered);
+  const asks = evs.filter((e) => e.kind === 'ask' && !e.answered && !e.closed);
   const parts = [];
   if (mins) parts.push(mins >= 90 ? `${Math.round(mins / 6) / 10} hr active` : `${mins} min active`);
   if (files.size) parts.push(`${files.size} file${files.size > 1 ? 's' : ''} touched this round`);
@@ -428,14 +428,85 @@ export function primaryIndex(opts) {
   return i < 0 ? 0 : i;
 }
 
+const draftKey = (session, call) => `supercalm.questions.${session}.${call}`;
+function questionGroup(call) {
+  return events.filter(e => e.kind === 'ask' && e.askMode === 'async' && e.askId === call)
+    .sort((a, b) => a.questionIndex - b.questionIndex);
+}
+function answerDraft(q) {
+  let draft = asyncChoices.get(q.askId);
+  if (!draft) {
+    draft = new Map();
+    try { draft = new Map(JSON.parse(sessionStorage.getItem(draftKey(sid, q.askId)) || '[]')); } catch {}
+    asyncChoices.set(q.askId, draft);
+  }
+  if (!draft.has(q.questionId)) draft.set(q.questionId, { selected: [], text: '' });
+  return draft.get(q.questionId);
+}
+function hasAnswer(q) {
+  const answer = answerDraft(q);
+  return answer.selected.length || answer.text.trim();
+}
+function paintAnswers(call) {
+  const group = questionGroup(call);
+  const count = group.filter(hasAnswer).length;
+  const busy = asyncSending.has(call);
+  const rows = [...panelEl.querySelectorAll('[data-question-call]')].filter(row => row.dataset.questionCall === call);
+  for (const row of rows) {
+    const q = group.find(q => q.questionIndex === Number(row.dataset.index));
+    if (!q) continue;
+    const { selected, text } = answerDraft(q);
+    for (const button of row.querySelectorAll('[data-story-async-opt]')) {
+      button.setAttribute('aria-pressed', selected.includes(Number(button.dataset.option)));
+    }
+    const field = row.querySelector('textarea');
+    if (field && field.value !== text) field.value = text;
+    const submit = row.querySelector('[data-story-async-send]');
+    if (submit) submit.disabled = busy || count !== group.length;
+    const progress = row.querySelector('[data-answer-count]');
+    if (progress) progress.textContent = `${count} of ${group.length} ready`;
+    row.querySelector('[role=alert]')?.remove();
+  }
+  asyncErrors.delete(call);
+  try { sessionStorage.setItem(draftKey(sid, call), JSON.stringify([...asyncChoices.get(call)])); } catch {}
+}
+function asyncFields(ev) {
+  const group = questionGroup(ev.askId);
+  const last = group.at(-1)?.questionId === ev.questionId;
+  const busy = asyncSending.has(ev.askId);
+  const { selected, text } = answerDraft(ev);
+  const count = group.filter(hasAnswer).length;
+  const attrs = `data-call="${esc(ev.askId)}" data-question="${ev.questionIndex}" ${busy ? 'disabled' : ''}`;
+  const label = group.length === 1 ? 'Send reply' : 'Send answers';
+  const opts = ev.options || [];
+  return `<div class="story-fields" data-question-call="${esc(ev.askId)}" data-index="${ev.questionIndex}">
+    ${ev.multiSelect ? '<small>Choose any that apply</small>' : ''}
+    ${opts.length ? `<div class="story-ask-opts">${opts.map((o, i) => `<button type="button" class="story-ask-opt" data-story-async-opt ${attrs} data-option="${i}" aria-pressed="${selected.includes(i)}">
+      <span class="story-choice-mark${ev.multiSelect ? ' multiple' : ''}" aria-hidden="true"></span><span>${esc(o.label)}${o.description ? `<small>${esc(o.description)}</small>` : ''}</span></button>`).join('')}</div>` : ''}
+    <textarea data-story-async-text ${attrs} rows="${opts.length ? 1 : 2}" maxlength="4000" aria-label="Answer question ${ev.questionIndex + 1}" placeholder="${opts.length ? 'Or write your own answer…' : 'Write your answer…'}">${esc(text)}</textarea>
+    ${last ? `<div class="story-answer-submit">
+      ${group.length > 1 ? `<span data-answer-count aria-live="polite">${count} of ${group.length} ready</span>` : ''}
+      <button type="button" data-story-async-send data-call="${esc(ev.askId)}" ${busy || count !== group.length ? 'disabled' : ''}>${busy ? 'Sending…' : label}</button>
+    </div>${asyncErrors.has(ev.askId) ? `<div role="alert">${esc(asyncErrors.get(ev.askId))}</div>` : ''}` : ''}
+  </div>`;
+}
+
 function askHtml(ev) {
+  if (ev.askMode === 'async') {
+    if (ev.answered || ev.closed || ev.historical || answeredAsks.has(askKey(ev))) return '';
+    return asyncFields(ev);
+  }
   if (ev.historical) return '<div class="story-answered">From saved history · no live reply requested</div>';
   const opts = ev.options || [];
   if (ev.cancelled) return '<div class="story-answered">Question cancelled — no answer submitted</div>';
   const local = answeredAsks.get(askKey(ev));
   if (ev.answered || local != null) {
-    const w = ev.answeredWith || local || '';
-    return `<div class="story-answered">✓ answered${w ? ` "${esc(w)}"` : ''} — session resumed</div>`;
+    // A blocking tool result may be the only record of the reply. Normal
+    // chat replies already have their own bubble and never need a second copy.
+    const w = ev.answeredWith;
+    if (!w || events.some(e => e.kind === 'you' && e.ts >= ev.ts &&
+      (normText(e.body) === normText(w) || normText(e.body).includes(normText(ev.body) + ': ' + normText(w))))) return '';
+    return `<div class="story-answered">answered "${esc(w)}"</div>`;
   }
   if (!opts.length) return `<form class="story-ask-reply" data-story-ask-reply data-askkey="${esc(askKey(ev))}">
     <input type="text" data-story-ask-input autocomplete="off" enterkeyhint="send" aria-label="Reply to this question" placeholder="Type your answer…" />
@@ -444,16 +515,6 @@ function askHtml(ev) {
   </form>`;
   const pi = primaryIndex(opts);
   const ak = esc(askKey(ev));
-  if (ev.askMode === 'async') {
-    const group = events.filter(e => e.kind === 'ask' && e.askId === ev.askId);
-    const selected = asyncChoices.get(ev.askId)?.get(ev.questionIndex) || new Set();
-    const complete = group.every(q => asyncChoices.get(ev.askId)?.get(q.questionIndex)?.size);
-    const busy = asyncSending.has(ev.askId);
-    return `<div class="story-ask-opts">${opts.map((o, j) => `
-      <button class="story-ask-opt${selected.has(j) ? ' primary' : ''}" data-story-async-opt data-call="${esc(ev.askId)}" data-question="${ev.questionIndex}" data-option="${j}" aria-pressed="${selected.has(j)}" ${busy ? 'disabled' : ''}>${esc(o.label)}</button>`).join('')}
-      ${group.at(-1)?.questionIndex === ev.questionIndex && group.some(q => q.multiSelect) ? `<button data-story-async-send data-call="${esc(ev.askId)}" ${!complete || busy ? 'disabled' : ''}>${busy ? 'Sending…' : 'Send selected options'}</button>` : ''}
-      ${asyncErrors.has(ev.askId) ? `<span role="alert">${esc(asyncErrors.get(ev.askId))}</span>` : ''}</div>`;
-  }
   return `<div class="story-ask-opts">${opts.map((o, j) => `
     <button class="story-ask-opt${j === pi ? ' primary' : ''}" data-story-ask-opt data-askkey="${ak}" data-label="${esc(o.label || o.spoken || o.key || '')}" data-key="${esc(o.key ?? o.label ?? '')}">${esc(o.key ? o.key + ' — ' : '')}${esc(o.label || o.spoken || '')}</button>`).join('')}</div>`;
 }
@@ -667,6 +728,8 @@ function messageTools(ev, state) {
 
 function plainMessage(body) {
   const copy = body.cloneNode(true);
+  for (const line of copy.querySelectorAll('.story-reply-line')) line.after('\n');
+  for (const index of copy.querySelectorAll('.story-question-number')) index.after('. ');
   copy.querySelectorAll('.story-code-head,.story-chart,.story-table-head,.story-video-preview,.story-imgs,.story-chips,.story-sendstate').forEach(el => el.remove());
   for (const input of copy.querySelectorAll('input[type="checkbox"]')) input.replaceWith(input.checked ? '[x]' : '[ ]');
   for (const cell of copy.querySelectorAll('tr > :not(:last-child)')) cell.after('\t');
@@ -1026,7 +1089,10 @@ function eventHtml(ev, i, previewVideo = false) {
     }
     return fileHref(destination);
   };
-  const linkedBody = rich ? renderMarkdown(bodyText, { linkHref })
+  const linkedBody = ev.kind === 'you' && ev.replyAnswers?.length
+    ? ev.replyAnswers.map(({ answer }, index) => `<span class="story-reply-line">${ev.replyAnswers.length > 1
+      ? `<span class="story-question-number">${index + 1}</span>` : ''}<span>${operatorText(answer, linkHref)}</span></span>`).join('')
+    : rich ? renderMarkdown(bodyText, { linkHref })
     : ev.kind === 'you' ? operatorText(bodyText, linkHref) : renderLinkedText(bodyText, { linkHref });
   const exportLink = ev.kind === 'report' && ev.ts && bodyText
     ? `<div class="story-export"><a download href="api/session/${encodeURIComponent(sid)}/report.zip?ts=${encodeURIComponent(ev.ts)}&amp;key=${encodeURIComponent(ev.reportKey || '')}" aria-label="Download ZIP" title="Download the report and linked local files">${storyIcon('download')}Download ZIP</a></div>` : '';
@@ -1040,7 +1106,12 @@ function eventHtml(ev, i, previewVideo = false) {
   const body = (bodyText || imgsHtml || uploadsHtml)
     ? `<div class="story-body${rich ? ' md' : ''}">${linkedBody}${imgsHtml}${uploadsHtml}${videosHtml}</div>` : '';
   const heading = ev._author ? `<div class="story-author">${/^codex\b/i.test(ev._author) ? codexMark : storyIcon(feedSource?.icon || 'code', 18)}${esc(ev._author)}</div>` : '';
-  const head = untitled || (ev.kind === 'report' && !ev.title)
+  const asyncAsk = isAsk && ev.askMode === 'async';
+  const groupSize = asyncAsk ? questionGroup(ev.askId).length : 0;
+  const live = isAsk && !ev.closed && !ev.historical && !ev.answered && !answeredAsks.has(askKey(ev));
+  const head = asyncAsk ? `${!ev.questionIndex && live ? `<div class="story-question-label">${groupSize > 1 ? groupSize + ' questions' : 'Question'}</div>` : ''}
+    ${ev.title?.includes(' — ') ? `<div class="story-question-topic">${esc(ev.title.split(' — ').slice(1).join(' — '))}</div>` : ''}`
+    : untitled || (ev.kind === 'report' && !ev.title)
     ? heading
     : `<div class="story-title-row" data-story-title-row>
         <span class="story-title">${esc(ev.title || ev.kind)}</span>
@@ -1066,9 +1137,9 @@ function eventHtml(ev, i, previewVideo = false) {
     ${exportLink}
   </div><div class="story-report-details"></div>` : '';
   const inner = `
-    ${messageTools(ev, sendState)}
+    ${asyncAsk && live ? '' : messageTools(ev, sendState)}
     ${head}
-    ${body}
+    ${groupSize > 1 ? `<div class="story-question-line"><span class="story-question-number">${ev.questionIndex + 1}</span>${body}</div>` : body}
     ${storyFileCards(files, fileHref, ev.artifact)}
     ${stateChip}
     ${report}
@@ -1079,10 +1150,10 @@ function eventHtml(ev, i, previewVideo = false) {
     ${stepsHtml(ev, i)}
     ${isAsk ? askHtml(ev) : ''}`;
   return `
-    <div class="story-ev${ev.indent ? ' sub-indent' : ''}" tabindex="0" data-story-ev="${esc(ev.kind)}" data-kind="${esc(ev.kind)}">
+    <div class="story-ev${asyncAsk && live && ev.questionIndex < groupSize - 1 ? ' story-question-continues' : ''}${ev.indent ? ' sub-indent' : ''}" tabindex="0" data-story-ev="${esc(ev.kind)}" data-kind="${esc(ev.kind)}">
       <div class="story-icon" style="color:${color};border-color:${color}44;background:${color}14">${GLYPH[ev.kind] || '·'}</div>
       <div class="story-main">
-        ${isAsk ? `<div class="story-card">${inner}</div>` : inner}
+        ${inner}
       </div>
     </div>`;
 }
@@ -1181,7 +1252,7 @@ function feedList() {
   const pending = sendEchoes.filter(e => e.state === 'pending');
   const stored = new Map(pending.filter(e => e.matchedKey).map(e => [e.matchedKey, e]));
   const pend = pending.filter(e => !e.matchedKey).map(e => ({ kind: 'you', ts: e.acceptedAt || e.ts, body: e.text,
-    clientMessageId: e.clientMessageId, images: e.images, attachments: e.attachments, _echo: true, _delivery: e.delivery }));
+    clientMessageId: e.clientMessageId, replyAnswers: e.replyAnswers, images: e.images, attachments: e.attachments, _echo: true, _delivery: e.delivery }));
   const latest = events.findLast(ev => ev.kind !== 'gap' && ev.kind !== 'sys');
   const base = calmEvents(withReportChecks(events).map(ev => {
     const echo = stored.get(evKey(ev));
@@ -1276,7 +1347,7 @@ function showLocalThumbnail(img, preview) {
 // Leave the message, selection and decoded images mounted while receipts change.
 function sameUserContent(a, b) {
   const content = ev => [ev.body || ev.text, ev.images || [], ev.attachments?.map(f => [f.path, f.name]) || [],
-    ev.chips, ev.shot, ev.shotRef, ev.steps, !!ev.indent];
+    ev.chips, ev.shot, ev.shotRef, ev.steps, ev.replyAnswers, !!ev.indent];
   return a?.kind === 'you' && b.kind === 'you' && JSON.stringify(content(a)) === JSON.stringify(content(b));
 }
 
@@ -1400,7 +1471,7 @@ function render(previews) {
     }
     const key = evKey(ev);
     const sourceIndex = Number.isInteger(ev._sourceIndex) ? ev._sourceIndex : i;
-    const signature = JSON.stringify({ ...ev, _sourceIndex: undefined }) + `|${key === latestReportKey}|${openSteps.has(sourceIndex)}|${answeredAsks.get(askKey(ev))}|${readMarks.has(key)}|${learnedEvidence.has(ev.ts)}|${ev._echo ? working : ''}|${JSON.stringify([...(asyncChoices.get(ev.askId)?.get(ev.questionIndex) || [])])}|${asyncSending.has(ev.askId)}|${asyncErrors.get(ev.askId) || ''}`;
+    const signature = JSON.stringify({ ...ev, _sourceIndex: undefined }) + `|${key === latestReportKey}|${openSteps.has(sourceIndex)}|${answeredAsks.get(askKey(ev))}|${readMarks.has(key)}|${learnedEvidence.has(ev.ts)}|${ev._echo ? working : ''}|${asyncSending.has(ev.askId)}|${asyncErrors.get(ev.askId) || ''}`;
     let row = old.get(key) || byClientId.get(ev.clientMessageId);
     if (row) {
       old.delete(row.dataset.storyKey);
@@ -1581,21 +1652,33 @@ function wire() {
   const current = () => sid === owner.sid && storyGeneration === owner.generation && panelEl === owner.panel;
   for (const button of panelEl.querySelectorAll('[data-story-async-opt]')) {
     button.onclick = () => {
-      if (!current()) return;
-      const call = button.dataset.call;
-      if (asyncSending.has(call)) return;
-      const group = events.filter(e => e.kind === 'ask' && e.askId === call);
-      const index = Number(button.dataset.question), option = Number(button.dataset.option);
-      const question = group.find(q => q.questionIndex === index);
-      let choices = asyncChoices.get(call);
-      if (!choices) asyncChoices.set(call, choices = new Map());
-      let selected = choices.get(index) || new Set();
-      if (question.multiSelect) selected.has(option) ? selected.delete(option) : selected.add(option);
-      else selected = new Set([option]);
-      choices.set(index, selected);
-      asyncErrors.delete(call);
-      render();
-      if (!group.some(q => q.multiSelect) && group.every(q => choices.get(q.questionIndex)?.size)) void sendAsyncChoices(call);
+      const { call, question, option } = button.dataset;
+      if (!current() || asyncSending.has(call)) return;
+      const q = questionGroup(call).find(item => item.questionIndex === Number(question));
+      if (!q) return;
+      const draft = answerDraft(q);
+      const value = Number(option);
+      draft.text = '';
+      draft.selected = draft.selected.includes(value) ? draft.selected.filter(i => i !== value)
+        : q.multiSelect ? [...draft.selected, value] : [value];
+      paintAnswers(call);
+    };
+  }
+  for (const field of panelEl.querySelectorAll('[data-story-async-text]')) {
+    const { call, question } = field.dataset;
+    field.oninput = () => {
+      if (!current() || asyncSending.has(call)) return;
+      const q = questionGroup(call).find(item => item.questionIndex === Number(question));
+      if (!q) return;
+      const draft = answerDraft(q);
+      draft.text = field.value;
+      if (draft.text.trim()) draft.selected = [];
+      paintAnswers(call);
+    };
+    field.onkeydown = e => {
+      if (current() && e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault(); void sendAsyncChoices(call);
+      }
     };
   }
   for (const button of panelEl.querySelectorAll('[data-story-async-send]')) button.onclick = () => { if (current()) void sendAsyncChoices(button.dataset.call); };
@@ -1635,7 +1718,7 @@ function wire() {
         if (!current()) return;
         if (b.dataset.askkey) answeredAsks.set(b.dataset.askkey, label); // sticky: survives the next SSE re-render
         if (pendingQuestion && b.dataset.askkey === askKey({ ts: pendingQuestion.ts, body: pendingQuestion.body })) pendingQuestion = null;
-        b.closest('.story-ask-opts')?.replaceWith(Object.assign(document.createElement('div'), { className: 'story-answered', textContent: `✓ answered "${label}" — session resumed` }));
+        b.closest('.story-ask-opts')?.replaceWith(Object.assign(document.createElement('div'), { className: 'story-answered', textContent: 'Reply sent' }));
       } catch (e) { if (current()) { b.disabled = false; b.textContent = '⚠ ' + (e.message || e); } }
     };
   }
@@ -1654,7 +1737,7 @@ function wire() {
         if (!current()) return;
         if (form.dataset.askkey) answeredAsks.set(form.dataset.askkey, answer);
         if (pendingQuestion && form.dataset.askkey === askKey({ ts: pendingQuestion.ts, body: pendingQuestion.body })) pendingQuestion = null;
-        form.replaceWith(Object.assign(document.createElement('div'), { className: 'story-answered', textContent: `✓ answered "${answer}" — session resumed` }));
+        form.replaceWith(Object.assign(document.createElement('div'), { className: 'story-answered', textContent: 'Reply sent' }));
       } catch (e) {
         if (!current()) return;
         if (button) { button.disabled = false; button.textContent = 'Reply'; }
@@ -1706,18 +1789,28 @@ function wire() {
 
 async function sendAsyncChoices(call) {
   if (asyncSending.has(call)) return;
-  const group = events.filter(e => e.kind === 'ask' && e.askId === call && !e.answered);
-  const choices = asyncChoices.get(call);
-  if (!group.length || !group.every(q => choices?.get(q.questionIndex)?.size)) return;
+  const group = questionGroup(call);
+  if (!group.length || group.some(q => q.answered || q.closed || q.historical || answeredAsks.has(askKey(q)) || !hasAnswer(q))) return;
   const mySid = sid, generation = storyGeneration;
   const current = () => sid === mySid && storyGeneration === generation;
+  const answers = group.map(q => {
+    const { text, selected } = answerDraft(q);
+    return { ask_id: call, question_id: q.questionId, question: q.body, ...(text.trim() ? { text: text.trim() }
+      : { values: selected.map(i => ({ key: q.options[i].key || '', label: q.options[i].label })) }) };
+  });
   asyncSending.add(call); render();
-  const answers = group.map(q => ({ ask_id: call, question_id: q.questionId, question: q.body,
-    values: [...choices.get(q.questionIndex)].map(index => ({ key: q.options[index].key || '', label: q.options[index].label })) }));
   try {
-    await api(`api/session/${mySid}/answers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answers }) });
+    const receipt = await api(`api/session/${mySid}/answers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answers }) });
+    try { sessionStorage.removeItem(draftKey(mySid, call)); } catch {}
     if (!current()) return;
-    for (const [index, q] of group.entries()) answeredAsks.set(askKey(q), answers[index].values.map(v => v.label).join(', '));
+    asyncChoices.delete(call);
+    for (const q of group) answeredAsks.set(askKey(q), true);
+    if (receipt.text && !events.some(e => e.kind === 'you' && (e.clientMessageId === receipt.clientMessageId ||
+      (e.ts >= group[0].ts && normText(e.body) === normText(receipt.text))))) {
+      const echo = noteComposerSend(receipt.text, { clientMessageId: receipt.clientMessageId });
+      if (echo) echo.replyAnswers = receipt.replyAnswers;
+      confirmComposerSend(echo, receipt);
+    }
   } catch (e) {
     if (current()) asyncErrors.set(call, e.message || String(e));
   } finally { if (current()) { asyncSending.delete(call); render(); } }
@@ -1883,7 +1976,7 @@ export function initStoryView({ sessionId, panel, live = false, signal, source =
     feedResizeObserver?.disconnect(); feedResizeObserver = null;
     liveUpdates?.close(); liveUpdates = null; pauseStoryRequests(); storyGeneration++;
   }
-  if (switching) { asyncChoices.clear(); asyncSending.clear(); asyncErrors.clear(); }
+  if (remounting) { asyncChoices.clear(); asyncSending.clear(); asyncErrors.clear(); }
   sid = sessionId;
   panelEl = panel;
   mountSignal = signal;

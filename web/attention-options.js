@@ -1,12 +1,14 @@
 // Structured option prompts for the Needs-you inbox. The lean home endpoint intentionally stays
 // database-only; only the small set of visible attention cards asks the cached story API for the CLI's
 // native request_user_input / AskUserQuestion payload.
-import { api } from './common.js';
+import { api, escapeHtml } from './common.js';
 
 const promptCache = new Map(); // sid -> { reportKey, questions, promise }
 
 export function attentionReportKey(session) {
-  return String(session?.last_key?.id || session?.last_activity || '');
+  const key = String(session?.last_key?.id || session?.last_activity || '');
+  const call = session?.option_events?.[0]?.askId;
+  return call ? key + ':' + call : key;
 }
 
 function normalizedOption(option, index) {
@@ -20,7 +22,8 @@ function normalizedOption(option, index) {
 }
 
 export function extractPendingOptionQuestions(events) {
-  const pending = (events || []).filter((event) => event?.kind === 'ask' && !event.answered && !event.historical && Array.isArray(event.options) && event.options.length);
+  const pending = (events || []).filter((event) => event?.kind === 'ask' && !event.answered && !event.closed && !event.historical
+    && (event.askMode === 'async' || (Array.isArray(event.options) && event.options.length)));
   if (!pending.length) return [];
   const latest = pending[pending.length - 1];
   // Multi-question AskUserQuestion events share an askId. Older cached/event shapes do not, so their
@@ -34,7 +37,7 @@ export function extractPendingOptionQuestions(events) {
     header: String(event.title || '').replace(/^Needs your decision\s*[—-]?\s*/i, ''),
     question: String(event.body || event.title || `Question ${index + 1}`),
     multiSelect: !!event.multiSelect,
-    options: event.options.map(normalizedOption),
+    options: (event.options || []).map(normalizedOption),
   }));
 }
 
@@ -69,16 +72,40 @@ export function choiceText(option) {
   return String(option?.key || option?.label || '').trim();
 }
 
+export function needsSubmit(questions) {
+  return questions.some(q => q.multiSelect || (q.askMode === 'async' && (questions.length > 1 || !q.options.length)));
+}
+
+export function answerField(question, index, selections) {
+  if (question.options.length || question.askMode !== 'async') return '';
+  return `<textarea data-answer-field="${index}" data-ask="${escapeHtml(question.id)}" rows="2" maxlength="4000" aria-label="Answer question ${index + 1}" placeholder="Write your answer…">${escapeHtml(selections.get(index)?.values().next().value || '')}</textarea>`;
+}
+
+export function wireAnswerFields(card, questions, selections, paint) {
+  for (const field of card.querySelectorAll('[data-answer-field]')) {
+    field.onclick = e => e.stopPropagation();
+    field.oninput = () => {
+      const index = Number(field.dataset.answerField);
+      if (questions[index]?.id !== field.dataset.ask) return;
+      selections.set(index, new Set(field.value.trim() ? [field.value] : []));
+      paint();
+    };
+  }
+}
+
 export function answersPayload(questions, selections) {
   return questions.map((question, questionIndex) => {
     const selected = selections.get(questionIndex) || new Set();
-    return {
-      question: question.question,
-      ...(question.askMode === 'async' ? { ask_id: question.id, question_id: question.questionId } : {}),
-      values: [...selected].map((optionIndex) => {
-        const option = question.options[optionIndex] || {};
-        return { key: option.key || '', label: option.label || '' };
-      }),
-    };
+    const row = { question: question.question };
+    if (question.askMode === 'async') {
+      row.ask_id = question.id;
+      row.question_id = question.questionId;
+      if (!question.options.length) return { ...row, text: [...selected][0]?.trim() };
+    }
+    row.values = [...selected].map(index => {
+      const option = question.options[index] || {};
+      return { key: option.key || '', label: option.label || '' };
+    });
+    return row;
   });
 }

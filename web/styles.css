@@ -2946,8 +2946,6 @@ body.map-expanded-open { overflow: hidden; }
   color: #a7d1ff; text-decoration: underline; outline: none;
 }
 .story-video-preview figcaption span { margin-left: auto; white-space: nowrap; }
-.story-ev[data-kind="ask"] .story-card { background: rgba(226,178,62,.05); border: 1px solid rgba(226,178,62,.25); border-radius: 12px; padding: 13px 15px; }
-.story-ev[data-kind="ask"] .story-title { color: #e2b23e; }
 .story-ev[data-kind="fail"] .story-title { color: #f2554d; }
 .story-plan-list { list-style: none; display: grid; max-width: 900px; margin: 9px 0 0; padding: 0; }
 .story-plan-item { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: start; gap: 9px; padding: 9px 0; color: #b9c4d4; }
@@ -2977,17 +2975,52 @@ body.map-expanded-open { overflow: hidden; }
 .story-steps .story-step { font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 12.5px; color: #8a95a5; line-height: 1.5; }
 .story-steps .story-cmd { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 10.5px; color: #5c6675; padding-left: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .story-tool-output { font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
-.story-ask-opts { display: grid; gap: 7px; margin-top: 10px; }
-.story-ask-opt { height: 38px; border-radius: 10px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; font-weight: 700; border: 1px solid #232c38; background: #0d1219; color: #b9c4d4; cursor: pointer; text-align: left; padding: 0 14px; }
-.story-ask-opt.primary { background: #238636; border-color: #2ea043; color: #fff; }
-.story-ask-opt:hover { filter: brightness(1.12); }
-.story-ask-reply { display: flex; align-items: center; gap: 7px; margin-top: 10px; flex-wrap: wrap; }
-.story-ask-reply input { min-width: 0; flex: 1 1 220px; height: 40px; border-radius: 10px; border: 1px solid #303b49; background: #090e14; color: #e6edf3; padding: 0 12px; font: 13px/1.3 'JetBrains Mono', ui-monospace, monospace; }
-.story-ask-reply input:focus { outline: none; border-color: #d0a62f; box-shadow: 0 0 0 2px #d0a62f22; }
-.story-ask-reply button { height: 40px; border: 1px solid #2ea043; border-radius: 10px; background: #238636; color: #fff; padding: 0 16px; font-weight: 750; cursor: pointer; }
-.story-ask-reply button:disabled { opacity: .6; cursor: wait; }
-.story-ask-error { flex-basis: 100%; color: #f2554d; font-size: 12px; }
-.story-answered { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; color: #4ecb6c; margin-top: 8px; }
+.story-ask-opts, .story-fields { display: grid; gap: 7px; margin: 10px 0 0; }
+.story-fields .story-ask-opts { margin: 0; }
+.story-ask-opt, .story-ask-reply input, .story-fields textarea, .dk-card-question textarea, .needq textarea {
+  min-width: 0; width: 100%; height: auto; box-sizing: border-box; border-radius: 10px; border: 1px solid #343a42;
+  background: #181b20; color: #e3e7ec; padding: 10px 13px; font: inherit; font-size: 14px; line-height: 1.5;
+  text-align: left; overflow-wrap: anywhere; white-space: normal;
+}
+.story-ask-opt { display: flex; align-items: baseline; gap: 11px; cursor: pointer; }
+.story-ask-opt:hover { background: #22272d; border-color: #46505b; }
+.story-ask-opt[aria-pressed=true] { color: #abecdc; border-color: #42766d; background: #182d2c; }
+.story-ask-opt.primary { border-color: #42766d; }
+.story-choice-mark {
+  align-self: flex-start; flex: 0 0 auto; width: 14px; height: 14px; box-sizing: border-box; margin-top: 4px;
+  border: 1px solid #79828d; border-radius: 50%;
+}
+.story-choice-mark.multiple { border-radius: 4px; }
+[aria-pressed=true] > .story-choice-mark { background: #68ddc6; border-color: #68ddc6; box-shadow: inset 0 0 0 3px #182d2c; }
+.story-fields small { display: block; color: #acb6c1; font-size: 13px; }
+.story-fields textarea, .dk-card-question textarea, .needq textarea { resize: vertical; background: #111418; }
+.story-fields textarea:focus, .story-ask-reply input:focus { outline: 2px solid #68ddc680; outline-offset: -1px; }
+.story-ask-reply, .story-answer-submit { display: flex; align-items: center; gap: 12px; margin-top: 6px; flex-wrap: wrap; }
+.story-ask-reply input { flex: 1 1 200px; }
+.story-answer-submit { justify-content: end; color: #a0a7b2; font-size: 13px; }
+.story-answer-submit button, .story-ask-reply button {
+  padding: 0 17px; min-height: 38px; border: 0; border-radius: 10px;
+  color: #0c2824; background: #81decb; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.story-answer-submit button:disabled, .story-ask-reply button:disabled { cursor: default; background: #282e35; color: #a2aab4; }
+.story-answer-submit button:hover:enabled { background: #a8ecde; }
+.story-ask-error, .story-fields [role=alert] { color: #ff9a94; font-size: 13px; }
+.story-answered { font-size: 13px; color: #a0a7b2; margin-top: 8px; }
+.story-question-label { color: #83ddc9; font-size: 13px; font-weight: 600; margin-bottom: 12px; }
+.story-question-topic { font-size: 14px; font-weight: 600; color: #c4cbd4; margin-bottom: 5px; }
+.story-question-line, .story-reply-line { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+.story-question-number {
+  display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 6px;
+  background: #282e35; color: #c7ced7; font: 500 12px/1 ui-monospace, monospace;
+}
+.story-question-line ~ .story-fields { margin-left: 30px; }
+.story-reply-line .story-question-number { background: #35404b; color: #d3deeb; }
+.story-reply-line + .story-reply-line { margin-top: 6px; }
+.story-panel .story-ev.story-question-continues { padding-bottom: 18px; }
+@media (max-width: 600px) {
+  .story-fields textarea, .dk-card-question textarea, .needq textarea { font-size: 16px; }
+  .story-question-line ~ .story-fields { margin-left: 0; }
+}
 /* Composer send-state chip on the operator's own messages: unread/queued (amber) → ✓ read (green).
    Only messages sent from THIS page view carry it — history stays chip-free. */
 .story-sendstate { display: inline-block; margin-top: 6px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 10px; font-weight: 700; border-radius: 999px; padding: 1px 9px; border: 1px solid; }
@@ -3106,7 +3139,6 @@ body.map-expanded-open { overflow: hidden; }
   .story-icon { width: 24px; height: 24px; font-size: 11px; }
   .story-head { padding: 9px 12px; }
   .story-ev[data-kind="you"] .story-body { padding: 9px 11px; }
-  .story-ev[data-kind="ask"] .story-card { padding: 10px 12px; }
   .story-video-preview { width: 100%; margin-top: 10px; border-radius: 8px; }
   .story-video-frame { min-height: 150px; }
   .story-video-frame video { max-height: 54dvh; }

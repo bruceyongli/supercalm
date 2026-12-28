@@ -4,7 +4,7 @@ import { open } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { codexRolloutFiles, pickRolloutByUuid } from './codex_rollouts.js';
 import { continuationCodexSessions } from './storage_continuation.js';
-import { codexQuestionCall, storedQuestion, questionEvents } from './codex_question.js';
+import { codexQuestionCall, storedQuestion, questionEvents, questionStatus, questionAnswers } from './codex_question.js';
 import { codexUserContent } from './codex_goal_context.js';
 import * as store from './store.js';
 import { createAttentionReport, clearAttentionDismissal, attentionUnreadCount, markAttentionReportRead } from './attention_store.js';
@@ -14,21 +14,32 @@ import { bus } from './bus.js';
 const readers = new Map();
 let files = [], inventoryAt = 0, inventoryFlight = null;
 const MAX_BYTES = 1024 * 1024;
-const latestInput = store.db.prepare("SELECT ts, text FROM messages WHERE session_id=? AND direction='in' ORDER BY id DESC LIMIT 1");
+const replyAfter = store.db.prepare(`SELECT text FROM messages WHERE session_id=? AND direction='in'
+  AND ts>=? AND coalesce(source,'') NOT IN ('auto','system','tool','supervisor') AND coalesce(delivery_state,'sent') IN ('sent','queued')
+  AND (coalesce(client_message_id,'') NOT LIKE 'question-%' OR client_message_id=?)
+  ORDER BY id LIMIT 1`);
+
+const firstReply = (sid, prompt) => replyAfter.get(sid, prompt.ts, `question-${prompt.id}`.slice(0, 128));
+
+function resolution(prompt, text) {
+  const answers = questionAnswers(prompt.questions, text);
+  if (!answers.length && prompt.questions.length === 1 && text) answers.push({ id: prompt.questions[0].id, answer: text });
+  return { answered: true, answers };
+}
 
 export function rememberCodexQuestion(sid, prompt) {
   const session = store.getSession(sid);
   if (!session || prompt.mode !== 'async' || !prompt.id) return null;
   const previous = storedQuestion(session);
   if (previous?.id === prompt.id || Number(previous?.ts || 0) > prompt.ts) return previous;
-  const reply = latestInput.get(sid);
-  const answered = !!reply && Number(reply.ts) >= prompt.ts;
+  const reply = firstReply(sid, prompt);
+  const answered = !!reply;
   let report = null;
   if (!answered) {
     report = createAttentionReport(sid, prompt.questions.map(q => q.question).join('\n'));
     if (report.created) clearAttentionDismissal(sid);
   }
-  const current = { ...prompt, answered, reportId: report?.message?.id || null, ...(answered ? { answeredWith: reply.text.slice(0, 200) } : {}) };
+  const current = { ...prompt, answered, reportId: report?.message?.id || null, ...(answered ? resolution(prompt, reply.text) : {}) };
   const updated = store.updateSession(sid, { structured_question: JSON.stringify(current),
     ...(!answered ? { last_activity: Math.max(Number(session.last_activity) || 0, Number(prompt.ts) || 0) } : {}) });
   store.addEvent(sid, 'codex-async-question', { call_id: prompt.id, questions: prompt.questions.length, answered });
@@ -40,10 +51,12 @@ export function rememberCodexQuestion(sid, prompt) {
   return current;
 }
 
-export function resolveCodexQuestion(sid, text = latestInput.get(sid)?.text || '') {
+export function resolveCodexQuestion(sid, text) {
   const session = store.getSession(sid), prompt = storedQuestion(session);
   if (prompt?.mode !== 'async' || prompt.answered) return;
-  const updated = store.updateSession(sid, { structured_question: JSON.stringify({ ...prompt, answered: true, answeredWith: String(text || '').slice(0, 200) }) });
+  text ??= firstReply(sid, prompt)?.text;
+  if (!text) return;
+  const updated = store.updateSession(sid, { structured_question: JSON.stringify({ ...prompt, ...resolution(prompt, text) }) });
   if (prompt.reportId) markAttentionReportRead(prompt.reportId);
   bus.emit('session-status', sessionStatusPayload(updated, { source: 'codex-question-answered', extra: { unread: attentionUnreadCount(sid) } }));
   bus.emit('changed');
@@ -52,20 +65,25 @@ export function resolveCodexQuestion(sid, text = latestInput.get(sid)?.text || '
 export function overlayCodexQuestions(session, events) {
   const prompt = storedQuestion(session);
   if (!prompt) return events;
-  const reply = latestInput.get(session.id);
-  const answered = prompt.answered || (!!reply && Number(reply.ts) >= prompt.ts);
-  const authoritative = { ...prompt, answered, answeredWith: prompt.answeredWith || (answered ? reply?.text?.slice(0, 200) : undefined) };
+  const reply = !prompt.answered && firstReply(session.id, prompt);
+  const authoritative = reply ? { ...prompt, ...resolution(prompt, reply.text) } : prompt;
   const existing = events.filter(e => e.kind === 'ask' && e.askId === prompt.id);
-  const patched = events.map(e => e.kind === 'ask' && e.askId === prompt.id && answered
-    ? { ...e, answered: true, answeredWith: authoritative.answeredWith } : e);
+  const patched = events.map(e => {
+    if (e.kind === 'you' && e.clientMessageId === `question-${prompt.id}`.slice(0, 128)) {
+      const answers = questionAnswers(prompt.questions, e.body);
+      if (answers.length) return { ...e, replyAnswers: answers };
+    }
+    if (e.kind !== 'ask' || e.askId !== prompt.id || !authoritative.answered || e.answered || e.closed) return e;
+    return { ...e, ...questionStatus(authoritative, e.questionId) };
+  });
   // Keep a pending question visible even if subsequent work moved it outside the recent Story page.
-  return !existing.length && !answered ? [...patched, ...questionEvents(authoritative)].sort((a, b) => a.ts - b.ts) : patched;
+  return !existing.length && !authoritative.answered ? [...patched, ...questionEvents(authoritative)].sort((a, b) => a.ts - b.ts) : patched;
 }
 
 // The Story adapter already parsed these exact native calls. Persist the latest pending call
 // before exposing its controls, so a quick answer cannot race a second network-disk scan.
 export function rememberStoryQuestions(session, events) {
-  const pending = events.filter(e => e.kind === 'ask' && e.askMode === 'async' && e.askId && !e.answered && !e.historical);
+  const pending = events.filter(e => e.kind === 'ask' && e.askMode === 'async' && e.askId && !e.answered && !e.closed && !e.historical);
   const latest = pending.reduce((a, e) => !a || e.ts >= a.ts ? e : a, null);
   if (!latest) return;
   const rows = pending.filter(e => e.askId === latest.askId).sort((a, b) => a.questionIndex - b.questionIndex);

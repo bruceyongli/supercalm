@@ -198,6 +198,31 @@ try {
   await refreshCodexQuestions(store.getSession(asyncId));
   assert.equal(JSON.parse(store.getSession(asyncId).structured_question).answered, false, 'goal continuation cannot answer a question');
   assert.equal((await sendAnswers(answers)).status, 409, 'the old question cannot answer the new one');
+  const mixed = { ...ask, call_id: 'call_mixed', arguments: JSON.stringify({ questions: [
+    { title: 'Allow reload?', options: ['Allow', 'Offline only'] }, { title: 'Which device?' }] }) };
+  appendFileSync(nativeFile, nativeRow(mixed));
+  await refreshCodexQuestions(store.getSession(asyncId));
+  const mixedAnswers = [
+    { ask_id: mixed.call_id, question_id: '0', question: 'Allow reload?', values: [{ label: 'Offline only' }] },
+    { ask_id: mixed.call_id, question_id: '1', question: 'Which device?', text: 'MacBook Air M4\nSafari' },
+  ];
+  for (const invalid of [mixedAnswers.slice(1), [mixedAnswers[0], { ...mixedAnswers[1], text: '  ' }],
+    [mixedAnswers[0], { ...mixedAnswers[1], ask_id: newAsk.call_id }],
+    [mixedAnswers[0], { ...mixedAnswers[1], question_id: '0' }]]) {
+    assert.equal((await sendAnswers(invalid)).status, 409);
+  }
+  const [first, other] = await Promise.all([sendAnswers(mixedAnswers), sendAnswers(mixedAnswers)]);
+  assert.equal(first.status, 200);
+  assert.equal(other.status, 200);
+  const mixedResult = await first.json();
+  assert.deepEqual(mixedResult.replyAnswers.map(a => a.answer), ['Offline only', 'MacBook Air M4\nSafari']);
+  assert.deepEqual(asyncTrace().filter(r => r.event === 'accepted').map(r => r.text).slice(1),
+    ['Allow reload?: Offline only\nWhich device?: MacBook Air M4\n  Safari']);
+  assert.deepEqual(JSON.parse(store.getSession(asyncId).structured_question).answers, mixedResult.replyAnswers);
+  assert.equal((await sendAnswers([mixedAnswers[0], { ...mixedAnswers[1], text: 'Changed' }])).status, 409);
+  story = await (await fetch(`http://127.0.0.1:${port}/api/session/${asyncId}/story`)).json();
+  assert.deepEqual(story.events.filter(e => e.askId === mixed.call_id).map(e => e.answeredWith), ['Offline only', 'MacBook Air M4\nSafari']);
+  assert.deepEqual(story.events.find(e => e.clientMessageId === mixedResult.clientMessageId).replyAnswers, mixedResult.replyAnswers);
   console.log(JSON.stringify({ handler: 'POST /api/session/:id/answers', nativeTool: ask.name,
     questions: 2, acknowledgementIsAnswer: false, acceptedNativeTurns: 1, persistedReplies: 1,
     delivered: acceptedAsync[0].text, crossDevicePendingAfterDelivery: false, staleReply: 409 }));

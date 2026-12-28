@@ -7,7 +7,7 @@ const fullTitle = (s) => (String(s.title || '').trim() || s.project || s.id || '
 import { api, escapeHtml as esc, fmtAgo, setupVerdict, isInteracting, setDashboardBrowserIdentity } from '../common.js';
 import { startVoiceMode } from '../voicemode.js';
 import { setVoiceUpdateStyle, subscribeOnTheGo, toggleOnTheGo } from '../on-the-go.js';
-import { answersPayload, ensureOptionQuestions, getOptionQuestions } from '../attention-options.js';
+import { answerField, needsSubmit, wireAnswerFields, answersPayload, ensureOptionQuestions, getOptionQuestions } from '../attention-options.js';
 import { splitSessionRecency } from '../session-recency.js';
 import { sessionIndicator, sessionsByStatus } from '../session-indicator.js';
 import { renderGroupedSessionList, parentContextHtml } from '../session-groups.js';
@@ -122,20 +122,20 @@ function choicesComplete(questions, selections) {
 function choicesHtml(s, questions) {
   if (!questions.length) return '';
   const selections = selectionsFor(s, questions);
-  const hasMulti = questions.some((question) => question.multiSelect);
+  const explicit = needsSubmit(questions);
   return `<div class="dk-card-questions" data-dk-questions>
     ${questions.map((question, questionIndex) => `
       <div class="dk-card-question" data-dk-question="${questionIndex}">
         ${questions.length > 1 || question.header ? `<div class="dk-card-question-head">${question.header ? esc(question.header) : `Question ${questionIndex + 1}`}</div>` : ''}
         ${question.question ? `<div class="dk-card-question-text">${esc(question.question)}</div>` : ''}
-        <div class="dk-card-opts">${question.options.map((option, optionIndex) => {
+        ${answerField(question, questionIndex, selections)}<div class="dk-card-opts">${question.options.map((option, optionIndex) => {
           const selected = selections.get(questionIndex)?.has(optionIndex);
           return `<button class="dk-opt${selected ? ' selected' : ''}" data-dk-choice data-question="${questionIndex}" data-option="${optionIndex}" aria-pressed="${selected ? 'true' : 'false'}">
             <span>${option.key ? `${esc(option.key)} — ` : ''}${esc(option.label)}</span>${option.description ? `<small>${esc(option.description)}</small>` : ''}
           </button>`;
         }).join('')}</div>
       </div>`).join('')}
-    ${hasMulti ? `<button class="dk-choice-submit" data-dk-choice-submit ${choicesComplete(questions, selections) ? '' : 'disabled'}>Send selected options</button>` : `<span class="dk-choice-hint">${questions.length > 1 ? 'Choose one for each question — sends after the last choice' : 'Choose an option to answer'}</span>`}
+    ${explicit ? `<button class="dk-choice-submit" data-dk-choice-submit ${choicesComplete(questions, selections) ? '' : 'disabled'}>Send answers</button>` : `<span class="dk-choice-hint">${questions.length > 1 ? 'Choose one for each question — sends after the last choice' : 'Choose an option to answer'}</span>`}
   </div>`;
 }
 
@@ -222,7 +222,7 @@ function renderInbox(home) {
       ${choicesHtml(s, questions)}
       <div class="dk-card-actions">${handledReview
         ? `<a class="dk-inspect-btn" href="session?id=${esc(s.id)}">Review result</a><button class="dk-reply-btn" data-dk-reply>Request changes</button>`
-        : `<button class="dk-reply-btn" data-dk-reply>Reply</button><a class="dk-inspect-btn" href="session?id=${esc(s.id)}">Open session</a>`}<button class="dk-dismiss-btn" data-dk-dismiss title="Remove this report from Needs you">Dismiss</button></div>
+        : `${questions[0]?.askMode === 'async' && needsSubmit(questions) ? '' : '<button class="dk-reply-btn" data-dk-reply>Reply</button>'}<a class="dk-inspect-btn" href="session?id=${esc(s.id)}">Open session</a>`}<button class="dk-dismiss-btn" data-dk-dismiss title="Remove this report from Needs you">Dismiss</button></div>
       <div class="dk-reply" hidden><textarea rows="2" placeholder="Reply to ${esc(s.tool || 'agent')}…" aria-label="Reply to ${esc(fullTitle(s))}"></textarea><button class="dk-send" data-dk-send aria-label="Send reply" title="Send reply (⌘ / Ctrl + Enter)">➤</button></div>
     </div>` };
   };
@@ -375,25 +375,25 @@ async function submitChoices(card, session, questions) {
   const selections = selectionsFor(session, questions);
   if (!choicesComplete(questions, selections) || card.classList.contains('submitting')) return;
   card.classList.add('submitting');
-  for (const button of card.querySelectorAll('button')) button.disabled = true;
+  for (const button of card.querySelectorAll('button, [data-answer-field]')) button.disabled = true;
   const submit = card.querySelector('[data-dk-choice-submit]');
-  if (submit) submit.textContent = 'Sending choices…';
+  if (submit) submit.textContent = 'Sending answers…';
   try {
     await api(`api/session/${session.id}/answers`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ answers: answersPayload(questions, selections) }),
     });
-    if (!currentPrompt(card)) { toast('Choices sent — report changed'); return; }
+    if (!currentPrompt(card)) { toast('Answers sent — report changed'); return; }
     choiceSelections.delete(session.id);
     upsertSession({ id: session.id, status: 'working', question: null, summary: null, category: null, unread: 0 });
-    toast('Choices sent — session resumed');
+    toast('Answers sent');
   } catch (e) {
     card.classList.remove('submitting');
     if (!currentPrompt(card)) { toast('⚠ ' + (e.message || e)); return; }
-    for (const button of card.querySelectorAll('button')) button.disabled = false;
+    for (const button of card.querySelectorAll('button, [data-answer-field]')) button.disabled = false;
     paintChoices(card, questions, selections);
-    if (submit) submit.textContent = 'Send selected options';
+    if (submit) submit.textContent = 'Send answers';
     toast('⚠ ' + (e.message || e));
   }
 }
@@ -421,7 +421,7 @@ function wireCards() {
       if (!card.querySelector('[data-latest-report]')) {
         card.insertAdjacentHTML('beforeend', '<div class="dk-report-change" role="status">Report changed. Your draft is kept. <button type="button" data-latest-report>Review latest</button></div>');
       }
-      for (const control of card.querySelectorAll('[data-dk-choice], [data-dk-choice-submit], [data-dk-send], [data-dk-dismiss]')) control.disabled = true;
+      for (const control of card.querySelectorAll('[data-answer-field], [data-dk-choice], [data-dk-choice-submit], [data-dk-send], [data-dk-dismiss]')) control.disabled = true;
       card.querySelector('[data-latest-report]').onclick = () => {
         card._refreshPrompt = true;
         const sid = card.dataset.sid;
@@ -432,6 +432,7 @@ function wireCards() {
       continue;
     }
     const selections = selectionsFor(session, questions);
+    wireAnswerFields(card, questions, selections, () => paintChoices(card, questions, selections));
     for (const button of card.querySelectorAll('[data-dk-choice]')) button.onclick = () => {
       const questionIndex = Number(button.dataset.question);
       const optionIndex = Number(button.dataset.option);
@@ -446,7 +447,7 @@ function wireCards() {
         selections.set(questionIndex, new Set([optionIndex]));
       }
       paintChoices(card, questions, selections);
-      if (!questions.some((item) => item.multiSelect) && choicesComplete(questions, selections)) submitChoices(card, session, questions);
+      if (!needsSubmit(questions) && choicesComplete(questions, selections)) submitChoices(card, session, questions);
     };
     const choiceSubmit = card.querySelector('[data-dk-choice-submit]');
     if (choiceSubmit) choiceSubmit.onclick = () => submitChoices(card, session, questions);

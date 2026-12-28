@@ -34,7 +34,7 @@
 //     shot, indent, durationMs, exitCode, answered, answeredWith }
 // kinds: you | sys | work | plan | note | sub | edit | fail | check | ship | web | report | ask | stop | gap
 
-import { codexQuestionCall, questionMirror } from './codex_question.js';
+import { codexQuestionCall, questionMirror, resolveQuestionRows } from './codex_question.js';
 import { codexGoalContext, codexUserContent } from './codex_goal_context.js';
 import { claudeQueuedUser, claudeSystemInput, unwrapClaudePastedText } from './claude_lifecycle.js';
 import { providerIssueFromError, providerIssueInfo } from './provider_status.js';
@@ -364,9 +364,13 @@ function codexAtomReader() {
           // request_user_input_async returns {accepted:true} immediately. It contains no reply.
           if (askAtoms[0].askMode === 'async') continue;
           const rawAns = typeof p.output === 'string' ? p.output : JSON.stringify(p.output || '');
+          let result;
+          try { result = JSON.parse(rawAns)?.answers; } catch {}
           for (const askAtom of askAtoms) {
             askAtom.answered = true;
-            askAtom.answeredWith = String(rawAns).split('\n')[0].slice(0, 60);
+            const value = result?.[askAtom.questionId]?.answers ?? result?.[askAtom.questionId];
+            if (Array.isArray(value) || typeof value === 'string') askAtom.answeredWith = Array.isArray(value) ? value.join(', ') : value;
+            else if (askAtoms.length === 1) askAtom.answeredWith = rawAns;
           }
           continue;
         }
@@ -755,10 +759,24 @@ export function createSessionLogParser() {
 
 function storyFromAtoms(atoms) {
   const out = buildStory(atoms);
+  let pending = [];
+  for (const row of out) {
+    if (row.indent) continue;
+    if (row.kind === 'ask' && row.askMode === 'async') {
+      if (pending.length && pending[0].askId !== row.askId) {
+        resolveQuestionRows(pending, null);
+        pending = [];
+      }
+      pending.push(row);
+    } else if (pending.length && row.kind === 'you' && !/^\s*\[Supervisor\]/i.test(row.body)) {
+      resolveQuestionRows(pending, row);
+      pending = [];
+    }
+  }
   // Legacy S7 compatibility: an ask followed by operator input was inferred answered. Modern Claude
   // carries authoritative results: an unrelated steering message cannot answer its remaining questions.
   for (let i = 0; i < out.length; i++) {
-    if (out[i].kind !== 'ask' || out[i].answered || out[i].requiresResult) continue;
+    if (out[i].kind !== 'ask' || out[i].askMode === 'async' || out[i].answered || out[i].requiresResult) continue;
     const reply = out.slice(i + 1).find((e) => e.kind === 'you');
     if (reply) {
       out[i].answered = true;
@@ -772,7 +790,7 @@ function storyFromAtoms(atoms) {
     const mins = Math.max(1, Math.round((out[i].durationMs || 0) / 60000));
     const prev = out.slice(0, i).reverse().find((e) => e.kind !== 'gap');
     out[i].title = `quiet for ${mins >= 60 ? Math.round(mins / 6) / 10 + ' hr' : mins + ' min'}` +
-      (prev && prev.kind === 'ask' && !prev.answered ? ' — parked until you answer' : '');
+      (prev && prev.kind === 'ask' && !prev.answered && !prev.closed ? ' — parked until you answer' : '');
   }
   return out;
 }

@@ -120,7 +120,7 @@ import { flushTerminalTail, watchTerminalTail, stopTerminalTail } from './termin
 import { createTerminalPipeRepair } from './terminal_pipe.js';
 import { terminalSnapshot } from './terminal_snapshot.js';
 import { refreshCodexQuestions, resolveCodexQuestion } from './codex_questions.js';
-import { storedQuestion } from './codex_question.js';
+import { asyncAnswerText, questionAnswers, storedQuestion } from './codex_question.js';
 import { createSessionLiveness, confirmedMissing, sessionHealthError } from './session_liveness.js';
 
 const exec = promisify(execFile);
@@ -4537,7 +4537,7 @@ async function resumeForInput(observed, intent, alreadyStarting) {
   return ready;
 }
 
-async function deliverReplyNow(sid, text, { source = 'text', attachments = 0, segments = null, replacePendingDraft = false, clientMessageId = null, providerRetry = null, resumeStopped = false } = {}) {
+async function deliverReplyNow(sid, text, { source = 'text', attachments = 0, segments = null, replacePendingDraft = false, clientMessageId = null, questionCall = null, providerRetry = null, resumeStopped = false } = {}) {
   const deliveryStarted = now();
   let s = store.getSession(sid);
   if (!s) return { missing: true };
@@ -4571,6 +4571,10 @@ async function deliverReplyNow(sid, text, { source = 'text', attachments = 0, se
   // The agent or another device may have progressed while liveness/checkpoint I/O was in flight.
   // A stale warning must never enqueue an extra Continue into healthy work or a new question.
   if (staleProviderRetry()) return { providerIssueChanged: true };
+  if (questionCall) {
+    const current = storedQuestion(target);
+    if (current?.id !== questionCall || current.answered) return { questionChanged: true };
+  }
   const recordDelivery = (receipt) => {
     try {
       store.addEvent(sid, 'input-delivery', {
@@ -4638,7 +4642,10 @@ async function deliverReplyNow(sid, text, { source = 'text', attachments = 0, se
   try { store.answerPendingDecision(sid, { response: text, response_source: source }); } catch {} // link to the open ask, if any
   try { store.addEvent(sid, 'input', { source, len: text.length, attachments }); } catch {}
   try { bus.emit('event', { type: 'input', session: sid, source }); } catch {} // doctrine distiller listens (fire-and-forget)
-  try { noteReply(sid); } catch {} // -> working, clear question/summary, reset idle timer, broadcast
+  // A new async question can arrive before the terminal acknowledges the last one.
+  if (storedQuestion(store.getSession(sid))?.id === storedQuestion(target)?.id) {
+    try { noteReply(sid); } catch {}
+  }
   return { ok: true, replacedDraft: !!replacedDraft, message, queued };
 }
 
@@ -4693,7 +4700,30 @@ route('POST', '/api/session/:id/input', async (req, res, { id: sid }) => {
 route('POST', '/api/session/:id/answers', async (req, res, { id: sid }) => {
   if (!store.getSession(sid)) return json(res, 404, { error: 'no such session' });
   const b = await readJson(req);
-  const rawAnswers = Array.isArray(b.answers) ? b.answers.slice(0, 8) : [];
+  const rawAnswers = Array.isArray(b.answers) ? b.answers : [];
+  if (!rawAnswers.length || rawAnswers.length > 8) return json(res, 400, { error: 'Invalid answer count.' });
+  const prompt = storedQuestion(store.getSession(sid));
+  const requestedId = rawAnswers.find(answer => answer?.ask_id)?.ask_id;
+  // One per-call idempotency key for the whole asynchronous reply. Blocking
+  // terminal menus below still require separate keystrokes.
+  if (requestedId || (prompt?.mode === 'async' && !prompt.answered)) {
+    const text = prompt?.mode === 'async' && asyncAnswerText(prompt, rawAnswers);
+    if (!text) return json(res, 409, { error: 'Check all answers against the current questions. Nothing was sent.' });
+    const clientMessageId = `question-${prompt.id}`.slice(0, 128);
+    const receipt = { text, clientMessageId, replyAnswers: questionAnswers(prompt.questions, text) };
+    if (prompt.answered) {
+      const prior = store.inputReceipt(sid, clientMessageId);
+      if (prior?.text === text) return json(res, 200, { ok: true, ...receipt, duplicate: true,
+        queued: prior.delivery_state === 'queued', message: { id: prior.id, ts: prior.ts } });
+      return json(res, 409, { error: 'This question was already handled. Refresh to see the latest reply.' });
+    }
+    const result = await deliverReply(sid, text, { source: 'text', clientMessageId, questionCall: prompt.id });
+    if (!result.ok) return json(res, result.missing ? 404 : 409, {
+      error: result.stopped ? 'Resume this session before replying.' : result.idempotencyConflict || result.questionChanged
+        ? 'This question changed or another reply is in progress. Refresh before retrying.'
+        : 'Delivery was not confirmed. Your answers are kept.', reason: result.reason, inputBlocked: result.inputBlocked });
+    return json(res, 200, { ok: true, ...receipt, message: result.message, queued: !!result.queued, duplicate: !!result.duplicate });
+  }
   const answers = rawAnswers.map((answer) => {
     const question = String(answer?.question || '').replace(/\s+/g, ' ').trim().slice(0, 500);
     const values = (Array.isArray(answer?.values) ? answer.values : []).slice(0, 8).map((value) => ({
@@ -4708,24 +4738,7 @@ route('POST', '/api/session/:id/answers', async (req, res, { id: sid }) => {
     const labels = answer.values.map((value) => value.label || value.key).join(', ');
     return answer.question ? `${answer.question}: ${labels}` : `Choice ${index + 1}: ${labels}`;
   }).join('\n');
-  const prompt = storedQuestion(store.getSession(sid));
-  const requestedId = rawAnswers.find(answer => answer?.ask_id)?.ask_id;
-  if (requestedId && prompt?.id === requestedId && prompt.answered) {
-    const receipt = store.inputReceipt(sid, `question-${prompt.id}`.slice(0, 128));
-    if (receipt?.text === text) return json(res, 200, { ok: true, duplicate: true, message: { id: receipt.id, ts: receipt.ts } });
-  }
-  if (requestedId && (prompt?.id !== requestedId || prompt.answered)) return json(res, 409, { error: 'This question has already been answered or replaced. Refresh to see the current question.' });
-  const asyncPrompt = prompt?.mode === 'async' && !prompt.answered;
-  if (asyncPrompt && (answers.length !== prompt.questions.length || answers.some((answer, index) =>
-    answer.question !== prompt.questions[index].question.replace(/\s+/g, ' ').trim().slice(0, 500)
-    || (!prompt.questions[index].multiSelect && answer.values.length !== 1)
-    || answer.values.some(value => !prompt.questions[index].options.some(option => option.label === value.label))))) {
-    return json(res, 409, { error: 'These choices do not match the current question. Nothing was sent.' });
-  }
-  // Async prompts are not blocking terminal menus. Deliver one complete answer in the composer,
-  // not one Enter per question (which would submit multiple separate operator turns).
-  const r = await deliverReply(sid, text, { source: 'text', ...(asyncPrompt ? {} : { segments }),
-    ...(asyncPrompt ? { clientMessageId: `question-${prompt.id}`.slice(0, 128) } : {}) });
+  const r = await deliverReply(sid, text, { source: 'text', segments });
   if (r.stopped) return json(res, 409, { error: 'session has stopped — resume it to continue', stopped: true });
   if (r.inputBlocked) return json(res, 409, {
     error: 'The agent input did not accept these selections. They were not dismissed.',

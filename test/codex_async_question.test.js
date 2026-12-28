@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { parseSessionLog } from '../src/story.js';
-import { codexQuestionCall, questionMirror, questionProjection } from '../src/codex_question.js';
+import { asyncAnswerText, codexQuestionCall, questionMirror, questionProjection, questionAnswers } from '../src/codex_question.js';
 import { extractPendingOptionQuestions, answersPayload } from '../web/attention-options.js';
 import { isNeedsYouSession } from '../src/voice_attention.js';
 
@@ -42,4 +42,22 @@ assert.equal(questionProjection(session).pending_input, true);
 assert.equal(isNeedsYouSession(session, { unread: 1 }), true, 'working async question is in the same Needs You/voice definition');
 assert.equal(isNeedsYouSession(session, { unread: 1, dismissed: true }), false);
 assert.equal(isNeedsYouSession({ ...session, status: 'exited' }, { unread: 1 }), false);
+const mixed = { ...call, arguments: JSON.stringify({ questions: [{ title, options }, { title: 'Device?' }] }) };
+const parseReply = text => parseSessionLog([row(mixed, 10), row(ack, 15), row({ type: 'message', role: 'user',
+  content: [{ type: 'input_text', text }] }, 30)].join('\n'));
+const old = parseReply('macbook air m4');
+assert.ok(old.slice(0, 2).every(q => q.closed && !q.answered && !q.answeredWith));
+assert.equal(old[2].body, 'macbook air m4');
+assert.equal(old[2].replyAnswers, undefined);
+assert.equal(extractPendingOptionQuestions(old).length, 0);
+const text = asyncAnswerText(codexQuestionCall(mixed), [
+  { ask_id: mixed.call_id, question_id: '0', question: title, values: [{ label: options[1] }] },
+  { ask_id: mixed.call_id, question_id: '1', question: 'Device?', text: 'macbook air m4' }]);
+const fresh = parseReply(text);
+assert.deepEqual(fresh.slice(0, 2).map(q => q.answeredWith), [options[1], 'macbook air m4']);
+assert.deepEqual(fresh[2].replyAnswers.map(a => a.answer), [options[1], 'macbook air m4']);
+const both = codexQuestionCall({ ...call, arguments: { questions: [{ title: 'Same?' }, { title: 'Same?' }] } });
+const free = both.questions.map(q => ({ ask_id: both.id, question_id: q.id, question: q.question, text: 'Same answer\nSame?: still my answer' }));
+assert.deepEqual(questionAnswers(both.questions, asyncAnswerText(both, free)).map(a => a.answer), free.map(a => a.text));
+assert.equal(asyncAnswerText(both, free.reverse()), null);
 console.log('codex_async_question.test ok');

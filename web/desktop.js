@@ -5,7 +5,7 @@ import { mountShell, getHome, refreshHome, upsertSession, agentChip, shortTitle,
 import { api, escapeHtml as esc, fmtAgo } from './common.js';
 import { startVoiceMode } from './voicemode.js';
 import { subscribeOnTheGo, toggleOnTheGo } from './on-the-go.js';
-import { answersPayload, attentionReportKey, ensureOptionQuestions, getOptionQuestions } from './attention-options.js';
+import { answerField, needsSubmit, wireAnswerFields, answersPayload, attentionReportKey, ensureOptionQuestions, getOptionQuestions } from './attention-options.js';
 import { sessionIndicator } from './session-indicator.js';
 import { renderGroupedSessionList, parentContextHtml } from './session-groups.js';
 import { relatedSessionOrder } from './session-family.js';
@@ -44,18 +44,18 @@ const choicesComplete = (questions, selections) => questions.length > 0 && quest
 function choicesHtml(s, questions) {
   if (!questions.length) return '';
   const selections = selectionsFor(s);
-  const hasMulti = questions.some((question) => question.multiSelect);
+  const explicit = needsSubmit(questions);
   return `<div class="dk-card-questions" data-dk-questions>
     ${questions.map((question, questionIndex) => `
       <div class="dk-card-question" data-dk-question="${questionIndex}">
         ${questions.length > 1 || question.header ? `<div class="dk-card-question-head">${question.header ? esc(question.header) : `Question ${questionIndex + 1}`}</div>` : ''}
         ${question.question ? `<div class="dk-card-question-text">${esc(question.question)}</div>` : ''}
-        <div class="dk-card-opts">${question.options.map((option, optionIndex) => {
+        ${answerField(question, questionIndex, selections)}<div class="dk-card-opts">${question.options.map((option, optionIndex) => {
           const selected = selections.get(questionIndex)?.has(optionIndex);
           return `<button class="dk-opt${selected ? ' selected' : ''}" data-dk-choice data-question="${questionIndex}" data-option="${optionIndex}" aria-pressed="${selected ? 'true' : 'false'}"><span>${option.key ? `${esc(option.key)} — ` : ''}${esc(option.label)}</span>${option.description ? `<small>${esc(option.description)}</small>` : ''}</button>`;
         }).join('')}</div>
       </div>`).join('')}
-    ${hasMulti ? `<button class="dk-choice-submit" data-dk-choice-submit ${choicesComplete(questions, selections) ? '' : 'disabled'}>Send selected options</button>` : `<span class="dk-choice-hint">${questions.length > 1 ? 'Choose one for each question — sends after the last choice' : 'Choose an option to answer'}</span>`}
+    ${explicit ? `<button class="dk-choice-submit" data-dk-choice-submit ${choicesComplete(questions, selections) ? '' : 'disabled'}>Send answers</button>` : `<span class="dk-choice-hint">${questions.length > 1 ? 'Choose one for each question — sends after the last choice' : 'Choose an option to answer'}</span>`}
   </div>`;
 }
 
@@ -85,7 +85,7 @@ function renderInbox(home) {
       ${choicesHtml(s, questions)}
       <div class="dk-card-actions">${handledReview
         ? `<a class="dk-inspect-btn" href="session?id=${esc(s.id)}">Review result</a><button class="dk-reply-btn" data-dk-reply>Request changes</button>`
-        : `<button class="dk-reply-btn" data-dk-reply>Reply</button><a class="dk-inspect-btn" href="session?id=${esc(s.id)}">Open session</a>`}<button class="dk-dismiss-btn" data-dk-dismiss title="Remove this report from Needs you">Dismiss</button></div>
+        : `${questions[0]?.askMode === 'async' && needsSubmit(questions) ? '' : '<button class="dk-reply-btn" data-dk-reply>Reply</button>'}<a class="dk-inspect-btn" href="session?id=${esc(s.id)}">Open session</a>`}<button class="dk-dismiss-btn" data-dk-dismiss title="Remove this report from Needs you">Dismiss</button></div>
       <div class="dk-reply" hidden><textarea rows="2" placeholder="Reply to the agent…"></textarea><button class="dk-send" data-dk-send>➤</button></div>
     </div>`;
   }).join('') || ((home.sessions || []).length === 0
@@ -192,9 +192,9 @@ async function submitChoices(card, session, questions) {
   const selections = selectionsFor(session);
   if (!choicesComplete(questions, selections) || card.classList.contains('submitting')) return;
   card.classList.add('submitting');
-  for (const button of card.querySelectorAll('button')) button.disabled = true;
+  for (const button of card.querySelectorAll('button, [data-answer-field]')) button.disabled = true;
   const submit = card.querySelector('[data-dk-choice-submit]');
-  if (submit) submit.textContent = 'Sending choices…';
+  if (submit) submit.textContent = 'Sending answers…';
   try {
     await api(`api/session/${session.id}/answers`, {
       method: 'POST',
@@ -203,12 +203,12 @@ async function submitChoices(card, session, questions) {
     });
     choiceSelections.delete(session.id);
     upsertSession({ id: session.id, status: 'working', question: null, summary: null, category: null, unread: 0 });
-    toast('Choices sent — session resumed');
+    toast('Answers sent');
   } catch (e) {
     card.classList.remove('submitting');
-    for (const button of card.querySelectorAll('button')) button.disabled = false;
+    for (const button of card.querySelectorAll('button, [data-answer-field]')) button.disabled = false;
     paintChoices(card, questions, selections);
-    if (submit) submit.textContent = 'Send selected options';
+    if (submit) submit.textContent = 'Send answers';
     toast('⚠ ' + (e.message || e));
   }
 }
@@ -229,6 +229,7 @@ function wireCards() {
     const session = getHome().sessions?.find((s) => s.id === card.dataset.sid);
     const questions = session ? optionQuestions(session) : [];
     const selections = session ? selectionsFor(session) : new Map();
+    wireAnswerFields(card, questions, selections, () => paintChoices(card, questions, selections));
     for (const button of card.querySelectorAll('[data-dk-choice]')) button.onclick = () => {
       const questionIndex = Number(button.dataset.question);
       const optionIndex = Number(button.dataset.option);
@@ -243,7 +244,7 @@ function wireCards() {
         selections.set(questionIndex, new Set([optionIndex]));
       }
       paintChoices(card, questions, selections);
-      if (!questions.some((item) => item.multiSelect) && choicesComplete(questions, selections)) submitChoices(card, session, questions);
+      if (!needsSubmit(questions) && choicesComplete(questions, selections)) submitChoices(card, session, questions);
     };
     const choiceSubmit = card.querySelector('[data-dk-choice-submit]');
     if (choiceSubmit) choiceSubmit.onclick = () => submitChoices(card, session, questions);

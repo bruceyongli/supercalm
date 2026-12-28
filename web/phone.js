@@ -14,7 +14,7 @@ import { api, coalesce, startSpeechTake, escapeHtml as esc, registerSW, renderMa
 import { initAgentPanel } from './agents/host.js';
 import { stopAllPlayback } from './tts-player.js';
 import { isVoiceModeActive, startVoiceMode, stopVoiceMode } from './voicemode.js';
-import { answersPayload, attentionReportKey, ensureOptionQuestions, getOptionQuestions } from './attention-options.js';
+import { answerField, needsSubmit, wireAnswerFields, answersPayload, attentionReportKey, ensureOptionQuestions, getOptionQuestions } from './attention-options.js';
 import { attentionCopy } from './attention-preview.js';
 import { observeOnTheGoNeeds, onTheGoState, setOnTheGoVoiceAdapter, setVoiceUpdateStyle, subscribeOnTheGo, toggleOnTheGo } from './on-the-go.js';
 import { splitSessionRecency } from './session-recency.js';
@@ -464,7 +464,7 @@ for (const ev of ['touchstart', 'pointerdown', 'wheel']) {
   window.addEventListener(ev, () => { lastInteract = Date.now(); }, { passive: true });
 }
 function interacting() {
-  return !!(S.sheet || S.overlay || S.typing || Date.now() - lastInteract < 3500);
+  return !!(S.sheet || S.overlay || S.typing || document.activeElement?.matches('[data-answer-field]') || Date.now() - lastInteract < 3500);
 }
 function renderSoft() {
   if (interacting()) { renderDirty = true; scheduleCatchup(); return; }
@@ -525,18 +525,18 @@ function renderHome() {
   const optionList = (s, questions) => {
     if (!questions.length) return '';
     const selections = phoneSelections(s);
-    const hasMulti = questions.some((question) => question.multiSelect);
+    const explicit = needsSubmit(questions);
     return `<div class="needqs">
       ${questions.map((question, questionIndex) => `
         <div class="needq">
           ${questions.length > 1 || question.header ? `<div class="needq-head">${esc(question.header || `Question ${questionIndex + 1}`)}</div>` : ''}
           ${question.question ? `<div class="needq-text">${esc(question.question)}</div>` : ''}
-          <div class="needopts">${question.options.map((option, optionIndex) => {
+          ${answerField(question, questionIndex, selections)}<div class="needopts">${question.options.map((option, optionIndex) => {
             const selected = selections.get(questionIndex)?.has(optionIndex);
             return `<button class="needopt${selected ? ' selected' : ''}" data-need-choice="${esc(s.id)}" data-question="${questionIndex}" data-option="${optionIndex}" aria-pressed="${selected ? 'true' : 'false'}"><span>${option.key ? `${esc(option.key)} — ` : ''}${esc(option.label)}</span>${option.description ? `<small>${esc(option.description)}</small>` : ''}</button>`;
           }).join('')}</div>
         </div>`).join('')}
-      ${hasMulti ? `<button class="need-send" data-need-send="${esc(s.id)}" ${phoneChoicesComplete(questions, selections) && !submittingChoices.has(s.id) ? '' : 'disabled'}>${submittingChoices.has(s.id) ? 'Sending choices…' : 'Send selected options'}</button>` : `<span class="needq-hint">${questions.length > 1 ? 'Choose one for each — sends after the last choice' : 'Choose an option to answer'}</span>`}
+      ${explicit ? `<button class="need-send" data-need-send="${esc(s.id)}" ${phoneChoicesComplete(questions, selections) && !submittingChoices.has(s.id) ? '' : 'disabled'}>${submittingChoices.has(s.id) ? 'Sending answers…' : 'Send answers'}</button>` : `<span class="needq-hint">${questions.length > 1 ? 'Choose one for each — sends after the last choice' : 'Choose an option to answer'}</span>`}
     </div>`;
   };
   const { recent: recentNeeds, older: olderNeeds } = splitSessionRecency(needs);
@@ -567,7 +567,7 @@ function renderHome() {
         <button class="act listen" data-listen="${esc(s.id)}">${isPlaying ? '■ Stop' : '▶ Listen'}</button>
         ${handledReview
           ? `<button class="act reply" data-open2="${esc(s.id)}">Review result</button>`
-          : `<button class="act reply" data-replyto="${esc(s.id)}">Reply</button>`}
+          : `<button class="act reply" data-replyto="${esc(s.id)}">${questions[0]?.askMode === 'async' ? 'Open session' : 'Reply'}</button>`}
         <button class="act dismiss" data-dismiss-need="${esc(s.id)}">Dismiss</button>
       </div>
     </div>`;
@@ -937,13 +937,22 @@ function wire() {
       choiceSelections.delete(session.id);
       submittingChoices.delete(session.id);
       patchSession({ session: session.id, status: 'working', question: null, summary: null, category: null, unread: 0, source: 'option-answer' });
-      toast('Choices sent — session resumed');
+      toast('Answers sent');
     } catch (error) {
       submittingChoices.delete(session.id);
       toast('Send failed: ' + (error.message || error));
       renderSoft();
     }
   };
+  for (const card of app.querySelectorAll('.needcard[data-open]')) {
+    const session = S.home?.sessions?.find(item => item.id === card.dataset.open);
+    if (!session) continue;
+    const questions = phoneOptionQuestions(session), selections = phoneSelections(session);
+    wireAnswerFields(card, questions, selections, () => {
+      const send = card.querySelector('[data-need-send]');
+      if (send) send.disabled = submittingChoices.has(session.id) || !phoneChoicesComplete(questions, selections);
+    });
+  }
   for (const el of app.querySelectorAll('[data-need-choice]')) el.addEventListener('click', (event) => {
     event.stopPropagation();
     const session = (S.home?.sessions || []).find((item) => item.id === el.dataset.needChoice);
@@ -962,8 +971,15 @@ function wire() {
     } else {
       selections.set(questionIndex, new Set([optionIndex]));
     }
-    renderSoft();
-    if (!questions.some((item) => item.multiSelect) && phoneChoicesComplete(questions, selections)) submit(session, questions);
+    const card = el.closest('.needcard');
+    for (const option of card.querySelectorAll('[data-need-choice]')) {
+      const active = !!selections.get(Number(option.dataset.question))?.has(Number(option.dataset.option));
+      option.classList.toggle('selected', active);
+      option.setAttribute('aria-pressed', active);
+    }
+    const send = card.querySelector('[data-need-send]');
+    if (send) send.disabled = submittingChoices.has(session.id) || !phoneChoicesComplete(questions, selections);
+    if (!needsSubmit(questions) && phoneChoicesComplete(questions, selections)) submit(session, questions);
   });
   for (const el of app.querySelectorAll('[data-need-send]')) el.addEventListener('click', (event) => {
     event.stopPropagation();

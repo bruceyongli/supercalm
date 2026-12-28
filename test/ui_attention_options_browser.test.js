@@ -565,6 +565,21 @@ try {
     assert.equal(answerBodies.length, previousAnswers + 1);
     assert.equal(answerBodies.at(-1).answers[0].ask_id, nativeCall.call_id);
     assert.equal(answerBodies.at(-1).answers[0].values[0].label, 'Leave unchanged');
+    const both = { ...nativeCall, call_id: nativeCall.call_id + '_mixed', arguments: JSON.stringify({
+      questions: [{ title: 'Which build?', options: ['Preview', 'Stable'] }, { title: 'Which device?' }],
+    }) };
+    sessions.at(-1).option_events = parseSessionLog(JSON.stringify({ timestamp: new Date().toISOString(), type: 'response_item', payload: both }));
+    sessions.at(-1).last_key.id += 100;
+    await asyncPage.reload();
+    await choices.filter({ hasText: 'Preview' }).click();
+    const submit = asyncCard.locator(mobile ? '[data-need-send]' : '[data-dk-choice-submit]');
+    assert.ok(await submit.isDisabled());
+    await asyncCard.locator('[data-answer-field]').fill('MacBook Air M4');
+    assert.equal(answerBodies.length, previousAnswers + 1);
+    await submit.click();
+    await asyncCard.waitFor({ state: 'detached' });
+    assert.deepEqual(answerBodies.at(-1).answers.map(a => [a.question_id, a.text || a.values[0].label]),
+      [['0', 'Preview'], ['1', 'MacBook Air M4']]);
     await asyncPage.close();
   }
 } finally {
