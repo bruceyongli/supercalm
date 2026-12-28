@@ -35,7 +35,7 @@ const api = studioDesigns({db,getProject,profiles,getSession,hermes:async()=>nul
   }});
 const engines=(await api.list(projectId)).engines;
 assert.equal(engines[0].installed,false);
-assert.deepEqual(engines.map(e=>e.label),['Hermes claude-design · Spark','Hermes claude-design · Astra 6.3','Spark direct']);
+assert.deepEqual(engines.map(e=>e.label),['Hermes claude-design','Spark direct']);
 assert.throws(()=>api.submit({...create,projectId:'missing'}),/registered/);
 assert.throws(()=>api.submit({...create,engine:'cli-options'}),/engine/);
 assert.equal(api.submit(create).state,'working');

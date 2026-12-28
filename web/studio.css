@@ -72,7 +72,9 @@
 .st-choices input { flex:none; width:16px; height:16px; margin:0; }
 .st-choices .st-mark,.st-lane .st-mark { flex:none; font-size:13px; width:26px; height:26px; border-radius:5px; }
 .st-shared-model { margin-top:9px; justify-content:space-between; color:var(--st-dim); font-size:13px; }
-.st-ui .st-shared-model select { color:var(--st-text); }
+.st-ui .st-shared-model select { color:var(--st-text); min-width:0; max-width:66%; text-overflow:ellipsis }
+.st-ui [data-run-context] { margin-top:10px }
+.st-ui .st-shared-model[hidden] { display:none }
 .studio .st-roster p { margin:8px 0 0; font-size:12px; }
 @container studio (max-width:740px) {
   .st-roster { grid-template-columns:1fr; gap:12px; }

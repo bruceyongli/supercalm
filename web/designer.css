@@ -1,5 +1,4 @@
 /* Project rail and launcher */
-#dk-side [data-view] [data-designer] .dk-agent { display:inline-block; color:#90d7c7!important; font:500 10.5px system-ui; padding:0; border:0; overflow:hidden; text-overflow:ellipsis; flex-shrink:0; max-width:50%; white-space:nowrap }
 #dk-launch .dk-two[hidden],.designer [hidden] { display:none!important }
 #dk-launch .nl-agent-head,#nl-canvas { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
 #dk-launch #nl-add-agent { background:none; font:550 13px system-ui; color:#96e5d4; border:0; cursor:pointer; padding:6px 0 6px 12px }
@@ -13,9 +12,16 @@
 #dk-launch:has([data-role=designer].on) :is([data-role=designer].on,#nl-go) { background:#24423d; border-color:#41675e; color:#96e5d4 }
 #dk-launch:has([data-role=designer].on) #nl-go { background:#79dbc7; color:#102724 }
 #dk-launch:has([data-role=designer].on) #nl-go:hover { background:#95e5d5 }
-#dk-launch #nl-canvas { justify-content:flex-start; margin-top:3px; gap:6px 10px; padding:7px 11px; background:#131e23; border-radius:9px; color:#b1c9c7 }
+#dk-launch #nl-canvas { justify-content:flex-start; gap:6px 10px; color:#b1c9c7 }
+#dk-launch [data-launch-context] { flex:1 0 min(240px,100%); min-width:0 }
+#dk-launch [data-launch-context]:has(details[open]) { flex-basis:100% }
+#dk-launch:has([data-role=designer].on) .dk-two { grid-template-columns:minmax(0,1fr) minmax(90px,30%) }
+#dk-launch:has([data-role=designer].on) .dk-two:has(#nl-effort-field[hidden]) { grid-template-columns:minmax(0,1fr) }
+#dk-launch:has([data-role=designer].on) .dk-field { min-width:0 }
+#dk-launch:has([data-role=designer].on) .dk-two select { min-width:0; width:100%; text-overflow:ellipsis }
+#dk-launch:has([data-role=designer].on) #nl-prompts { width:min(166px,50%); min-width:0 }
+#nl-canvas small { color:#a3adba }
 #dk-launch #nl-canvas[hidden],#dk-launch #nl-canvas label[hidden] { display:none }
-#dk-launch #nl-canvas select { padding:6px 8px }
 #dk-launch #nl-canvas .dk-check { margin-left:auto; cursor:pointer; white-space:nowrap; width:auto; gap:7px; min-height:30px }
 #dk-launch #nl-multiple { width:16px; height:16px; flex:none; padding:0; margin:0; cursor:pointer }
 #nl-canvas small { width:100%; line-height:1.45; font:12px/1.45 system-ui }
@@ -53,7 +59,10 @@ dialog.agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw 
 .agent-setup .as-card input[type=checkbox] { width:18px; height:18px; margin:0; flex:none }
 .agent-setup .as-config { padding:9px 12px; background:#101821; flex-wrap:wrap; font-size:12px; color:#c2cbd5; gap:8px }
 .agent-setup .as-config :is(button,select) { padding:6px 8px }
-.agent-setup .as-config label { display:flex; align-items:center; gap:7px }
+.agent-setup .as-config label { display:flex; align-items:center; gap:7px; min-width:0; max-width:100% }
+.agent-setup .as-config label[hidden] { display:none }
+.agent-setup [data-default-model] { width:min(182px,48vw); text-overflow:ellipsis }
+.agent-setup .as-config { gap:7px 10px }
 .agent-setup [data-use] { background:#233e39; color:#96e5d4; border-color:#385851 }
 .agent-setup [data-remove] { margin-left:auto; color:#e5b5b4; background:transparent; border-color:transparent }
 .agent-setup .as-about { color:#9eacbd; margin:14px 0; font-size:12px }
@@ -74,7 +83,7 @@ dialog.agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw 
   .agent-setup .as-roles button { font-size:12px }
   .agent-setup .as-card>label { padding:12px 10px; gap:9px }
   .agent-setup .as-config { padding:9px 8px; gap:6px }
-  .agent-setup .as-config label { font-size:0; gap:0 }
+  .agent-setup .as-config label { font-size:12px; gap:5px }
   .agent-setup .as-config select { font-size:12px }
   .agent-setup .as-find input { font-size:16px; padding-left:8px }
   .agent-setup .as-card i { width:29px; height:31px }
@@ -98,8 +107,14 @@ dialog.agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw 
 .designer .design-canvas :disabled { opacity:.42; cursor:default }
 .designer .design-canvas :focus-visible { outline:2px solid #80cbbb; outline-offset:-2px }
 .designer .design-canvas select { color:#ccd5de; text-overflow:ellipsis }
+.designer #composer-settings-popover { width:356px; right:min(68px,max(0px,100% - 356px)); overflow-y:auto; overscroll-behavior:contain }
+.designer #s-settings .setting select { width:calc(100% - 56px) }
+.designer #s-settings { gap:10px }
+.designer #s-settings .design-context label { letter-spacing:normal; text-transform:none }
+.designer #s-settings [data-project-preview] { max-height:min(16dvh,106px) }
+.designer #composer-settings-popover:has(details[open]) { max-height:min(72dvh,650px,var(--menu-space,72dvh)) }
 .designer [data-model] { color:var(--muted); font:12px/1.5 var(--ui); overflow-wrap:anywhere }
-.designer .story-panel :is([data-retry],[data-example],[data-use-feedback],.design-return) {
+.designer .story-panel :is([data-retry],[data-example],[data-run-options],[data-use-feedback],.design-return) {
   display:inline-flex; align-items:center; color:var(--story-mint); padding:6px 0; margin-right:12px;
   background:none; border:0; gap:6px; cursor:pointer; font:500 13px/1.4 var(--ui); text-decoration:none;
 }
@@ -262,5 +277,18 @@ dialog.agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw 
   .designer .dc-bar select { max-width:48px }
 }
 @media (max-width:950px) {
-  #session-shell.designer #s-badge { display:none }
+}
+
+.design-context { min-width:0; border:1px solid #37424b; border-radius:9px; font:13px/1.45 system-ui,sans-serif; color:#c5cdd6; background:#11181e }
+.design-context summary { cursor:pointer; padding:9px 10px; color:#dce5eb; overflow-wrap:anywhere }
+.design-context summary span { color:#90d8c4; margin-left:5px; font-size:12px }
+.design-context .context-choice { display:flex; gap:8px; align-items:center; cursor:pointer; padding:6px 10px; font-size:13px }
+.design-context [data-include-project] { width:15px; height:15px; margin:0; accent-color:#83dccc; flex:none }
+.design-context [data-project-preview] { white-space:pre-wrap; overflow:auto; max-height:min(23dvh,165px); padding:9px 11px; color:#adbcc7; background:#0b1016; font-size:12px; overflow-wrap:anywhere }
+.design-context .context-notes { display:grid; gap:5px; padding:10px; font-size:13px; min-width:0 }
+.design-context .context-notes textarea { display:block; min-height:66px; width:100%; min-width:0; border:1px solid #35414a; padding:8px 9px; box-sizing:border-box; border-radius:7px; font:13px/1.4 system-ui,sans-serif; color:#edf2f7; background:#191f26; resize:vertical }
+.design-context :focus-visible { outline:2px solid #7fbfae; outline-offset:-1px }
+@media(max-width:540px) {
+  .design-context .context-notes textarea { font-size:16px }
+  #dk-launch:has([data-role=designer].on) .dk-two { grid-template-columns:minmax(0,1fr) }
 }

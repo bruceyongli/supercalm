@@ -17,7 +17,7 @@ export function designReview(root, {data,signal,mode,submit,engine,dirty}) {
   const audit=d.audit;
   const evidence=audit?`<details class="dd-audit" ${audit.issues?'open':''}>
     <summary>Browser checks · ${audit.issues?audit.issues+' to review':audit.final.map(r=>r.width).join(' / ')+' px'}</summary>
-    <p>${esc(designAuthor(d.engine,d.skill))} ${esc(d.skillVersion)} · ${esc(d.model)}</p>
+    <p>${esc(designAuthor(d.engine,d.skill))} ${esc(d.skillVersion)} · ${esc([d.model,d.effort].filter(Boolean).join(' · '))}</p>
     ${audit.final.map(row=>`<p>${row.width}px · ${row.screens} screens · ${row.buttons} working controls
       ${row.issues.length?' · '+esc(row.issues.join('\n')):''}</p>`).join('')}
     <small>${audit.verified?audit.selected===2?'Revised after visual review.':'Kept the first draft after comparing checks.':'Only the first draft was verified.'} Visual approval is yours.</small>

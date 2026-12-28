@@ -6,6 +6,7 @@
 import { api, escapeHtml as esc, fmtAgo, wireMic } from './common.js';
 import { navigate } from './navigation.js';
 import { isStaleSessionPatch, mergeSessionPatch, mergeSessionSnapshot } from './session-state.js';
+import { contextPanel, modelPicker } from './design-settings.js';
 import { openAgentSetup } from './agent-setup.js';
 import { groupedModelOptions } from './model-select.js';
 import { attentionCopy, cleanAttentionText } from './attention-preview.js';
@@ -310,7 +311,7 @@ function patchRailSession(current, next) {
   const nextAge = next.querySelector('.dk-sess-l1 > .dk-sess-age');
   const currentSummary = current.querySelector('.dk-sess-l2');
   const nextSummary = next.querySelector('.dk-sess-l2');
-  if (!currentDot || !nextDot || !currentTitle || !nextTitle || !currentAgent || !nextAgent
+  if (!currentDot || !nextDot || !currentTitle || !nextTitle || !!currentAgent!==!!nextAgent
       || !currentAge || !nextAge || !currentSummary || !nextSummary) return false;
 
   syncAttributes(current, next);
@@ -318,8 +319,10 @@ function patchRailSession(current, next) {
   // CSS animation, so frequently-updating sessions look as though they blink faster (or never pulse).
   syncAttributes(currentDot, nextDot);
   currentTitle.textContent = nextTitle.textContent;
-  syncAttributes(currentAgent, nextAgent);
-  currentAgent.textContent = nextAgent.textContent;
+  if(currentAgent){
+    syncAttributes(currentAgent, nextAgent);
+    currentAgent.textContent = nextAgent.textContent;
+  }
   currentAge.textContent = nextAge.textContent;
   const project = currentSummary.querySelector('.dk-sess-proj'), nextProject = nextSummary.querySelector('.dk-sess-proj');
   if (project && nextProject) { project.textContent = nextProject.textContent; syncAttributes(project, nextProject); }
@@ -551,7 +554,7 @@ function renderSide() {
        ${s.id === cur ? 'aria-current="page"' : ''} ${pins.has(s.id) ? 'data-pinned' : ''}
        ${needsSessionAttention(s) ? `data-attention="${reportKind(s)}"` : ''} ${cleaning.has(s.id) ? 'data-cleaning' : ''}
        ${s.tool==='designer'?'data-designer':''} title="${s.tool==='designer'?esc(s.agentLabel || 'Designer')+' · ':''}${esc(railTitle(s))}${cleaning.has(s.id) ? ' · ' + cleaning.get(s.id) : ''}">
-      <span class="dk-sess-l1"><i class="dk-dot ${indicator.dot}" data-indicator="${esc(indicator.kind)}" role="img" aria-label="${esc(indicator.detail)}" title="${esc(indicator.detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool,s.tool==='designer'?s.agentLabel?.split(' · ')[0]:s.tool)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
+      <span class="dk-sess-l1"><i class="dk-dot ${indicator.dot}" data-indicator="${esc(indicator.kind)}" role="img" aria-label="${esc(indicator.detail)}" title="${esc(indicator.detail)}"></i><b>${esc(railTitle(s))}</b>${s.tool==='designer'?'':agentChip(s.tool)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
       <span class="dk-sess-l2">${s.project ? `<span class="dk-sess-proj" title="${esc(s.project)}">${esc(s.project)}</span>` : ''}${s.tool==='designer'?'':resourceLineHtml()}</span>
     </a>` };
   };
@@ -842,18 +845,17 @@ export async function openLaunch(opts = {}) {
             <div class="dk-seg" role="group" aria-labelledby="nl-design-label"></div>
           </div>
         </div>
-        <div id="nl-canvas" hidden>
-          <span>Canvas</span>
-          <select aria-label="Designer model" id="nl-design-model"><option value="spark">Spark</option><option value="astra">Astra 6.3 · medium</option></select>
-          <label class="dk-check"><input type="checkbox" id="nl-multiple"> Ask all designers</label>
-          <small id="nl-design-note"></small>
-        </div>
       </div>
       <div class="dk-two">
         <label class="dk-field">Model<select id="nl-model"></select></label>
         <label class="dk-field">Autonomy<select id="nl-auto"><option value="full">full — hands-off</option><option value="auto">auto</option><option value="ask">ask</option></select></label>
       </div>
       <label class="dk-field" id="nl-effort-field">Effort<select id="nl-effort"></select></label>
+      <div id="nl-canvas" hidden>
+        <div data-launch-context></div>
+        <label class="dk-check"><input type="checkbox" id="nl-multiple"> Ask all designers</label>
+        <small id="nl-design-note"></small>
+      </div>
       <div id="nl-pi" hidden>
         <label class="dk-field">Pi model override<input id="nl-pi-model" placeholder="provider/model or leave blank for Pi default" autocomplete="off" maxlength="160" /></label>
         <label class="dk-check"><input type="checkbox" id="nl-pi-full" /> Allow full Pi tools, including shell and file writes, without per-tool approval.</label>
@@ -882,17 +884,19 @@ export async function openLaunch(opts = {}) {
   const isDesigner=()=>!!activeDesigner();
   const deviceHidden=q('#nl-device').parentElement.hidden, taskHint=q('#nl-task').placeholder;
   const designIds=new Map();
+  const designPicker=modelPicker(q('#nl-model'),q('#nl-effort'));
+  const background=contextPanel(q('[data-launch-context]'));
+  const selectProject=()=>background.setProject(q('#nl-project').value || '');
   const syncDesign=()=>{
     const multiple=q('#nl-multiple').checked;
-    const astra=q('#nl-design-model').value==='astra';
     q('label[for=nl-task]').textContent=multiple?'Design brief':'Design brief (optional)';
     q('#nl-task').placeholder=multiple?'One brief for all selected designers.':'Describe your design, or start with a blank canvas.';
     q('#nl-gate').textContent='';
     q('#nl-go').textContent=multiple?'Open '+designers.length+' canvases':'Open canvas';
     q('#nl-design-note').textContent=(multiple?'The same brief runs in separate sessions, one at a time. ':'')+
-      (astra?'Briefs and screenshots go through the Codex proxy.':'');
+      designPicker.notice();
   };
-  q('#nl-multiple').onchange=q('#nl-design-model').onchange=syncDesign;
+  q('#nl-multiple').onchange=syncDesign;
   q('#nl-task').addEventListener('input',()=>{
     if(isDesigner())q('#nl-gate').textContent='';
   });
@@ -910,8 +914,17 @@ export async function openLaunch(opts = {}) {
   const fillModels = () => {
     const design=isDesigner();
     q('#nl-device').parentElement.hidden=deviceHidden || design;
-    q('.dk-two').hidden=design;
-    q('#nl-prompts').hidden=!!review || design;
+    q('#nl-auto').closest('label').hidden=design;
+    const effortField=q('#nl-effort-field');
+    if(design)q('.dk-two').append(effortField);
+    else if(effortField.parentElement===q('.dk-two'))q('.dk-two').after(effortField);
+    const templates=q('#nl-prompts');
+    templates.length=1;
+    bindPrompts(templates,q('#nl-task'),design ? [
+      ['Redesign a flow','Redesign this flow … Preserve the existing capabilities and show what happens after the primary action.'],
+      ['Explore a layout','Explore a new layout … Make the most frequent action easy to find and show the mobile layout.'],
+      ['Prototype an interaction','Prototype this interaction … Include the starting screen, a realistic next step and a way back.'],
+    ] : undefined);
     q('#nl-project option[value="__new"]').disabled=design;
     if (design && q('#nl-project').value==='__new') {
       q('#nl-project').selectedIndex=-1;
@@ -923,7 +936,8 @@ export async function openLaunch(opts = {}) {
     q('#nl-multiple').checked=false;
     q('#nl-multiple').parentElement.hidden=designers.length<2;
     if(design){
-      q('#nl-design-model').value=activeDesigner().model;
+      designPicker.set(stateCache.designModels,activeDesigner());
+      selectProject();
       syncDesign();
     }else q('#nl-go').textContent='Launch';
     q('#nl-gate').textContent='';
@@ -939,13 +953,19 @@ export async function openLaunch(opts = {}) {
       q('#nl-auto').value = previousAutonomy;
       previousAutonomy = null;
     }
+    if(design)return;
+    q('#nl-model').title='';
     q('#nl-model').innerHTML = groupedModelOptions(t?.models || [], {
       selected: t?.model || '',
       leading: (t?.models || []).length ? [] : [{ value: '', label: 'default' }],
     });
     fillEfforts({ reset: true });
   };
-  q('#nl-model').onchange = () => fillEfforts();
+  q('#nl-model').onchange = () => {
+    if(!isDesigner())return fillEfforts();
+    designPicker.levels(q('#nl-effort').value);
+    syncDesign();
+  };
   function choose(id){
     const selected=toolBtns.find(b=>b.dataset.tool===id);
     if(!selected || selected.disabled)return;
@@ -976,7 +996,7 @@ export async function openLaunch(opts = {}) {
       q('#nl-gate').textContent='Choose another agent.';
       return;
     }
-    if(prior.model!==activeDesigner().model)q('#nl-design-model').value=activeDesigner().model;
+    if(prior.model!==activeDesigner().model || prior.effort!==activeDesigner().effort)designPicker.set(stateCache.designModels,activeDesigner());
     q('#nl-multiple').parentElement.hidden=designers.length<2;
     if(designers.length<2)q('#nl-multiple').checked=false;
     syncDesign();
@@ -1009,6 +1029,7 @@ export async function openLaunch(opts = {}) {
   const syncNewProj = () => {
     q('#nl-newproj').hidden = q('#nl-project').value !== '__new';
     const project = projects.find(p => p.id === q('#nl-project').value);
+    if(isDesigner())selectProject();
     const saved = project && localStorage.getItem('aios_launch_device_' + project.id);
     const preferred = project?.launch_node || project?.execution_node || devices.find(d => d.id === saved && d.online)?.id;
     q('#nl-device').value = preferred || devices.find(d => d.default && d.online)?.id || devices.find(d => d.online)?.id || '';
@@ -1075,7 +1096,6 @@ export async function openLaunch(opts = {}) {
   }
   q('#nl-device').addEventListener('change', () => { q('#nl-pi-full').checked = false; });
   q('#nl-project').addEventListener('change', () => { q('#nl-pi-full').checked = false; });
-  bindPrompts(q('#nl-prompts'), q('#nl-task'));
   q('#nl-example').onclick = () => {
     const task = q('#nl-task');
     if(isDesigner() && !task.value.trim()) task.value='Design a weekly focus dashboard. Let me choose a day, inspect its sessions, then return to the week.';
@@ -1116,6 +1136,8 @@ export async function openLaunch(opts = {}) {
       const projectId=q('#nl-project').value;
       if(isNew || !projects.some(p=>p.id===projectId)) { q('#nl-gate').textContent='Choose an existing project.'; return; }
       if(task.length>3000) {q('#nl-gate').textContent='Limit the brief to 3,000 characters.';return;}
+      const choices={...designPicker.values(),...background.values()};
+      if(!choices.model){q('#nl-gate').textContent='Choose an available model.';return;}
       const chosen=activeDesigner();
       const agents=q('#nl-multiple').checked?[chosen,...designers.filter(d=>d!==chosen)]:[chosen];
       if(agents.length>1 && !task){q('#nl-gate').textContent='Enter one brief for all designers.';return;}
@@ -1125,10 +1147,10 @@ export async function openLaunch(opts = {}) {
       try {
         for(const d of agents){
           if(!m.isConnected || opts.signal?.aborted)return;
-          const engine=d.engine+(q('#nl-design-model').value==='astra'?'-astra':'');
-          const key=JSON.stringify([projectId,engine,task]);
+          const engine=d.engine;
+          const key=JSON.stringify([projectId,engine,task,choices]);
           if(!designIds.has(key))designIds.set(key,crypto.randomUUID());
-          const body={action:'open',projectId,id:designIds.get(key),brief:task,engine};
+          const body={action:'open',projectId,id:designIds.get(key),brief:task,engine,...choices};
           const result=await api('api/studio/designs',{method:'POST',headers:{'content-type':'application/json','x-aios-studio':'1'},body:JSON.stringify(body)});
           if(result.session?.id!=='d_'+body.id)throw Error('Could not confirm the design session.');
           upsertSession(result.session);

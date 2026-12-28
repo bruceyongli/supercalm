@@ -8,6 +8,7 @@ import { upsertSession, openLaunch, togglePin, pinLabel, subscribeHome, toast } 
 import { studioDialog, option } from '../workflow-editor.js';
 import { mountCanvas } from '../design-editor.js';
 import { designReview, workflowURL } from '../design-review.js';
+import { contextPanel, modelPicker } from '../design-settings.js';
 import { designerFor, designAuthor as provider } from '../design-identity.js';
 
 const example='Design a weekly focus dashboard. Let me choose a day, inspect its sessions, then return to the week.';
@@ -23,7 +24,6 @@ const markup=`<div id="session-shell" class="session-shell embedded designer">
     <span id="s-title"><button id="session-identity" title="Session details">
       <b data-project-name></b><span class="slash">/</span><span id="session-title-value">Designer</span>${glyph('down')}</button>
     </span>
-    <span id="s-badge"><small>Designer</small></span>
     <div id="session-toolbar" class="session-toolbar">
       ${workspaceTabs({key:'canvas',label:'Canvas',description:'View and edit the design'})}
       <div class="view-actions">${storyFindMarkup}</div>
@@ -51,9 +51,13 @@ export function init(host, params) {
   const panel=q('#story-panel'), stage=q('.design-canvas'),dialogs=q('.design-dialogs');
   const input=q('#reply'), form=q('#message-box'), status=q('#composer-notice');
   const settings=q('#s-settings');
-  settings.innerHTML=`<label class="setting">Run with<select data-engine data-set="engine"></select></label>
-    <small data-model></small>`;
-  const engine=q('[data-engine]');
+  settings.innerHTML=`<label class="setting">Agent<select data-engine data-set="engine"></select></label>
+    <label class="setting">Model<select data-set="model"></select></label>
+    <label class="setting">Effort<select data-effort></select></label>
+    <div data-settings-context></div><small data-model></small>`;
+  const engine=q('[data-engine]'),model=q('[data-set=model]'),effort=q('[data-effort]');
+  const picker=modelPicker(model,effort),background=contextPanel(q('[data-settings-context]'));
+  const editContext=()=>{composer.setComposerSettingsOpen(true);background.open();};
   let data,canvas,canvasCtrl,token=0,timer,refresh,submitting=false,dirty=false;
   let layout,compact,initial=true,activeVersion=params.version,reference,selecting=false;
   const busy=()=>data?.job?.state==='working';
@@ -67,6 +71,7 @@ export function init(host, params) {
     hint:()=>provider(engine.value,data?.engines.find(e=>e.id===engine.value)?.skill),
     stt:()=>data?'&project='+encodeURIComponent(data.projectId):'',
     commands:()=>[
+      {name:'context',hint:'project and session notes',run:editContext},
       {name:'canvas',hint:'open design',run:()=>setPane('canvas')},
       ...(busy()?[{name:'stop',hint:'cancel request',run:cancel}]:[]),
     ],
@@ -128,11 +133,14 @@ export function init(host, params) {
   installDivider(q('#workspace-divider'),q('.session-main'),root,signal,40);
   function updateComposer(){
     input.disabled=!data;
-    const blocked=!data || submitting || selecting || busy() || dirty || form.dataset.dictating || !engine.value || reference?.pending();
+    const blocked=!data || submitting || selecting || busy() || dirty || form.dataset.dictating || !engine.value || !model.value || reference?.pending();
     q('#send').disabled=!!blocked || !input.value.trim();
-    engine.disabled=submitting || busy();
+    engine.disabled=effort.disabled=!data || submitting || busy();
+    model.disabled=engine.disabled || engine.value==='spark';
+    background.lock(engine.disabled);
     const message=dirty?'Save the canvas as a version before sending another request.':
-      data && !engine.value?'This agent is unavailable. Add it in New session or choose another under Run with.':'';
+      data && !engine.value?'This agent is unavailable. Add it in New session or choose another in Run settings.':
+      data && !model.value?'Choose an available model in Run settings.':'';
     q('#send').title=message || 'Send';
     status.hidden=!message;
     if(status.textContent!==message)status.textContent=message;
@@ -142,19 +150,38 @@ export function init(host, params) {
     const option=data.engines.find(e=>e.id===engine.value);
     const author=engine.value?provider(engine.value,option?.skill):'Choose agent';
     toggle.innerHTML=glyph('tools')+'<span>'+esc(author)+'</span>'+glyph('down');
-    toggle.title=(option?.label || 'Designer')+' · Run settings';
+    toggle.title=[option?.label || 'Designer',picker.current()?.modelLabel,effort.value,'Run settings'].filter(Boolean).join(' · ');
     toggle.setAttribute('aria-label',toggle.title);
-    q('[data-model]').textContent=(option?.skill?author+' · ACP · ':'Model · ')+(option?.model || data.model)
-      +(engine.value.endsWith('-astra')?' · Sends the brief, references and preview images via the Codex proxy.':'');
-    q('#s-badge small').textContent=author;
+    q('[data-model]').textContent=picker.notice();
     const intro=q('[data-intro-author]');
     if(intro)intro.textContent=author;
-    q('#s-badge').title=toggle.title;
     settings.setAttribute('aria-busy','false');
     updateComposer();
   }
+  // Stage the next turn alongside its unsent draft in this tab. A server
+  // revision on another device supersedes unsent settings from an older visit.
+  const settingsKey=id+'.design.settings';
+  const choices=()=>({engine:engine.value,...picker.values(),...background.values()});
+  function stageSettings(){
+    if(!data || !engine.value || !model.value || busy() || submitting)return;
+    try{
+      sessionStorage.setItem(settingsKey,JSON.stringify({projectId:data.projectId,revision:data.session.revision,values:choices()}));
+    }catch{}
+  }
+  settings.addEventListener('change',stageSettings);
+  settings.querySelector('[data-context]').addEventListener('input',stageSettings);
+  const modelsForAgent=()=>engine.value==='spark'?data.designModels.filter(m=>m.id==='spark'):data.designModels;
   function refreshEngines(){
-    const selected=engine.value || data.job?.engine || data.design?.engine || data.launchEngine;
+    let saved=data.settings;
+    if(initial)try{
+      const staged=JSON.parse(sessionStorage.getItem(settingsKey));
+      if(!busy() && staged?.projectId===data.projectId && staged.revision===data.session.revision)saved=staged.values;
+      else sessionStorage.removeItem(settingsKey);
+    }catch{}
+    const original=saved?.engine || data.job?.engine || data.design?.engine || data.launchEngine;
+    const selected=engine.value || designerFor(original)?.engine || original;
+    const selection=model.value?picker.values():saved || {model:original?.endsWith('-astra')?'astra':'spark'};
+    background.setProject(data.projectId,data.projectContext,saved);
     engine.innerHTML=data.engines.map(e=>option(e.id,e.label,selected===e.id && e.installed)).join('');
     data.engines.forEach((e,i)=>{engine.options[i].disabled=!e.installed;});
     if(selected && !data.engines.some(e=>e.id===selected && e.installed)){
@@ -162,9 +189,16 @@ export function init(host, params) {
       engine.options[0].disabled=true;
       engine.value='';
     }else if(!selected)engine.value='spark';
+    picker.set(modelsForAgent(),selection);
     showEngine();
   }
-  engine.onchange=showEngine;
+  engine.onchange=()=>{
+    picker.set(modelsForAgent(),
+      data.engines.find(e=>e.id===engine.value));
+    showEngine();
+  };
+  model.onchange=()=>{picker.levels(effort.value);showEngine();};
+  effort.onchange=showEngine;
   const request=(version,scope=signal)=>api('api/studio/designs?'+new URLSearchParams({thread,...(version?{id:version}:{})}),{signal:scope});
   // Refresh only the choices. Repainting the session would discard unsaved canvas edits.
   let catalogRequest=0;
@@ -174,6 +208,7 @@ export function init(host, params) {
       const result=await request(activeVersion);
       if(signal.aborted || !data || current!==catalogRequest)return;
       data.engines=result.engines;
+      data.designModels=result.designModels;
       refreshEngines();
     }catch(e){fail(e);}
   },{signal});
@@ -234,9 +269,11 @@ export function init(host, params) {
     input.focus();
   }
   function empty(el){
-    el.innerHTML=`<div class="design-intro"><div data-intro-author>${esc(q('#s-badge small').textContent)}</div><h2>What are we designing?</h2>
+    el.innerHTML=`<div class="design-intro"><div data-intro-author>${esc(q('#composer-settings-toggle span').textContent)}</div><h2>What are we designing?</h2>
       <p>Describe the screen and how it should work.</p>
-      <button data-example>Try a weekly dashboard ${glyph('external')}</button></div>`;
+      <button data-example>Try a weekly dashboard ${glyph('external')}</button>
+      <button data-run-options>Project context</button></div>`;
+    el.querySelector('[data-run-options]').onclick=editContext;
     el.querySelector('button').onclick=()=>input.value.trim()?input.focus():fill(example);
   }
   function decorate(el,ev){
@@ -413,8 +450,13 @@ export function init(host, params) {
     const current=++token;
     submitting=true;updateComposer();
     try{
+      if(['create','revise','review'].includes(body.action)){
+        if(!model.value || !engine.value)throw Error('Choose an agent and model in Run settings.');
+        body={...body,...choices()};
+      }
       const result=await post(body);
       if(signal.aborted || current!==token)return;
+      if(body.engine)try{sessionStorage.removeItem(settingsKey);}catch{}
       if(sent){
         if(sent.resend)composer.rememberHistory(sent.text);
         else {
@@ -447,7 +489,7 @@ export function init(host, params) {
     }
   }
   function sendInput({resend}={}){
-    if(!data || submitting || selecting || form.dataset.dictating || !engine.value)return;
+    if(!data || submitting || selecting || form.dataset.dictating || !engine.value || !model.value)return;
     if(busy() || dirty)return fail(Error(dirty?'Save your edits first.':'Wait for the current design request to finish.'));
     if(!resend && q('#send').disabled)return;
     const draft=input.value;

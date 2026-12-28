@@ -4,8 +4,9 @@ import { createHash } from 'node:crypto';
 import { migrationError } from './execution_identity.js';
 import { hermesPath } from './studio_hermes.js';
 import { designBrowserAvailable } from './design_probe.js';
-import { HELPER_MODEL } from './helper_model.js';
-import { runDesigner, parseDesign, designModel } from './studio_designer.js';
+import { designModels, designSettings, designRoute } from './design_settings.js';
+import { designContext } from './design_context.js';
+import { runDesigner, parseDesign } from './studio_designer.js';
 import { designThreads } from './design_threads.js';
 import { sampleHostResources } from './resource_usage.js';
 import { designerFor } from '../web/design-identity.js';
@@ -36,7 +37,7 @@ export function prepareDesignHandoff(db, projectId, designId) {
   };
 }
 
-export function studioDesigns({db, getProject, getSession = () => null, generate = runDesigner, host = sampleHostResources, hermes = canRunHermes, profiles = designerProfiles(db), notify = () => {}}) {
+export function studioDesigns({db, getProject, guidance=()=>'', getSession = () => null, generate = runDesigner, host = sampleHostResources, hermes = canRunHermes, profiles = designerProfiles(db), notify = () => {}}) {
   db.exec(`CREATE TABLE IF NOT EXISTS studio_designs (
     id TEXT PRIMARY KEY, projectId TEXT NOT NULL, root TEXT NOT NULL, parent TEXT,
     version INTEGER NOT NULL, brief TEXT NOT NULL, feedback TEXT NOT NULL, createdAt INTEGER NOT NULL,
@@ -88,16 +89,19 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
     });
     return {...meta, ...JSON.parse(design), sessions, reviews:reviews.all(id).map(({report,...r}) => ({...r, ...JSON.parse(report)}))};
   }
+  function context(projectId){
+    const p=project(projectId);
+    return designContext(p,profiles.added(),guidance(projectId));
+  }
   async function list(projectId, id, thread) {
     if (thread != null) projectId = threads.read(thread,projectId).projectId;
     const p = project(projectId);
     const agents=profiles.added();
     const installed=agents.length>0 && !!await hermes();
-    const engines=agents.flatMap(a=>[a.engine,a.engine+'-astra'].map(key=>({
-      id:key,label:a.label+' · '+(key===a.engine?'Spark':'Astra 6.3'),skill:a.skill,agentId:a.id,installed,model:designModel(key)
-    })));
-    engines.push({id:'spark',label:'Spark direct',installed:true,model:HELPER_MODEL});
-    const base={projectId,engines,model:HELPER_MODEL};
+    const engines=agents.map(a=>({id:a.engine,label:a.label,skill:a.skill,agentId:a.id,installed,
+      model:a.model || 'spark',effort:a.effort}));
+    engines.push({id:'spark',label:'Spark direct',installed:true,model:'spark'});
+    const base={projectId,engines,designModels:designModels(),projectContext:context(projectId)};
     if (thread == null) {
       const design=id ? get(projectId,id) : null;
       const root=design?.root || (active?.projectId===projectId ? active.root : null);
@@ -111,7 +115,7 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
     // Drafts are visible only to this thread. They never enter version history,
     // the session rail or the approval / developer handoff path.
     const preview=active?.root===thread && active.id===row.job?.id && active.projectId===projectId ? active.preview : null;
-    return {...base,launchEngine:row.launchEngine,session:threads.entry(row,p),job:row.job,versions,design,...(preview && {preview})};
+    return {...base,launchEngine:row.launchEngine,settings:row.settings,session:threads.entry(row,p),job:row.job,versions,design,...(preview && {preview})};
   }
   function submit(input) {
     const {projectId, action, id, target, thread} = input || {};
@@ -124,9 +128,9 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
         profiles.resolve(engine);
       }
       if(input.brief)required(input.brief,3000);
-      const t=threads.open(id,projectId,engine);
+      const t=threads.open(id,projectId,engine,designSettings(input));
       if(input.brief){
-        submit({action:'create',id,thread:id,projectId,brief:input.brief,engine});
+        submit({...input,action:'create',thread:id});
         return {session:threads.entry(threads.read(id,projectId),p)};
       }
       return {session:threads.entry(t,p)};
@@ -172,6 +176,10 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
     if (reference) parts.push(reference);
     if (action==='create' && thread) parts.push(thread);
     if (action==='edit') parts.push(input.html);
+    // Old requests still have the exact same receipt. New requests bind all
+    // choices, without persisting a copy of the project's current document.
+    else if(['model','effort','includeProject','context'].some(k=>Object.hasOwn(input,k)))
+      parts.push([input.model,input.effort,input.includeProject,input.context]);
     const fingerprint = createHash('sha256').update(JSON.stringify(parts)).digest('hex');
     const done = receipt.get(id,id);
     const pending=active?.id===id ? active : queue.find(q=>q.id===id);
@@ -183,22 +191,27 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
     if (active?.root===root || queue.some(q=>q.root===root) ||
         (action!=='edit' && ((active && !existing) || queue.length>=12)))
       throw invalid('The designer is busy. Wait for the current request to finish.',409);
-    if (!prior && (existing || threads.open(root,projectId,engine)).version) throw invalid('This session already has a design. Open the latest version.',409);
+    const saved=(existing || (prior && threads.read(root,projectId)))?.settings;
+    const settings=action==='edit'?null:designSettings({
+      ...(saved?.engine===engine && input.model===undefined && {model:saved.model,effort:saved.effort}),
+      context:saved?.context,includeProject:saved?.includeProject,...input,
+    });
+    if (!prior && (existing || threads.open(root,projectId,engine,settings)).version) throw invalid('This session already has a design. Open the latest version.',409);
     if (action==='edit') {
       // Normalizing HTML and applying inspector styles can grow a valid draft.
       const html=required(input.html,48000);
       const parsed=parseDesign(`<style>${prior.css}</style>${html}<checks>${prior.checks}</checks>`,48000);
       if (parsed.html!==html || parsed.css!==prior.css.trim()) throw invalid('Invalid design markup.');
-      const result={html,css:prior.css,checks:prior.checks,engine:prior.engine,model:prior.model,skill:prior.skill,skillVersion:prior.skillVersion,manual:true};
+      const result={html,css:prior.css,checks:prior.checks,engine:prior.engine,model:prior.model,modelKey:prior.modelKey,effort:prior.effort,skill:prior.skill,skillVersion:prior.skillVersion,manual:true};
       save.run(id,projectId,root,prior.id,root,brief,feedback,Date.now(),JSON.stringify(result),fingerprint);
       threads.change(root);
       return {id,state:'done',designId:id};
     }
     const ctrl = new AbortController();
     const job={id,action,target:prior?.id,startedAt:Date.now(),state:'working',queued:!!active,text:image ? '' : feedback || brief,engine,
-      model:designModel(engine),...(profile && {skill:profile.name})};
+      model:designRoute(settings.model,settings.effort).model,modelKey:settings.model,effort:settings.effort,...(profile && {skill:profile.name})};
     if (reference) job.hasReference = true;
-    threads.change(root,job);
+    threads.change(root,job,settings);
     async function work() {
       const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(engine==='spark' || image ? 180000 : 660000)]);
       try {
@@ -221,7 +234,9 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
           signal.throwIfAborted();
           if (active?.id===id && active.root===root) active.preview=draft;
         };
-        const result = await generate({engine, profile, brief, feedback, image, reference, previous, signal, progress, preview});
+        const result = await generate({engine, profile, brief, feedback, image, reference, previous, signal, progress, preview,
+          modelKey:settings.model,effort:settings.effort,context:settings.context,
+          projectContext:settings.includeProject ? context(projectId) : undefined});
         signal.throwIfAborted();
         if (project(projectId).path !== p.path) throw invalid('The project changed while designing.');
         if (image) saveReview.run(id,target,Date.now(),JSON.stringify(result),fingerprint);
@@ -255,8 +270,8 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
       const t=threads.read(sid.slice(2),projectId);
       // Keep the original participant and model even if the next revision
       // of the same canvas is handed to a different designer.
-      return {...threads.entry(t,p),launchEngine:t.launchEngine};
+      return {...threads.entry(t,p),launchEngine:t.launchEngine,launchModel:t.launchSettings?.model,launchEffort:t.launchSettings?.effort};
     } catch (e) { if (e.status===404) return null; throw e; }
   }
-  return {list, submit, reference, checkBatch, runSession};
+  return {list, submit, context, reference, checkBatch, runSession};
 }

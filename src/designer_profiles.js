@@ -2,6 +2,7 @@
 // suggestions and project files cannot supply executable commands or URLs.
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { designRoute } from './design_settings.js';
 import { designers, designerFor } from '../web/design-identity.js';
 import { designSkill, reviewedHermesSource } from './studio_hermes.js';
 import { migrationError } from './execution_identity.js';
@@ -84,11 +85,13 @@ export function designerProfiles(db,{load=loadProfile}={}) {
     db.exec(`CREATE TABLE designer_profiles (
       id TEXT PRIMARY KEY, version TEXT NOT NULL, source TEXT NOT NULL, model TEXT NOT NULL, addedAt INTEGER NOT NULL
     )`);
+  }},{id:'designer.profiles.effort.v1',description:'Default reasoning effort per designer',up(db){
+    db.exec('ALTER TABLE designer_profiles ADD COLUMN effort TEXT');
   }}]);
   const get=db.prepare('SELECT * FROM designer_profiles WHERE id=?');
-  const list=db.prepare('SELECT id,version,model FROM designer_profiles ORDER BY addedAt,rowid');
+  const list=db.prepare('SELECT id,version,model,effort FROM designer_profiles ORDER BY addedAt,rowid');
   const remove=db.prepare('DELETE FROM designer_profiles WHERE id=?');
-  const configure=db.prepare('UPDATE designer_profiles SET model=? WHERE id=?');
+  const configure=db.prepare('UPDATE designer_profiles SET model=?,effort=? WHERE id=?');
   const insert=db.prepare(`INSERT INTO designer_profiles(id,version,source,model,addedAt) VALUES(?,?,?,'spark',?)
     ON CONFLICT(id) DO UPDATE SET version=excluded.version,source=excluded.source`);
   function agent(id) {
@@ -99,7 +102,7 @@ export function designerProfiles(db,{load=loadProfile}={}) {
   function added(){
     return list.all().flatMap(r=>{
       const d=designers.find(d=>d.id===r.id && d.version===r.version);
-      return d ? [{...d,model:r.model,defaultEngine:d.engine+(r.model==='astra'?'-astra':'')}] : [];
+      return d ? [{...d,model:r.model,effort:r.effort ?? (r.model==='astra'?'medium':null),defaultEngine:d.engine}] : [];
     });
   }
   function resolve(engine){
@@ -119,12 +122,13 @@ export function designerProfiles(db,{load=loadProfile}={}) {
       insert.run(id,d.version,source,Date.now());
     }
   }
-  function settings({action,id,model}){
+  function settings({action,id,model,effort}){
     const d=agent(id);
     if(action==='remove')remove.run(id);
-    else if(action==='configure' && ['astra','spark'].includes(model)){
+    else if(action==='configure'){
+      const route=designRoute(model,effort);
       resolve(d.engine);
-      configure.run(model,id);
+      configure.run(model,route.effort,id);
     }else throw invalid('Choose a supported model.');
     return {designers:added()};
   }

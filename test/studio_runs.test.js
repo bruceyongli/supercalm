@@ -105,12 +105,12 @@ try {
     return {name:d.skill,version:d.version};
   }};
   const canvases = studioDesigns({db,getProject:deps.getProject,profiles,host:async()=>({level:'healthy'}),
-    generate:async({engine,brief,profile})=>{
-      turns.push([engine,brief]);
+    generate:async({engine,brief,profile,modelKey,effort,context,projectContext})=>{
+      turns.push([engine,brief,modelKey,effort,context,projectContext?.name]);
       return {engine,skill:profile.name,model:'Fixture',html:'',css:'',checks:''};
     }});
   const offline = studioRuns({...deps,devices:()=>assert.fail(),baseFor:()=>assert.fail(),checkTools:()=>assert.fail(),dispatch:()=>assert.fail()});
-  const visual={id:randomUUID(),projectId:project.id,tools:designers.map(d=>d.id),designModel:'astra',task:'Design an activity chart.'};
+  const visual={id:randomUUID(),projectId:project.id,tools:designers.map(d=>d.id),designModel:'astra',designEffort:'high',context:'Include an overview',task:'Design an activity chart.'};
   for(const patch of [{tools:['opendesign']},{tools:['opendesign','opendesign']},{tools:['opendesign','spark']},
     {designModel:'unknown'},{task:'x'.repeat(3001)}]) {
     await assert.rejects(offline.createRun({...visual,...patch},canvases),{status:400});
@@ -121,6 +121,8 @@ try {
   added.add('impeccable');
   const batch=await offline.createRun(visual,canvases);
   assert.equal(batch.base,'');
+  assert(batch.lanes.every(l=>l.designEffort==='high'));
+  assert(!JSON.stringify(batch).includes(visual.context));
   assert.deepEqual(batch.lanes.map(l=>l.agentId),visual.tools);
   assert.equal(new Set(batch.lanes.map(l=>l.sessionId)).size,3);
   assert(batch.lanes.every(l=>l.tool==='designer' && l.sessionId.startsWith('d_') && l.designModel==='astra' && !l.error));
@@ -129,7 +131,7 @@ try {
   const read=offline.listRuns(canvases).find(r=>r.id===batch.id);
   assert(read.lanes.every(l=>l.summary==='Draft v1'));
   assert.deepEqual(await studioRuns(deps).createRun(visual,canvases),read);
-  assert.deepEqual(turns,designers.map(d=>[d.engine+'-astra',visual.task]));
+  assert.deepEqual(turns,designers.map(d=>[d.engine,visual.task,'astra','high',visual.context,project.name]));
   await assert.rejects(offline.createRun({...visual,designModel:'spark'},canvases),{code:'studio-run-conflict'});
   const checks=[];
   const mixed=studioRuns({...deps,checkTools:(device,tools)=>checks.push(tools)});
@@ -143,7 +145,7 @@ try {
   assert.equal(mixed.getRunBase(merged.lanes[0].sessionId),merged.base);
   assert.equal(mixed.getRunBase(merged.lanes[1].sessionId),null);
   await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(turns.at(-1),['impeccable',source.task]);
+  assert.deepEqual(turns.at(-1),['impeccable',source.task,'spark',null,'',project.name]);
   assert.equal(dispatched.length,3,'only the coding participant starts a CLI');
 
   const remote = { ...project, path: '/not-on-controller', launch_node: 'device' };

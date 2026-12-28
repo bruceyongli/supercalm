@@ -2,6 +2,7 @@ import { designers } from '../web/design-identity.js';
 import { codingAgents, connectDesignerRuntime } from './agent_runtime.js';
 import { migrationError } from './execution_identity.js';
 import { fleetBody, fleetFetch, fleetOrigin } from './fleet_transport.js';
+import { designModels } from './design_settings.js';
 import { HELPER_MODEL } from './helper_model.js';
 import { fleetKey } from './model_catalog.js';
 
@@ -49,7 +50,7 @@ async function makePlan(entries,intent,model){
 }
 
 export function agentSetup({profiles,model=setupModel,ensureDesign=connectDesignerRuntime,connectCode,authorize,device}){
-  const snapshot=()=>({catalog,designers:profiles.added()});
+  const snapshot=()=>({catalog,designers:profiles.added(),designModels:designModels()});
   async function submit(body){
     if(!body || typeof body!=='object'||Array.isArray(body))throw invalid('Choose an agent.');
     const {action,ids,intent}=body;

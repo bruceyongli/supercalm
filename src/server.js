@@ -4,6 +4,7 @@ import { compressHttpBody } from './http_compression.js';
 import { readFile, readdir } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { PORT, HOST, WEB_DIR, DATA_DIR, VERSION, releaseChannel, COMMIT_SHA, BOOT_ID, DEFAULT_AUTONOMY, AUTONOMY_LEVELS } from './config.js';
+import { designModels } from './design_settings.js';
 import { launchDesigners } from './designer_profiles.js';
 import { TOOLS, TOOL_IDS } from './session_tools.js';
 import { effortsForModel, defaultEffortForModel, toolEffortVocabulary } from './model_efforts.js';
@@ -328,7 +329,7 @@ route('GET', '/api/launch-options', (req, res) => json(res, 200, {
   executionDevices: executionDeviceList(),
   projects: organizedProjects(),
   tools: launchTools(),
-  designers: launchDesigners(store.db),
+  designers: launchDesigners(store.db), designModels: designModels(),
   defaults: { autonomy: DEFAULT_AUTONOMY },
   autonomyLevels: AUTONOMY_LEVELS,
 }));

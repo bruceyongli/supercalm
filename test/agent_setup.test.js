@@ -26,7 +26,7 @@ try {
   for(const agent of designers)await assert.rejects(registry.add(agent.id),/Verification failed/);
   assert.deepEqual(launchDesigners(db),[]);
   const first=designers[0];
-  db.prepare('INSERT INTO designer_profiles VALUES (?,?,?,?,?)').run(first.id,first.version,'changed','spark',Date.now());
+  db.prepare('INSERT INTO designer_profiles(id,version,source,model,addedAt) VALUES (?,?,?,?,?)').run(first.id,first.version,'changed','spark',Date.now());
   assert.throws(()=>registry.resolve(first.engine),/unavailable/);
   assert.throws(()=>registry.settings({action:'configure',id:first.id,model:'astra'}),/unavailable/);
   assert.throws(()=>registry.settings({action:'configure',id:first.id,model:'custom'}),/supported model/);

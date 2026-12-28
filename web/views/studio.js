@@ -7,7 +7,8 @@ import { navigate, designURL } from '../navigation.js';
 import { mountWorkflows } from '../studio-workflows.js';
 import { bindPrompts, taskPrompts } from '../workspace-actions.js';
 import { designerById } from '../design-identity.js';
-import { labels, stamp, modelLabel, runPicker } from '../run-picker.js';
+import { designModelLabel } from '../design-settings.js';
+import { labels, stamp, runPicker } from '../run-picker.js';
 
 let lifetime;
 const option = (value, name, selected, disabled) => `<option value="${esc(value)}" ${selected ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${esc(name)}</option>`;
@@ -69,6 +70,8 @@ export function init(host, params = {}) {
   }
   const link = (id, action = '') => `session?id=${encodeURIComponent(id)}${action ? `&amp;inspectWork=${action}` : ''}`;
   const tool = id => tools.find(t => t.id === id) || { id, label: id };
+  let designModels=[];
+  const modelLabel=(key,effort)=>designModelLabel(designModels,key,effort);
   const picker = runPicker(q('[data-choices]'), update);
   const parallel = () => !q('[data-runs]').hidden;
   const locked = () => busy || !!attempt;
@@ -76,11 +79,11 @@ export function init(host, params = {}) {
   q('[data-run-add]').onclick=()=>openAgentSetup({host,device:device.value,
     deviceLabel:device.selectedOptions[0]?.textContent || 'the selected device',onChange:updateLaunchDesigners});
   function showDesigners(designers=[]){
-    picker.showDesign(designers);
+    picker.showDesign(designers,designModels);
     update();
     const list=q('[data-designers]');
     list.innerHTML=designers.length?designers.map(d=>
-      `<button type="button" data-designer-id="${esc(d.id)}">${esc(d.label)}<small>Canvas · ${d.model==='astra'?'Astra 6.3 · medium':'Spark'}</small></button>`
+      `<button type="button" data-designer-id="${esc(d.id)}">${esc(d.label)}<small>Canvas · ${esc(modelLabel(d.model,d.effort))}</small></button>`
     ).join(''):'<span class="st-muted">Add a designer to start a canvas.</span>';
     for(const b of list.querySelectorAll('button'))b.onclick=()=>openLaunch({projectId:project.value,designer:true,agentId:b.dataset.designerId,signal:ctrl.signal});
   }
@@ -99,20 +102,20 @@ export function init(host, params = {}) {
     if(alive()) await workflows.create(designId,runId);
   }
   function update() {
-    const {tools:ids,designModel} = picker.request(), n = ids.length;
+    picker.sync(locked(),project.value);
+    const {tools:ids,designModel,designEffort} = picker.request(), n = ids.length;
     const code = ids.some(id=>!designerById(id));
     const tooLong = designModel && task.value.trim().length > 3000;
     q('[data-pi-check]').hidden = !ids.includes('pi');
     if (!ids.includes('pi')) pi.checked = false;
-    picker.sync(locked());
     for (const el of [project, device, task, pi, q('[data-template]'), q('[data-run-add]'), q('[data-add-agent]')]) el.disabled = locked();
     const unavailable = code && (!inventory?.parallel || inventory.device !== device.value || inventory.projectId !== project.value);
-    go.disabled = busy || !attempt && (!!pendingId || !project.value || unavailable || !task.value.trim() || tooLong || n < 2 || (ids.includes('pi') && !pi.checked));
+    go.disabled = busy || !attempt && (!!pendingId || !project.value || unavailable || designModel==='' || !task.value.trim() || tooLong || n < 2 || (ids.includes('pi') && !pi.checked));
     go.textContent = busy ? 'Checking launch…' : attempt ? 'Retry same request' : n > 1 ? `Start ${n} agents` : 'Start parallel run';
     q('[data-info]').textContent = tooLong ? 'Limit the design brief to 3,000 characters.' :
       n < 2 ? 'Choose at least two agents. You can combine coding and design.' :
       [code && 'Coding agents share one commit.', ids.some(id=>id==='codex'||id==='claude') && 'Codex and Claude use Ask.',
-        designModel && 'Designers use '+modelLabel(designModel)+'.'].filter(Boolean).join(' ');
+        designModel && 'Designers use '+modelLabel(designModel,designEffort)+'.'].filter(Boolean).join(' ');
     q('[data-refresh]').disabled = busy;
   }
   function showAgents() {
@@ -192,7 +195,7 @@ export function init(host, params = {}) {
     const links=canvas ? `<a href="${link(l.sessionId)}">Open canvas</a>` :
       `<a href="${link(l.sessionId)}">Session</a><a href="${link(l.sessionId,'changes')}">Changes</a><a href="${link(l.sessionId,'handoff')}">Hand off</a>`;
     return `<div class="st-lane" data-tool="${esc(l.tool)}" data-lane="${esc(l.sessionId || '')}"><div>${stamp(l.agentId || l.tool)}<b>${esc(agent?.label || l.agentId)}</b><span data-status style="color:${state.color}">${esc(l.sessionId ? state.label : 'Unconfirmed')}</span></div>
-        <code>${esc(canvas ? (l.designModel ? 'Canvas · '+modelLabel(l.designModel) : 'Canvas') : l.branch || l.sessionId || 'No session ID')}</code>
+        <code>${esc(canvas ? (l.designModel ? 'Canvas · '+modelLabel(l.designModel,l.designEffort) : 'Canvas') : l.branch || l.sessionId || 'No session ID')}</code>
         <p>${esc(l.summary || (l.sessionId ? state.detail || '' : ''))}</p>
         ${l.error ? `<span class="st-warn">${esc(l.error)}</span>` : ''}
         ${l.sessionId ? `<nav>${links}</nav>` : ''}</div>`;
@@ -258,7 +261,7 @@ export function init(host, params = {}) {
     selected = run.id;
     ++historyEpoch;
     runs = [run, ...runs.filter(r => r.id !== run.id)];
-    remember(''); task.value = ''; attempt = null; busy = false; pi.checked = false;
+    remember(''); task.value = ''; attempt = null; busy = false; pi.checked = false; picker.reset();
     outcome.textContent = run.lanes.some(l => l.error) ? 'Check each session below. Failed launches were not retried.' : 'Run recorded. Check each session below for startup and results.';
     update(); historyView(); void refreshHome();
   }
@@ -312,6 +315,7 @@ export function init(host, params = {}) {
     if (!alive() || token !== epoch) return;
     if (!options) { q('[data-load]').hidden = false; q('[data-load]').textContent = 'Cannot load launch options. Try Refresh.'; return; }
     projects = options.projects || []; devices = (options.executionDevices || []).filter(d => d.launchable !== false); tools = options.tools || [];
+    designModels=options.designModels || [];
     showDesigners(options.designers);
     let oldProject = project.value || params.project;
     // A pinned design or workflow in a merged project still belongs to its original repository.

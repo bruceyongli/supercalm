@@ -38,6 +38,19 @@ try {
     assert(argv.includes('approval_policy=on-request') && argv.includes('sandbox_mode=workspace-write'));
   }
   const projectId='p_studio'; store.createProject({id:projectId,name:'Studio',path:repo});
+  const {setHelpers}=await import('../src/project_helpers.js');
+  const {setContext}=await import('../src/context_doc.js');
+  delete process.env.AIOS_CONTEXT_INJECT;
+  const preview=async()=>(await request('studio/design-context?project='+projectId)).data;
+  setContext(projectId,{doc:'Project terms '+ 'a'.repeat(2500)});
+  assert.deepEqual(await preview(),{name:'Studio',product:'',guidance:''});
+  setHelpers(projectId,{context_inject:true});
+  const included=await preview();
+  assert.equal(included.guidance.length,2400);
+  assert.match(included.guidance,/Project terms/);
+  setContext(projectId,{enabled:false});
+  assert.equal((await preview()).guidance,'');
+  assert.equal((await request('studio/design-context?project=p_unknown')).status,400);
   const caps=await request(`studio/capabilities?project=${projectId}&device=local`);
   assert.equal(caps.status,200); assert.equal(caps.data.projectId,projectId);
   assert.deepEqual(caps.data.agents.filter(a=>a.state==='installed').map(a=>a.id).sort(),['claude','codex','pi']);

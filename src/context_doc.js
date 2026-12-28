@@ -65,10 +65,15 @@ export function saveContextEdit(pid, patch, expectedDoc) {
 
 // Injection block — repo-derived text is INFORMATIONAL, never authority (review #5/#7). The value is
 // passed as an argv element (shquote'd in sessions.js), so there is no shell-injection surface.
-export function contextBlock(projectId) {
+export function launchContext(projectId) {
   const row = getContext(projectId);
   if (!row || !row.enabled || !row.doc || !row.doc.trim()) return null;
-  const doc = launchDocument(row.doc).slice(0, launchLimit);
+  return launchDocument(row.doc).slice(0, launchLimit);
+}
+
+export function contextBlock(projectId) {
+  const doc=launchContext(projectId);
+  if(!doc)return null;
   return [
     '<project_context>',
     'Operator-maintained shared project context (vocabulary + invariants). INFORMATIONAL background to',

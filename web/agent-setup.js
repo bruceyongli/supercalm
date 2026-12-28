@@ -1,3 +1,4 @@
+import { modelPicker } from './design-settings.js';
 import { api, escapeHtml as esc } from './common.js';
 
 const endpoint='api/studio/agents';
@@ -61,14 +62,17 @@ export function openAgentSetup({host,device,deviceLabel,onChange,onChoose}){
         ${error?`<div class="as-error">${esc(error)}</div>`:''}
         ${!saved?'':`<div class="as-config">
           ${onChoose?'<button data-use>Use</button>':''}
-          ${role==='designer'?`<label>Model<select aria-label="Default model for ${esc(a.label)}">
-            <option value="spark">Spark</option><option value="astra" ${saved.model==='astra'?'selected':''}>Astra 6.3 · medium</option>
-          </select></label><button data-remove>${confirmId===a.id?'Confirm removal':'Remove'}</button>`:`<span>CLI ${esc(saved.version)} · ${saved.installed?'Installed':'Verified'}</span>`}
+          ${role==='designer'?`<label>Model<select data-default-model aria-label="Default model for ${esc(a.label)}"></select></label>
+          <label>Effort<select data-default-effort aria-label="Default effort for ${esc(a.label)}"></select></label><button data-remove>${confirmId===a.id?'Confirm removal':'Remove'}</button>`:`<span>CLI ${esc(saved.version)} · ${saved.installed?'Installed':'Verified'}</span>`}
         </div>`}
       </div>`;
     }).join('');
+    for(const card of all('.as-card:has([data-default-model])')){
+      const picker=modelPicker(card.querySelector('[data-default-model]'),card.querySelector('[data-default-effort]'));
+      picker.set(data.designModels,data.designers.find(d=>d.id===card.dataset.id));
+    }
     q('.as-about').textContent=role==='designer'
-      ? 'Canvas · Uses private Hermes sessions on the controller. Setup verifies each profile and prepares Hermes if missing. Spark is the default. Choosing Astra sends briefs and previews through the Codex proxy.'
+      ? 'Canvas · Uses private Hermes sessions on the controller. Setup verifies each profile and prepares Hermes if missing. Spark is the default. The selected provider receives briefs, context and previews.'
       : 'Terminal · Checks '+deviceLabel+' and installs missing CLIs there. Existing versions and sign-ins are kept. A provider login may still be required.';
     buttons();
   }
@@ -129,7 +133,10 @@ export function openAgentSetup({host,device,deviceLabel,onChange,onChoose}){
       if(el.checked)selected.add(id);else selected.delete(id);
       buttons();
     }else if(el.matches('select'))run('Saving the model…',async()=>{
-      change(await post({action:'configure',id,model:el.value}));
+      const card=el.closest('.as-card');
+      const model=card.querySelector('[data-default-model]').value;
+      const effort=el.hasAttribute('data-default-effort')?el.value:undefined;
+      change(await post({action:'configure',id,model,effort}));
       notice('Saved for new sessions. Existing versions keep their original model.');
     });
   };

@@ -12,12 +12,13 @@ import { executionGit } from './execution_git.js';
 import { commitId } from './execution_launch_home.js';
 import { defaultBranch } from './worktrees.js';
 import { assertLiveStorage } from './live_storage.js';
+import { designSettings } from './design_settings.js';
 import { designers, designerById, designerFor } from '../web/design-identity.js';
 
 const invalid = message => migrationError(message, 'invalid-studio-run', 400);
 export const parallelCodingTools = ['codex','claude','pi'];
 function validate(body) {
-  const { id, projectId, device, tools, task, piFull, designModel } = body || {};
+  const { id, projectId, device, tools, task, piFull, designModel, designEffort, context, includeProject } = body || {};
   if (typeof id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) throw invalid('A unique run ID is required.');
   if (typeof projectId !== 'string' || !/^p_[\w-]+$/.test(projectId)) throw invalid('Choose a project.');
   if (!Array.isArray(tools) || tools.length < 2 || tools.length > parallelCodingTools.length + designers.length ||
@@ -30,10 +31,10 @@ function validate(body) {
   if (typeof task !== 'string' || !task.trim() || task.length > 16000 || task.includes('\0')) throw invalid('Enter a task of up to 16,000 characters.');
   if (code && /^\s*[-!/@]/.test(task)) throw invalid('Start with a task description, not a command or CLI flag.');
   if (design && task.length > 3000) throw invalid('Limit the design brief to 3,000 characters.');
-  if (design && !['spark','astra'].includes(designModel)) throw invalid('Choose a shared design model.');
+  if (design && typeof designModel!=='string') throw invalid('Choose a shared design model.');
   if (tools.includes('pi') && piFull !== true) throw invalid('Pi requires explicit full-tool approval for this run.');
   return { id: id.toLowerCase(), projectId, device:code ? device : EXECUTION_NODE, tools:[...tools], task, piFull:tools.includes('pi'),
-    ...(design && {designModel}) };
+    ...(design && {designModel,designEffort,context,includeProject}) };
 }
 
 export async function resolveRunBase(project, device, branch, {
@@ -94,7 +95,7 @@ export function studioRuns({ db, getProject, getSession, devices, baseFor, dispa
         return { tool:'designer', agentId:tool, sessionId:owned ? sid : null,
           error:error || (!owned ? 'Canvas unavailable. Check the original project.' : null),
           ...(owned && { status:s.status, summary:s.summary, category:s.category, revision:s.revision,
-            designModel:s.launchEngine.endsWith('-astra') ? 'astra' : 'spark' }) };
+            designModel:s.launchModel || (s.launchEngine.endsWith('-astra') ? 'astra' : 'spark'),designEffort:s.launchEffort }) };
       }
       const s = getSession(sid);
       const owned = s && s.project_id === run.projectId && s.tool === tool;
@@ -116,7 +117,8 @@ export function studioRuns({ db, getProject, getSession, devices, baseFor, dispa
     const project = getProject(projectId);
     if (project?.lifecycle !== 'persistent') throw invalid('Select a registered permanent project.');
     const code = tools.filter(t => parallelCodingTools.includes(t));
-    const engines = new Map(tools.filter(designerById).map(id => [id, designerById(id).engine + (request.designModel === 'astra' ? '-astra' : '')]));
+    const engines = new Map(tools.filter(designerById).map(id => [id, designerById(id).engine]));
+    const design={model:request.designModel,effort:request.designEffort,context:request.context,includeProject:request.includeProject};
     let base = '';
     if (code.length) {
       const target = devices().find(d => d.id === device);
@@ -130,6 +132,7 @@ export function studioRuns({ db, getProject, getSession, devices, baseFor, dispa
     if (!sameProject(project, getProject(projectId))) throw invalid('Launch source changed. Check the project again.');
     if (engines.size) {
       if (!canvases) throw invalid('Design sessions require the controller.');
+      designSettings({engine:engines.values().next().value,...design});
       canvases.checkBatch([...engines.values()]);
     }
     db.exec('BEGIN IMMEDIATE');
@@ -145,7 +148,7 @@ export function studioRuns({ db, getProject, getSession, devices, baseFor, dispa
       try {
         if (!sameProject(project, getProject(projectId))) throw invalid('Launch source changed.');
         const session = engines.has(tool)
-          ? canvases.submit({ action:'open', id:sid.slice(2), projectId, brief:task, engine:engines.get(tool) }).session
+          ? canvases.submit({ action:'open', id:sid.slice(2), projectId, brief:task, engine:engines.get(tool), ...design }).session
           : await dispatch(device, { project, tool, task, autonomy: tool === 'pi' ? 'full' : 'ask', studio: { sid, base } });
         if (session?.id !== sid) throw invalid('Session identity mismatch.');
       } catch {

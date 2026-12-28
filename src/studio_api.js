@@ -6,6 +6,7 @@ import { EXECUTION_NODE, migrationError, remoteSession } from './execution_ident
 import { executionDeviceList, assertExecutionAvailable } from './execution_routing.js';
 import { workerAuthorized } from './execution_worker.js';
 import { assertStorageSessionAvailable, assertStorageLaunchAvailable } from './storage_maintenance.js';
+import { launchContext } from './context_doc.js';
 import { helperEnabled } from './project_helpers.js';
 import { deviceInventory, localInventory } from './studio_capabilities.js';
 import { createRun, listRuns, getRunBase, recoverTask, parallelCodingTools } from './studio_runs.js';
@@ -66,7 +67,10 @@ if (EXECUTION_NODE === 'local') {
   });
   route('GET','/api/studio/agents',handle(req=>setup(req).snapshot()));
   route('POST','/api/studio/agents',handle(async req=>setup(req).submit(await studioRequest(req,4096))));
-  const designs = studioDesigns({db, profiles, getProject, getSession, notify:row=>bus.emit('designer-status',row)});
+  const designs = studioDesigns({db, profiles, getProject, getSession,
+    guidance:id=>helperEnabled(id,'contextInject') && launchContext(id) || '',
+    notify:row=>bus.emit('designer-status',row)});
+  route('GET','/api/studio/design-context',handle((_req,_params,url)=>designs.context(url.searchParams.get('project'))));
   const flows = studioWorkflows({db, getProject, getSession, designs});
   route('GET', '/api/studio/design-session', handle((_req, _params, url) => {
     const id=url.searchParams.get('session'), related=flows.references(id);
