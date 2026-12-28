@@ -10,7 +10,8 @@ import { mountCanvas } from '../design-editor.js';
 import { designReview, workflowURL } from '../design-review.js';
 
 const example='Design a weekly focus dashboard. Let me choose a day, inspect its sessions, then return to the week.';
-const provider = id => ({hermes:'Hermes', spark:'Spark'})[id] || 'Designer';
+const provider = (id,skill) => skill?'Hermes · '+skill:({hermes:'Hermes','hermes-astra':'Hermes',spark:'Spark'})[id] || 'Designer';
+const phases={draft:'Designing…',repair:'Repairing navigation…',inspect:'Testing three screen sizes…',refine:'Refining from screenshots…',verify:'Checking the revision…'};
 const prompts = [
   ['Design a screen','Design a screen for …\nPeople should be able to …','edit'],
   ['Add an interaction','When I select …, show …\nLet me return using …','branch'],
@@ -75,7 +76,7 @@ export function init(host, params) {
     icon:'sketch',cancel,decorate,empty,filters:[['artifact','Design versions'],['fail','Failures']],
     open(version){
       if(layout==='story')setPane(compact?'canvas':'split');
-      if(version!==activeVersion)void load(version);
+      if(version!==activeVersion || stage.querySelector('.dc-pending'))void load(version);
     },
     async save(version){
       try {
@@ -137,10 +138,14 @@ export function init(host, params) {
   }
   function showEngine(){
     const toggle=q('#composer-settings-toggle');
+    const option=data.engines.find(e=>e.id===engine.value);
     toggle.innerHTML=glyph('tools')+'<span>'+esc(provider(engine.value))+'</span>'+glyph('down');
-    toggle.title=provider(engine.value)+' · Run settings';
+    toggle.title=(option?.label || 'Designer')+' · Run settings';
     toggle.setAttribute('aria-label',toggle.title);
-    q('[data-model]').textContent=(engine.value==='hermes'?'ACP · Spark · ':'Model · ')+data.model;
+    q('[data-model]').textContent=(option?.skill?'Hermes ACP · '+option.skill+' · ':'Model · ')+(option?.model || data.model)
+      +(engine.value==='hermes-astra'?' · Sends the brief, references and preview images via the Codex proxy.':'');
+    q('#s-badge small').textContent=provider(engine.value,option?.skill);
+    q('#s-badge').title=toggle.title;
     settings.setAttribute('aria-busy','false');
     updateComposer();
   }
@@ -176,7 +181,7 @@ export function init(host, params) {
         <button type="button" data-copy-link>Copy session link</button>
         <button type="button" data-new>New session</button>
         <a href="projects?project=${encodeURIComponent(data.projectId)}">Project settings</a>
-      </div><small>Designer · ${esc(data.model)}</small>`);
+      </div><small>${esc(data.session.agentLabel || 'Designer')}</small>`);
     if(data.design)find('[data-flows]').onclick=()=>{close();dialog('links');};
     find('[data-rename]').onclick=()=>{close();rename();};
     find('[data-pin]').onclick=()=>{togglePin(id);close();};
@@ -251,7 +256,7 @@ export function init(host, params) {
         v.approvedAt?'Approved':''].filter(Boolean).join(' · ');
       const checks=(v.checks || '').split('\n').map(line=>line.trim()).filter(Boolean);
       const body=v.manual?v.feedback:checks.map(t=>checks.length===1?t:'- '+t.replace(/^[-*•]\s*/, '')).join('\n');
-      turns.push({kind:v.manual?'sys':'note',toolId:v.id,ts:v.createdAt,author:v.manual?'You':provider(v.engine),body,
+      turns.push({kind:v.manual?'sys':'note',toolId:v.id,ts:v.createdAt,author:v.manual?'You':provider(v.engine,v.skill),body,
         artifact:{id:v.id,name:'Prototype v'+v.version,type,icon:'sketch',current:v.id===d.id}});
     }
     const flow=data.flows?.find(f=>f.id===params.flow);
@@ -259,31 +264,34 @@ export function init(host, params) {
     if(job?.text)turns.push(requestTurn(job,job.text,job.startedAt));
     if(job && !busy())turns.push({kind:'fail',toolId:job.id,ts:job.startedAt,title:job.error,
       body:job.hasReference?'Attach the reference image again before retrying.':'',retry:job.text?job:null});
-    const verb=job?.queued?'Queued':job?.action==='review'?'Comparing screenshots…':'Designing…';
-    paintStory(turns,busy()?{verb,detail:provider(job.engine)}:null,latest);
+    const verb=job?.queued?'Queued':job?.action==='review'?'Comparing screenshots…':phases[job?.phase] || 'Designing…';
+    paintStory(turns,busy()?{verb,detail:provider(job.engine,data.engines.find(e=>e.id===job.engine)?.skill)}:null,latest);
   }
-  function showDesign(){
+  function showDesign(draft=!data.design && !!data.preview){
     canvasCtrl?.abort();canvas=null;dirty=false;
     canvasCtrl=new AbortController();
-    const d=data.design;
+    const preview=data.preview && busy() && {id:data.job.id,version:'draft',provisional:true,...data.preview};
+    const d=(draft && preview) || data.design;
     if(!d){
-      stage.innerHTML=`<div class="dc-empty">${glyph('split')}<b>${busy()?'Building your prototype…':'Design canvas'}</b>
+      stage.innerHTML=`<div class="dc-empty"><div class="dc-outline" aria-hidden="true"><i></i><i></i><i></i></div><b>${busy()?phases[data.job?.phase] || 'Building your prototype…':'Design canvas'}</b>
         <span>${busy()?'You can switch sessions while this runs.':'Preview, edit and play your design here.'}</span></div>`;
       return;
     }
     try {
-      canvas=mountCanvas(stage,{design:d,signal:canvasCtrl.signal,versions:data.versions,flows:data.flows || [],fail,
-        review:dialog,selectVersion:id=>load(id),onChange:changed=>{
+      const versions=preview?[preview,...data.versions]:data.versions;
+      canvas=mountCanvas(stage,{design:d,signal:canvasCtrl.signal,versions,provisional:d===preview,flows:data.flows || [],fail,
+        review:dialog,selectVersion:id=>data.preview && id===data.job?.id?showDesign(true):load(id),ask:text=>{revealDraft();fill(text);},onChange:changed=>{
           if(dirty!==changed){dirty=changed;updateComposer();}
         },
         save:html=>submit({action:'edit',html,feedback:'Edited on canvas · v'+d.version}),initialPhone:false});
     }catch(e){stage.textContent=e.message;fail(e);}
   }
-  function paint(result){
+  function paint(result,savedParent){
     const switched=data?.design?.id!==result.design?.id || initial;
     // During generation the composer remains available for a follow-up. Move only
     // the draft based on the completed request, never one from another branch.
-    const follows=switched && busy() && data.job.id===result.design?.id && data.job.target===data.design?.id;
+    const follows=switched && (busy() && data.job.id===result.design?.id && data.job.target===data.design?.id ||
+      savedParent && savedParent===data?.design?.id && savedParent===result.design?.parent && result.design.manual);
     const followUp=follows && {text:composer.draft(),quote:composer.quote.get(),key:draftKey()};
     if(switched){
       if(!follows)composer.mic.abort();
@@ -295,7 +303,7 @@ export function init(host, params) {
     data=result;
     activeVersion=data.design?.id;
     const selected=engine.value || data.job?.engine || data.design?.engine;
-    engine.innerHTML=data.engines.map(e=>option(e.id,e.id==='hermes'?'Hermes':e.label,selected===e.id && e.installed)).join('');
+    engine.innerHTML=data.engines.map(e=>option(e.id,e.label,selected===e.id && e.installed)).join('');
     data.engines.forEach((e,i)=>{engine.options[i].disabled=!e.installed;});
     if(!engine.selectedOptions[0] || engine.selectedOptions[0].disabled)engine.value=data.engines.find(e=>e.installed)?.id || '';
     showEngine();
@@ -330,7 +338,20 @@ export function init(host, params) {
         const next=await request();
         if(signal.aborted || current!==token)return;
         if(next.job?.state==='working' && data.job.id===next.job.id){
-          if(data.job.queued!==next.job.queued){data.job=next.job;story();}
+          if(data.job.queued!==next.job.queued || data.job.phase!==next.job.phase || !!data.preview!==!!next.preview){
+            const arrived=!data.preview && !!next.preview;
+            data.job=next.job;data.preview=next.preview;story();
+            if(!data.design && (!canvas || !next.preview))showDesign();
+            else if(arrived && data.design){
+              // Keep the user's screen, selection and zoom while a new version is built.
+              const history=q('[data-versions]');
+              if(history){
+                const id=history.value;
+                history.prepend(new Option('Draft',data.job.id));
+                history.value=id;
+              }
+            }
+          }
           return monitor();
         }
         const completed=data.job.action==='review' ? data.job.target : data.job.id;
@@ -340,7 +361,7 @@ export function init(host, params) {
       }catch(e){if(!signal.aborted && current===token)monitor();}
     },1400);
   }
-  async function load(version){
+  async function load(version,savedParent){
     if(submitting)return;
     clearTimeout(timer);clearTimeout(refresh);
     const current=++token;
@@ -349,7 +370,7 @@ export function init(host, params) {
       const result=await request(version);
       if(signal.aborted || current!==token)return;
       if(result.session?.id!==id || version && result.design?.id!==version)throw Error('This version is unavailable.');
-      paint(result);
+      paint(result,savedParent);
     }catch(e){
       if(signal.aborted || current!==token)return;
       if(!data){
@@ -393,7 +414,7 @@ export function init(host, params) {
       }
       if(body.action==='edit')try{sessionStorage.removeItem('designer.canvas.'+data.design.id);}catch{}
       submitting=false;
-      await load(result.designId || activeVersion);
+      await load(result.designId || activeVersion,body.action==='edit'?activeVersion:null);
       if(body.action==='approve' && !signal.aborted && data.design?.approvedAt){
         dialogs.querySelector('dialog[open]')?.close();
         dialog('review');

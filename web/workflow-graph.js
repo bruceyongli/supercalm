@@ -9,7 +9,7 @@ export const states = {
 export const attention = ['question','decision','blocked','rework','stopped','waiting','ready'];
 export function owner(s,d) {
   if (s.kind==='human') return 'You';
-  if (s.kind==='design') return d?.engine==='spark'?'Spark':'Hermes';
+  if (s.kind==='design') return d?.skill?'Hermes · '+d.skill:d?.engine==='spark'?'Spark':'Hermes';
   return [tools[s.tool] || s.tool,s.session?.effort || s.effort].filter(Boolean).join(' · ');
 }
 export function status(s) {

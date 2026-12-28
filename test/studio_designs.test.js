@@ -21,10 +21,11 @@ let calls = 0, finish;
 const session = {id:'s_design',tool:'codex',status:'waiting',project_id:projectId};
 const getSession = id => id===session.id ? session : null;
 const api = studioDesigns({db,getProject,getSession,hermes:async()=>null,host:async()=>({level:'healthy'}),
-  generate: async ({signal,engine,previous,image})=>{
+  generate: async ({signal,engine,previous,image,preview})=>{
     calls++;
     if (calls===2) assert.deepEqual(previous,spec);
     if (image) return {engine,review:'Type is too small.'};
+    preview(spec);
     return new Promise((resolve,reject)=>{
       finish=()=>resolve({...spec,engine,model:'example'});
       signal.addEventListener('abort',()=>reject(Error('cancelled')),{once:true});
@@ -38,7 +39,16 @@ assert.equal(api.submit(create).id,create.id);
 assert.throws(()=>api.submit({...create,brief:'Wrong'}),/already used/);
 assert.throws(()=>api.submit({...create,id:randomUUID()}),/busy/);
 assert.equal((await api.list('p_another')).job,null);
-await tick(); finish(); await tick();
+await tick();
+const inspecting=await api.list(projectId,null,create.id);
+assert.deepEqual(inspecting.preview,spec);
+assert.equal(inspecting.design,null);
+assert.equal(inspecting.versions.length,0);
+assert.equal((await api.list(projectId)).preview,undefined);
+await assert.rejects(api.list('p_another',null,create.id),/unavailable/);
+assert.throws(()=>api.submit({...create,action:'approve'}),/unavailable/);
+finish(); await tick();
+assert.equal((await api.list(projectId,null,create.id)).preview,undefined);
 assert.equal(calls,1);
 assert.equal(api.submit(create).state,'done');
 const original = (await api.list(projectId,create.id)).design;

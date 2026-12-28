@@ -84,8 +84,8 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
   function version(projectId,id) {
     const row=uuid(id) && design.get(projectId,id);
     if (!row) throw bad('Design unavailable in this project.');
-    const {design:raw,...v}=row, {checks,engine,model}=JSON.parse(raw);
-    return {...v,checks,engine,model};
+    const {design:raw,...v}=row, {checks,engine,model,skill}=JSON.parse(raw);
+    return {...v,checks,engine,model,skill};
   }
   // Rework may take several turns and canvas edits. Versions increase within
   // a thread, but a later version can be on a sibling branch.

@@ -13,6 +13,14 @@ export function workflowURL(f){
 // launch in the normal session dialog. Opening a workflow never signs it off.
 export function designReview(root, {data,signal,mode,submit,engine,dirty}) {
   const {design:d,projectId,flows=[]}=data;
+  const audit=d.audit;
+  const evidence=audit?`<details class="dd-audit" ${audit.issues?'open':''}>
+    <summary>Browser checks · ${audit.issues?audit.issues+' to review':audit.final.map(r=>r.width).join(' / ')+' px'}</summary>
+    <p>${esc(d.skill)} ${esc(d.skillVersion)} · ${esc(d.model)}</p>
+    ${audit.final.map(row=>`<p>${row.width}px · ${row.screens} screens · ${row.buttons} working controls
+      ${row.issues.length?' · '+esc(row.issues.join('\n')):''}</p>`).join('')}
+    <small>${audit.verified?audit.selected===2?'Revised after visual review.':'Kept the first draft after comparing checks.':'Only the first draft was verified.'} Visual approval is yours.</small>
+  </details>`:'';
   const fromDesign='studio?'+new URLSearchParams({project:projectId,fromDesign:d.id});
   const links=`<div class="dd-links">
     ${flows.map(f=>`<div class="dd-flow">
@@ -45,7 +53,7 @@ export function designReview(root, {data,signal,mode,submit,engine,dirty}) {
     return;
   }
   const {dialog,q,close}=studioDialog(root,'Review v'+d.version,`
-    <div class="dd-checks">${esc(d.checks)}</div>
+    <div class="dd-checks">${esc(d.checks)}</div>${evidence}
     <div class="dd-decision">${d.approvedAt ? `<p>Approved v${d.version}</p>
       <div class="wf-pair"><label>Run on<select data-destination></select></label>
       <label>Coding agent<select data-developer disabled></select></label></div>

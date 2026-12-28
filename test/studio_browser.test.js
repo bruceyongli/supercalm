@@ -326,7 +326,18 @@ try {
       assert.match(await pick('[data-quote-text]').innerText(),/Hermes/);
       assert(await pick('#attachments img').isVisible());
       await pick('#send').click();
-      await pick('[data-compare]').click(); await pick('[data-other] iframe').waitFor();
+      await pick('[data-compare]').click();
+      await pick('[data-other] iframe').waitFor({state:'attached'});
+      if(await pick('[data-before]').isVisible()){
+        assert(await pick('[data-current] iframe').isVisible());
+        assert(!await pick('[data-other] iframe').isVisible());
+        await pick('[data-before]').click();
+        assert(!await pick('[data-current] iframe').isVisible());
+        assert(await pick('[data-other] iframe').isVisible());
+        await pick('[data-after]').click();
+      }
+      if(width===390)assert(await pick('[data-current] iframe').evaluate(f=>f.clientHeight>450));
+      else if(!await pick('[data-before]').isVisible())assert(await pick('[data-other] iframe').isVisible());
       versions=(await designs.list(projectId,null,thread)).versions;
       assert.equal(await pick('[data-develop]').count(),0);
       assert.equal(versions[0].hasReference,1);
@@ -363,8 +374,18 @@ try {
       await snapshot('editing');
       await page.reload();
       await canvas.getByText('Review now').waitFor();
+      if(width===1440){
+        await pick('[data-edit]').click();
+        await canvas.getByText('Review now').click();
+        await pick('[data-ask]').click();
+        assert.match(await pick('#reply').inputValue(),/Review now/);
+      }
       await pick('[data-save]').click();
       await pick('[data-versions] option').nth(2).waitFor({state:'attached'});
+      if(width===1440){
+        assert.match(await pick('#reply').inputValue(),/Review now/);
+        await pick('#reply').fill('');
+      }
       const saved=(await designs.list(projectId,null,thread)).design;
       assert.equal(saved.approvedAt,null); assert.equal(saved.version,3);assert.equal(saved.parent,versions[1].id);
       assert.match(saved.html,/Review now/);assert.doesNotMatch(saved.html,/onclick|script|data-picked/);

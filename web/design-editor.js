@@ -4,6 +4,7 @@ import { cleanPrototype, designDocument, applyPatch } from './design-canvas.js';
 import { download } from './design-transfer.js';
 
 const paths={
+  resize:'M4 7h16M4 17h16M8 4v6m8 4v6', layers:'M2 8l10-5 10 5-10 5L2 8m0 4 10 5 10-5M2 16l10 5 10-5',
   play:'M6 3v18l15-9z', pause:'M8 4v16M16 4v16', prev:'m15 5-7 7 7 7', next:'m9 5 7 7-7 7',
   undo:'M8 4 3 9l5 5M4 9h11a6 6 0 0 1 0 12h-3',redo:'m16 4 5 5-5 5M20 9H9a6 6 0 0 0 0 12h3',
   phone:'M6 2h12v20H6zM11 19h2',expand:'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
@@ -45,14 +46,14 @@ function frameFor(box,d,editor=false) {
   return frame;
 }
 
-export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flows,versions,selectVersion,initialPhone}) {
+export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flows,versions,selectVersion,initialPhone,ask,provisional=false}) {
   const q=s=>root.querySelector(s);
   const key='designer.canvas.'+d.id;
   const original=cleanPrototype(d).html;
   const template=document.createElement('template');
   let html=original;
   try {
-    const draft=sessionStorage.getItem(key);
+    const draft=!provisional && sessionStorage.getItem(key);
     if(draft)html=cleanPrototype({...d,html:draft}).html;
   } catch {}
   template.innerHTML=html;
@@ -63,53 +64,99 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
   const history=[original], future=[];
   if(html!==original)history.push(html);
   let index=0,frame,editing=false,selected=-1,playing=false,timer,sequence=[],busy=false,ready=false;
-  let lastChange, compare=false, comparing=false, wasDirty;
+  let lastChange, compare=false, comparing=false, wasDirty, otherFrame, otherNames=[];
+  const title=name=>name.replace(/[-_]+/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/^./,c=>c.toUpperCase());
+  const label=i=>esc(title(names[i]));
   const send=(action,detail={})=>frame?.contentWindow?.postMessage({type:'canvas',action,...detail},'*');
   const design=()=>({...d,html:template.innerHTML});
   const dirty=()=>template.innerHTML!==original;
   root.innerHTML=`
     <div class="dc-bar" role="group" aria-label="Canvas tools">
-      <select data-versions aria-label="Design history" title="Design history">${versions.map(v=>`<option value="${esc(v.id)}" ${v.id===d.id?'selected':''}>v${v.version}${v.approvedAt?' ✓':''}</option>`).join('')}</select>
+      <select data-versions aria-label="Design history" title="Design history">${versions.map(v=>`<option value="${esc(v.id)}" ${v.id===d.id?'selected':''}>${v.provisional?'Draft':'v'+v.version}${v.approvedAt?' ✓':''}</option>`).join('')}</select>
+      ${provisional?'<span class="dc-pending" role="status">Refining draft…</span>':''}
+      <div class="dc-mode">${tool('preview','Preview interactions','eye','Preview')}${tool('edit','Edit design','edit','Edit')}</div>
       <div class="dc-tools">
-        ${tool('edit','Edit design','edit','Edit')}
-        ${tool('width','Phone width','phone')}
-        ${d.parent?tool('compare','Compare with previous version','split'):''}
+        ${d.parent?tool('compare','Compare with previous version','split','Compare'):''}
         ${tool('export','Download interactive HTML','download')}
         ${tool('expand','Full screen','expand')}
       </div>
       <button data-open-review>${d.approvedAt?'Hand off':'Review'}</button>
       <button data-save hidden>Save version</button>
     </div>
-    <div class="dc-editbar" hidden>
-      ${tool('undo','Undo')}${tool('redo','Redo')}
-      <span data-hint>Select text or an element on the canvas</span>
-      <div data-properties hidden></div>
+    <div class="dc-board">
+      <div class="dc-desk">
+        <div class="dc-ruler">
+          <span class="dc-current-name"></span>
+          <div class="dc-size">
+            <span data-dimensions></span>
+            ${tool('width','Phone width','phone')}
+            <select data-viewport aria-label="Preview width"><option value="0">Fit</option><option value="390">390 px</option><option value="720">720 px</option><option value="768">768 px</option><option value="1280">1280 px</option></select>
+          </div>
+        </div>
+        <div class="dc-swap" role="group" aria-label="Compare versions"><button data-before></button><button data-after>v${d.version}</button></div>
+        <div class="dc-stage"><div data-current></div></div>
+      </div>
+      <aside class="dc-editbar" hidden aria-label="Design inspector">
+        <div class="dc-edithead"><b>Inspector</b>${tool('undo','Undo')}${tool('redo','Redo')}<button data-done aria-label="Done editing">Done</button></div>
+        <div data-hint>Choose text, a button or a container in the design.</div>
+        <div data-properties hidden></div>
+      </aside>
     </div>
-    <div class="dc-stage"><div data-current></div></div>
     <div class="dc-track" role="group" aria-label="Prototype playback">
-      ${tool('prev','Previous screen')}
-      ${tool('play','Play interactions','play')}
-      ${tool('next','Next screen')}
-      <div class="dc-dots">${names.map((name,i)=>`<button data-screen-id="${i}" title="${esc(name)}" aria-label="Screen ${i+1} · ${esc(name)}"></button>`).join('')}</div>
+      <div class="dc-scrub">
+        ${tool('prev','Previous screen')}${tool('play','Play interactions','play')}${tool('next','Next screen')}
+      </div>
+      <div class="dc-steps">${names.map((name,i)=>`<button data-screen-id="${i}" title="${label(i)}" aria-label="Screen ${i+1} · ${esc(name)}"><small>${String(i+1).padStart(2,'0')}</small>${label(i)}</button>`).join('')}</div>
       <span data-screen-label aria-live="polite"></span>
-      <button data-links title="Workflows and handoffs">${glyph('branch')}<span>Workflows</span>${flows.length || ''}</button>
+      <button data-links title="Workflows and handoffs" aria-label="Workflows and handoffs">${glyph('branch')}<span>Workflows</span>${flows.length || ''}</button>
     </div>`;
   const stage=q('.dc-stage'),props=q('[data-properties]');
   const pressed=(name,val)=>q('[data-'+name+']')?.setAttribute('aria-pressed',String(val));
+  if(provisional) {
+    q('.dc-mode').hidden=true;
+    q('[data-export]').hidden=true;
+    q('[data-links]').hidden=true;
+  }
+  const swap=before=>{
+    stage.classList.toggle('before',before);
+    pressed('before',before);pressed('after',!before);
+  };
+  q('[data-before]').onclick=()=>{pause();swap(true);};
+  q('[data-after]').onclick=()=>swap(false);
   const current=()=>template.content.querySelectorAll('*')[selected];
   q('[data-versions]').onchange=e=>selectVersion(e.target.value);
   q('[data-links]').onclick=()=>review('links');
   q('[data-open-review]').onclick=()=>review('review');
   q('[data-export]').onclick=()=>download(design());
-  function width(phone){
+  const viewport=q('[data-viewport]');
+  const resize=()=>{
+    for(const box of stage.children){
+      const preview=box.querySelector('iframe');
+      if(!preview || !box.clientWidth)continue;
+      const width=Number(viewport.value) || box.clientWidth;
+      const scale=Math.min(1,box.clientWidth/width);
+      preview.style.width=width+'px';
+      const height=Math.max(1,Math.floor((box.clientHeight-preview.offsetTop)/scale));
+      preview.style.height=height+'px';
+      preview.style.transform='scale('+scale+')';
+      if(box.hasAttribute('data-current'))q('[data-dimensions]').textContent=width+' × '+height+(scale<1?' · '+Math.round(scale*100)+'%':'');
+    }
+  };
+  const observer=new ResizeObserver(resize);
+  observer.observe(q('[data-current]'));
+  function width(value){
+    viewport.value=String(value);
+    const phone=value===390;
     stage.classList.toggle('phone',phone);
     pressed('width',phone);
     const b=q('[data-width]');
     b.innerHTML=icon(phone?'device':'phone');
     b.setAttribute('aria-label',b.title=phone?'Fit canvas':'Phone width');
+    resize();
   }
-  width(initialPhone);
-  q('[data-width]').onclick=()=>width(!stage.classList.contains('phone'));
+  width(initialPhone?390:0);
+  viewport.onchange=()=>width(Number(viewport.value));
+  q('[data-width]').onclick=()=>width(viewport.value==='390'?0:390);
   const expand=q('[data-expand]');
   expand.onclick=()=>{
     const on=root.classList.toggle('expanded');
@@ -117,24 +164,39 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
     expand.innerHTML=icon(on?'shrink':'expand');
     expand.setAttribute('aria-label',expand.title=on?'Exit full screen':'Full screen');
   };
+  const syncOther=()=>{
+    const match=otherNames.indexOf(names[index]);
+    if(!otherFrame)return;
+    const to=match<0?0:match;
+    otherFrame.contentWindow?.postMessage({type:'canvas',action:'screen',index:to},'*');
+    q('[data-other]').dataset.label=otherFrame.title.replace('Design preview ','')+' · '+title(otherNames[to]);
+    q('[data-before]').textContent=match<0?q('[data-other]').dataset.label:otherFrame.title.replace('Design preview ','');
+  };
 
   function paint() {
     const changed=dirty();
     q('[data-save]').hidden=!changed;
-    q('[data-open-review]').hidden=changed;
+    q('[data-open-review]').hidden=changed || provisional;
     q('[data-undo]').disabled=history.length<2;
     q('[data-redo]').disabled=!future.length;
     q('[data-save]').disabled=busy;
-    q('[data-edit]').disabled=compare || comparing || busy;
+    q('[data-edit]').disabled=provisional || compare || comparing || busy;
     q('[data-versions]').disabled=busy;
     q('[data-play]').disabled=editing || !ready || !edges[index]?.some(i=>i!==index);
     q('[data-prev]').disabled=!index;
     q('[data-next]').disabled=index>=names.length-1;
-    q('[data-screen-label]').textContent=(index+1)+' / '+names.length+'   '+names[index];
+    q('[data-screen-label]').textContent=(index+1)+' / '+names.length;
+    q('.dc-current-name').textContent=title(names[index])+(changed?' · Edited':'');
+    if(compare)q('[data-current]').dataset.label='v'+d.version+' · '+title(names[index]);
     for(const b of root.querySelectorAll('[data-screen-id]'))b.setAttribute('aria-current',String(+b.dataset.screenId===index));
     pressed('edit',editing);
-    q('[data-edit]').querySelector('span').textContent=editing?'Preview':'Edit';
-    q('[data-edit]').setAttribute('aria-label',q('[data-edit]').title=editing?'Preview interactions':'Edit design');
+    pressed('preview',!editing);
+    const active=q('[data-screen-id][aria-current=true]');
+    if(active){
+      const rail=active.parentElement;
+      if(active.offsetLeft<rail.scrollLeft || active.offsetLeft+active.offsetWidth>rail.scrollLeft+rail.clientWidth)
+        rail.scrollLeft=active.offsetLeft-(rail.clientWidth-active.clientWidth)/2;
+    }
     q('.dc-editbar').hidden=!editing;
     q('[data-play]').innerHTML=icon(playing?'pause':'play');
     q('[data-play]').setAttribute('aria-label',q('[data-play]').title=playing?'Pause':'Play interactions');
@@ -159,11 +221,12 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
   }
   function show(i) {
     if(i<0 || i>=names.length)return;
-    pause(); index=i;
-    send('screen',{index});paint();
+    pause(); index=i;swap(false);
+    send('screen',{index});syncOther();paint();
   }
   q('[data-play]').onclick=()=>{
     if(playing)return pause();
+    swap(false);
     playing=true;
     sequence=playbackRoute(edges,index).slice(1);
     paint();playStep();
@@ -175,10 +238,13 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
     lastChange=null; selected=-1;
     props.hidden=true;q('[data-hint]').hidden=false;
   };
-  q('[data-edit]').onclick=()=>{
-    pause();resetSelection();editing=!editing;
+  const mode=edit=>{
+    if(provisional || edit===editing || busy || compare || comparing)return;
+    pause();resetSelection();editing=edit;selected=-1;
     send('mode',{edit:editing});paint();
   };
+  q('[data-edit]').onclick=()=>mode(true);
+  q('[data-preview]').onclick=q('[data-done]').onclick=()=>mode(false);
   function persist() {
     try {if(dirty())sessionStorage.setItem(key,template.innerHTML);else sessionStorage.removeItem(key);}
     catch {fail(Error('Draft storage is full. Save this version before leaving.'));}
@@ -218,6 +284,18 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
       <label>Text color<input type="color" data-style="color" value="${hex(msg.color)}"></label>
       <label>Fill<input type="color" data-style="background-color" value="${hex(msg.backgroundColor)}"></label>
       ${numbers.map(([key,label,value,max])=>`<label>${label}<input type="number" min="${key==='font-size'?6:0}" max="${max}" data-style="${key}" value="${Math.round(parseFloat(value)||0)}"></label>`).join('')}`;
+    if(ask){
+      const button=document.createElement('button');
+      button.type='button';
+      button.dataset.ask='';
+      button.textContent='Ask about selection ↗';
+      button.onclick=()=>{
+        const label=(el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g,' ').trim().slice(0,160);
+        if(root.classList.contains('expanded'))expand.click();
+        ask('On “'+title(names[index])+'”, '+el.localName+' #'+(selected+1)+(label?' “'+label+'”':'')+' — ');
+      };
+      props.append(button);
+    }
     if(parent)q('[data-parent]').onclick=()=>send('select',{index:[...template.content.querySelectorAll('*')].indexOf(parent)});
     if(q('[data-go-to]'))q('[data-go-to]').onchange=e=>{
       change({key:'destination',value:e.target.value},e.target);
@@ -236,6 +314,7 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
   function renderFrame() {
     ready=false;
     frame=frameFor(q('[data-current]'),design(),true);
+    resize();
     paint();
   }
   function restore(){
@@ -263,7 +342,7 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
     const b=q('[data-compare]');
     pause();
     if(compare) {
-      q('[data-other]').remove();compare=false;pressed('compare',false);paint();return;
+      q('[data-other]').remove();otherFrame=null;compare=false;pressed('compare',false);resize();paint();return;
     }
     comparing=true;paint();
     try {
@@ -271,17 +350,32 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
       if(signal.aborted)return;
       const box=document.createElement('div');
       box.dataset.other='';
-      frameFor(box,other);stage.prepend(box);
+      const old=document.createElement('template');
+      old.innerHTML=cleanPrototype(other).html;
+      otherNames=[...old.content.querySelectorAll('[data-screen]')].map(el=>el.dataset.screen);
+      stage.prepend(box);
+      otherFrame=frameFor(box,other,true);
+      q('[data-before]').textContent='v'+other.version;
+      swap(false);
       box.dataset.label='v'+other.version;
       q('[data-current]').dataset.label='v'+d.version+(dirty()?' · Edited':'');
-      compare=true;pressed('compare',true);
+      compare=true;pressed('compare',true);resize();
     }catch(e){if(!signal.aborted)fail(e);}
     finally{comparing=false;if(!signal.aborted)paint();}
   };
-  const close=()=>{if(root.classList.contains('expanded'))expand.click();else if(editing)q('[data-edit]').click();else pause();};
+  const close=()=>{if(root.classList.contains('expanded'))expand.click();else if(editing)mode(false);else if(compare)q('[data-compare]').click();else pause();};
   window.addEventListener('message',e=>{
     if(!frame || !e.source)return;
     if(e.data==='studio:preview-close' && (e.source===frame.contentWindow || e.source===q('[data-other] iframe')?.contentWindow))return close();
+    if(e.source===otherFrame?.contentWindow && e.origin==='null'){
+      if(e.data?.type==='prototype:ready')syncOther();
+      if(e.data?.type==='prototype:screen' && otherNames[e.data.screen]){
+        q('[data-other]').dataset.label=otherFrame.title.replace('Design preview ','')+' · '+title(otherNames[e.data.screen]);
+        const i=names.indexOf(otherNames[e.data.screen]);
+        if(i>=0 && i!==index && stage.classList.contains('before'))send('screen',{index:i});
+      }
+      return;
+    }
     if(e.source!==frame.contentWindow || e.origin!=='null')return;
     const msg=e.data;
     if(msg?.type==='prototype:ready') {
@@ -295,7 +389,7 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
     if(msg?.type==='prototype:screen' && Number.isInteger(msg.screen) && names[msg.screen]!=null) {
       clearTimeout(timer);
       if(index!==msg.screen)resetSelection();
-      index=msg.screen;paint();
+      index=msg.screen;syncOther();paint();
       if(playing)playStep();
     }
     if(msg?.type==='prototype:selected' && editing && Number.isInteger(msg.index))properties(msg);
@@ -309,7 +403,7 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
     }
   },{signal});
   document.addEventListener('visibilitychange',()=>{if(document.hidden)pause();},{signal});
-  signal.addEventListener('abort',()=>{clearTimeout(timer);root.classList.remove('expanded');},{once:true});
+  signal.addEventListener('abort',()=>{clearTimeout(timer);observer.disconnect();root.classList.remove('expanded');},{once:true});
   renderFrame();
-  return {pause,dirty};
+  return {pause,dirty,fit:resize};
 }

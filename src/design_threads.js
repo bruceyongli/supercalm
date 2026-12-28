@@ -15,7 +15,8 @@ export function designThreads({db, getProject, notify, invalid, validId}) {
       SELECT root, projectId, min(createdAt), max(max(createdAt,coalesce(approvedAt,0))) FROM studio_designs GROUP BY root;`);
   }}]);
   const insert = db.prepare('INSERT INTO designer_threads (root,projectId,createdAt,updatedAt) VALUES (?,?,?,?)');
-  const select = `SELECT t.*,d.version,substr(d.brief,1,120) brief,d.approvedAt FROM designer_threads t
+  const select = `SELECT t.*,d.version,substr(d.brief,1,120) brief,d.approvedAt,
+    json_extract(d.design,'$.engine') engine,json_extract(d.design,'$.skill') skill,json_extract(d.design,'$.model') model FROM designer_threads t
     LEFT JOIN studio_designs d ON d.id=(SELECT id FROM studio_designs WHERE root=t.root ORDER BY version DESC LIMIT 1)`;
   const one = db.prepare(select+' WHERE t.root=?');
   const all = db.prepare(select+' ORDER BY t.updatedAt DESC');
@@ -24,7 +25,7 @@ export function designThreads({db, getProject, notify, invalid, validId}) {
   const rename = db.prepare('UPDATE designer_threads SET title=?,revision=revision+1 WHERE root=?');
   const history = db.prepare(`SELECT id,root,parent,version,feedback,createdAt,approvedAt,
     json_extract(design,'$.checks') AS checks,json_extract(design,'$.engine') AS engine,
-    json_extract(design,'$.manual') AS manual,json_extract(design,'$.hasReference') AS hasReference FROM studio_designs WHERE root=? AND projectId=? ORDER BY version DESC`);
+    json_extract(design,'$.skill') AS skill,json_extract(design,'$.model') AS model,json_extract(design,'$.manual') AS manual,json_extract(design,'$.hasReference') AS hasReference FROM studio_designs WHERE root=? AND projectId=? ORDER BY version DESC`);
   // A lost model turn is never replayed on boot. Preserve its text for explicit retry.
   for (const t of db.prepare('SELECT root,job FROM designer_threads WHERE job IS NOT NULL').all()) {
     const j = JSON.parse(t.job);
@@ -50,7 +51,9 @@ export function designThreads({db, getProject, notify, invalid, validId}) {
     const summary=working ? (t.job.queued?'Queued':t.job.action==='review'?'Comparing screenshots':'Designing') : t.job?.error ||
       (t.version ? (t.approvedAt?'Approved':'Draft')+' v'+t.version : 'New design');
     const title=t.title || (t.brief || t.job?.text || '').split(/[.!?。！？\n]/)[0].trim().slice(0,80) || 'New design';
-    return {id:'d_'+t.root, tool:'designer', project_id:t.projectId, project:p.name, title,
+    const actor=working?t.job:t;
+    const agentLabel = actor.skill ? 'Hermes · '+actor.skill+' · '+actor.model : actor.engine==='spark'?'Spark direct':actor.engine?'Hermes':'Designer';
+    return {id:'d_'+t.root, tool:'designer', agentLabel, project_id:t.projectId, project:p.name, title,
       revision:t.revision, status:working?'working':'waiting', summary, started_at:t.createdAt,
       last_activity:t.updatedAt, category:t.job?.state==='failed'?'action':null};
   }
