@@ -81,6 +81,25 @@ try {
     assert(diff.data.files[0].patch.includes(`+after ${s.tool}`));
   }
   assert.equal(git(repo,'status','--porcelain'),'');
+  // Exercise the real launch route with the same disposable store and stub CLIs.
+  const {studioDesigns}=await import('../src/studio_designs.js');
+  const fixture=studioDesigns({db,getProject:store.getProject,host:async()=>({level:'healthy'}),
+    generate:async()=>({css:'',html:'',checks:'No overflow'})});
+  const designId=randomUUID();
+  fixture.submit({projectId,id:designId,action:'create',engine:'spark',brief:'Review the attached design'});
+  await new Promise(resolve=>setImmediate(resolve));
+  const handoff={project_id:projectId,studioProject:projectId,studioDesign:designId,tool:'codex',task,autonomy:'ask',device:'local'};
+  assert.equal((await request('session',handoff)).status,409);
+  assert.equal((await request('studio/designs',{action:'approve',projectId,id:designId})).status,200);
+  assert.equal((await request('session',handoff,false)).status,400);
+  assert.equal(store.listSessions().length,3);
+  const hand=await request('session',handoff);
+  assert.equal(hand.status,202,JSON.stringify(hand.data)); assert.equal(hand.data.designLinked,true);
+  assert.equal((await request('studio/design-session?session='+hand.data.id)).data.design.id,designId);
+  assert.equal((await request('studio/designs?project='+projectId+'&id='+designId)).data.design.sessions[0].id,hand.data.id);
+  assert.equal((await request('studio/design-session?session='+rows[0].id)).data.design,null);
+  for(let i=0;i<150 && store.getSession(hand.data.id).status==='starting';i++) await new Promise(r=>setTimeout(r,100));
+  assert.equal(store.getSession(hand.data.id).autonomy,'ask');
   console.log('studio_api: 3 isolated checkouts, one base, explicit permissions, scoped diff, replay and no real agents passed');
 } finally { db?.close(); await rm(dir,{force:true,recursive:true}); }
 process.exit(0);

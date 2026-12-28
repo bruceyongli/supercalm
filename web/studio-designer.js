@@ -8,7 +8,8 @@ const when = ts => new Date(ts).toLocaleString([], {month:'short',day:'numeric',
 
 export function designBrief(d, reference = d) {
   if (!d.approvedAt) throw Error('Approve the selected version first.');
-  return `Implement the approved design v${d.version} in this project. Preserve existing functionality. Verify the interactions, inspect the rendered desktop and mobile views against the reference, and return screenshots and any deviations for review.
+  return `Implement the approved design v${d.version} · ${title(d.brief)}
+Work in this project. Preserve existing functionality. Verify the interactions, inspect the rendered desktop and mobile views against the reference, and return screenshots and any deviations for review.
 Design ID ${d.id} · Project ${d.projectId}
 Brief
 ${d.brief}
@@ -128,6 +129,9 @@ export function mountDesigner(root, {signal, project, selected, launch, onParall
           <div class="ds-progress" ${work?'':'hidden'}><span data-busy></span><button data-cancel>Cancel</button></div>
           <div role="status" data-design-note></div>
           ${d ? `<section class="ds-transfer">
+            ${d.sessions?.length ? `<h3>Sessions for v${d.version}</h3>
+              <div class="ds-sessions">${d.sessions.map(s=>`<a href="session?id=${encodeURIComponent(s.id)}" title="${esc(when(s.createdAt))}">
+                <span>${esc(s.tool)} · ${esc(s.id)}</span><small>${esc(s.status)} ↗</small></a>`).join('')}</div>` : ''}
             <h3>Coding agents</h3><div data-code-tools></div>
             <button data-parallel>Parallel runs</button>
           </section>
@@ -202,7 +206,7 @@ export function mountDesigner(root, {signal, project, selected, launch, onParall
     if (d.approvedAt) q('[data-develop]').onclick = () => {
       const tool = q('[data-developer]').value;
       if (devices.some(t => t.id === tool) && currentProject === project()) {
-        launch(tool,designBrief(d,cleanPrototype(d)));
+        launch(tool,designBrief(d,cleanPrototype(d)),d.id);
       }
     };
     else q('[data-approve]').onclick = () => submit('approve');

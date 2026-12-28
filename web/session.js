@@ -82,6 +82,7 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
                 <span class="workspace-links">
                   <button type="button" data-open-resources role="menuitem">${glyph('pulse')}Resources and helpers</button>
                   <button type="button" data-open-details role="menuitem">${glyph('shield')}Session details</button>
+                  <button type="button" data-open-design role="menuitem" hidden>${glyph('draft')}<span></span></button>
                   <details><summary>Session views</summary><span id="workspace-more-views"></span></details>
                 </span>
               </span>
@@ -1130,7 +1131,24 @@ if (workspaceAdd && workspaceMenu) {
   $('[data-background-terminal]').onclick = () => { closeWorkspaceMenu(); setMainView('terminal'); };
   $('[data-open-resources]').onclick = () => { closeWorkspaceMenu(); $('#session-details [data-session-resources]').click(); };
   $('[data-open-details]').onclick = () => { if ($('#session-identity')) setDetailsOpen(true,true); };
+  const designLink = workspaceMenu.querySelector('[data-open-design]');
+  let checkedDesign = false;
+  async function lookupDesign() {
+    if (checkedDesign) return;
+    checkedDesign = true;
+    try {
+      const {design} = await api('api/studio/design-session?' + new URLSearchParams({session:id}), {signal:_sig});
+      if (_sig.aborted || !design?.projectId || !design.id) return;
+      designLink.querySelector('span').textContent = 'Open approved design v' + design.version;
+      designLink.onclick = () => {
+        closeWorkspaceMenu();
+        navigate('studio?' + new URLSearchParams({project:design.projectId,design:design.id}));
+      };
+      designLink.hidden = false;
+    } catch { checkedDesign = false; }
+  }
   workspaceAdd.onclick = (event) => {
+    if (workspaceMenu.hidden) void lookupDesign();
     workspaceMenu.querySelector('[data-workspace-agent=inspector]').hidden = !!$('#side-tabs [data-tab=inspector]');
     $('[data-open-details]').disabled = !$('#session-identity');
     setSessionActionsOpen(false);

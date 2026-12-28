@@ -5,8 +5,15 @@ const tags = new Set(('section article header footer main nav aside div h1 h2 h3
 const attrs = new Set('class style placeholder aria-label checked selected open value disabled'.split(' '));
 const behavior = `
 const screens = [...document.querySelectorAll('[data-screen]')];
+const displays = screens.map(item => [item.style.display, item.style.getPropertyPriority('display')]);
 function show(screen) {
-  for (const item of screens) item.hidden = item !== screen;
+  screens.forEach((item, i) => {
+    item.hidden = item !== screen;
+    item.classList.toggle('active', item === screen);
+    if (item.hidden) item.style.setProperty('display', 'none', 'important');
+    else item.style.setProperty('display', ...displays[i]);
+  });
+  if (getComputedStyle(screen).display === 'none') screen.style.setProperty('display', 'block', 'important');
   scrollTo(0, 0);
 }
 show(screens[0]);

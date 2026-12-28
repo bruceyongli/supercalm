@@ -985,6 +985,7 @@ export async function openLaunch(opts = {}) {
       if (opts.tool || review) {
         if (!body.device || opts.tool && (body.device !== opts.device || body.tool !== opts.tool) || isNew || q('#nl-project').value !== opts.projectId) throw Error('Launch target changed. Reopen the session launcher.');
         body.studioProject = opts.projectId;
+        if (handoff && opts.designId) body.studioDesign = opts.designId;
         delete body.path;
       }
       if (body.tool === 'pi') {
@@ -1000,7 +1001,10 @@ export async function openLaunch(opts = {}) {
       if (!isNew) body.project_id = q('#nl-project').value;
       if (isNew && q('#nl-name').value.trim()) body.name = q('#nl-name').value.trim();
       if (isNew && q('#nl-kb').checked) body.kb = true;
-      const r = await api('api/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const headers = { 'content-type': 'application/json' };
+      if (body.studioDesign) headers['x-aios-studio'] = '1';
+      const r = await api('api/session', { method: 'POST', headers, body: JSON.stringify(body) });
+      if (r?.id && body.studioDesign && !r.designLinked) toast('Session started. Its design link could not be saved.');
       if (!r?.id) throw new Error(r?.error || 'launch failed');
       if (isNew) {
         launchOptionsAt = 0;

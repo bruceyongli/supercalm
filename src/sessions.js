@@ -3781,6 +3781,20 @@ route('POST', '/api/session', async (req, res) => {
   if (b.studioProject && (!project || project.lifecycle !== 'persistent' || b.studioProject !== project.id)) {
     return json(res, 409, { error: 'The selected project is no longer available.' });
   }
+  let linkDesign;
+  if (b.studioDesign != null) {
+    if (EXECUTION_NODE !== 'local' || !b.studioProject || req.headers['x-aios-studio'] !== '1' ||
+        ['cross-site','same-site'].includes(req.headers['sec-fetch-site'])) {
+      return json(res, 400, {error:'Open the design handoff in Agent Studio.'});
+    }
+    const {prepareDesignHandoff} = await import('./studio_designs.js');
+    try { linkDesign = prepareDesignHandoff(store.db, project.id, b.studioDesign); }
+    catch { return json(res, 409, {error:'Choose an approved design in this project.'}); }
+  }
+  function launched(session) {
+    const designLinked = linkDesign?.(session);
+    json(res, 202, linkDesign ? {...decorate(session), designLinked} : decorate(session));
+  }
   if (!project && b.path) {
     let prepared;
     try {
@@ -3835,11 +3849,11 @@ route('POST', '/api/session', async (req, res) => {
       const { queueExecutionLaunch } = await import('./execution_nodes.js');
       const s = await queueExecutionLaunch(device, { project, tool, task: b.task ? String(b.task) : null,
         ...settings, parentSessionId: parent?.id || null, agentName: b.agent_name || b.title });
-      return json(res, 202, decorate(s));
+      return launched(s);
     }
     if (project.execution_node && project.execution_node !== EXECUTION_NODE) return json(res, 409, { error: 'Select this project’s execution device to start a session there.' });
     const s = queueLaunch({ project, tool, task: b.task ? String(b.task) : null, ...settings, parentSessionId: parent?.id || null, agentName: b.agent_name || b.title });
-    json(res, 202, decorate(s));
+    launched(s);
   } catch (e) {
     if (createdTemporaryProject) await cleanupTemporaryProject(createdTemporaryProject.id).catch(() => {});
     json(res, e.status || (e.code === 'disk-space-critical' ? 507 : 400), { error: String(e.message || e), ...(e.code ? { code: e.code } : {}) });

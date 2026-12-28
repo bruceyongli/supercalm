@@ -33,9 +33,9 @@ try {
     const errors=[], launches=[], posts=[], sends=[];
     let changed=false;
     let versions=[], job=null;
-    const actions=[];
+    const actions=[],designLaunches=[];
     const drawings = new Map();
-    const sample = {css:'body{padding:16px}', html:'<section data-screen="first"><a href="/bad">url</a><img src="/bad"><button data-go="review" onclick="top.location=1">Open review</button></section><section data-screen="review"><button data-go="first">Go back</button><script>document.body.remove()</script></section>', checks:'No overflow'};
+    const sample = {css:'body{padding:16px}section{display:none!important}section.active[data-screen=review]{display:grid!important}', html:'<section data-screen="first"><a href="/bad">url</a><img src="/bad"><button data-go="review" onclick="top.location=1">Open review</button></section><section data-screen="review"><button data-go="first">Go back</button><script>document.body.remove()</script></section>', checks:'No overflow'};
     let leak=false;
     page.on('pageerror',e=>errors.push(e.message));
     // Playwright's serviceWorkers:block shim reads navigator.serviceWorker
@@ -81,6 +81,12 @@ try {
         if(posts.length===1)return route.abort();
         return json({run:{...run,id:body.id,title:body.task}});
       }
+      if(p==='api/studio/design-session') return json({design:versions[1] ? {projectId,id:versions[1].id,version:1} : null});
+      if(p==='api/session' && req.postDataJSON().studioDesign) {
+        assert.equal(req.headers()['x-aios-studio'],'1');
+        designLaunches.push(req.postDataJSON());
+        return json({error:'Captured design launch.'});
+      }
       if(p==='api/session') {launches.push(req.postDataJSON());return json({error:'Captured in fixture.'});}
       if(p==='api/session/s_codex')return json({...sessions[0],project:{id:projectId,name:'AIOS'},autonomy:'ask',effort:'high',composer_history:[{text:'historical request'}]});
       if(p.endsWith('/changes'))return json(changed?{...changes,head:'e'.repeat(40)}:changes);
@@ -109,7 +115,10 @@ try {
       await pick('[data-busy]').waitFor();
       await pick('[data-open-review]').waitFor();
       const canvas=page.frameLocator('[data-current] iframe');
-      await canvas.getByText('Open review').click(); await canvas.getByText('Go back').click();
+      await canvas.getByText('Open review').click();
+      assert.equal(await canvas.locator('section:visible').evaluate(el=>getComputedStyle(el).display),'grid');
+      await canvas.getByText('Go back').click();
+      assert.equal(await canvas.locator('section:visible').getAttribute('data-screen'),'first');
       assert.equal(await canvas.locator('script:not([nonce]),a,img,[onclick]').count(),0);
       await pick('[data-width]').click(); await pick('[data-expand]').click();
       await snapshot('canvas');
@@ -122,6 +131,14 @@ try {
       assert.match(await pick('#nl-task').inputValue(),/approved design v1/);
       assert.equal(await pick('#nl-auto').inputValue(),'ask');
       assert.equal(await pick('#nl-tool button.on').getAttribute('data-tool'),'claude');
+      assert.equal(designLaunches.length,0);
+      await pick('#nl-go').click();
+      await page.waitForFunction(()=>document.querySelector('#nl-gate')?.textContent.includes('Captured design launch'));
+      assert.equal(designLaunches.length,1);
+      assert.equal(designLaunches[0].studioDesign,versions[0].id);
+      assert.equal(designLaunches[0].studioProject,projectId);
+      assert.equal(designLaunches[0].tool,'claude');
+      assert.doesNotMatch(designLaunches[0].task,/onclick|document.body.remove/);
       await pick('#nl-cancel').click(); assert.equal(launches.length,0);
       await pick('[data-request]').fill('Increase the spacing');
       await pick('[data-generate]').click();
@@ -171,6 +188,13 @@ try {
     assert.equal(await pick('#nl-tool button.on').getAttribute('data-tool'),'claude'); assert(await pick('#nl-project').isDisabled());
     await pick('#nl-cancel').click(); assert.equal(await pick('#reply').inputValue(),draft);
     assert.equal(launches.length,1); assert.deepEqual(sends,[]); assert.deepEqual(errors,[]);
+    if (versions[1]) {
+      await pick('#workspace-add').click();
+      await pick('[data-open-design]').click();
+      await pick('[data-develop]').waitFor();
+      assert.equal(await pick('[data-versions]').inputValue(),versions[1].id);
+      assert.equal(designLaunches.length,1);
+    }
     await page.close(); console.log(`Agent Studio ${width}: versioned routes, Pi consent, same-ID retry, anchored review and handoff passed`);
   }
 } finally { await browser.close(); await rm(cacheDir,{recursive:true,force:true}); }

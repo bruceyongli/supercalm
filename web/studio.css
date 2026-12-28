@@ -245,3 +245,5 @@
   .studio > header { margin-bottom:20px; }
   .studio .st-target label { flex:0 1 256px; }
 }
+.ds-sessions { margin:6px 0 16px; max-height:144px; overflow:auto; }
+.ds-sessions a { display:flex; gap:8px; align-items:baseline; justify-content:space-between; padding:7px 0; font-size:13px; color:var(--st-active); }

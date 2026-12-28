@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as tick } from 'node:timers/promises';
-import { studioDesigns } from '../src/studio_designs.js';
+import { studioDesigns, prepareDesignHandoff } from '../src/studio_designs.js';
 import { parseDesign } from '../src/studio_designer.js';
 import { designBrief } from '../web/studio-designer.js';
 
@@ -14,7 +14,9 @@ const raw = '<style>body{color:teal}</style><section data-screen="start"><button
 const spec = parseDesign(raw);
 assert.throws(()=>parseDesign('<checks>Missing page</checks>'),/Incomplete/);
 let calls = 0, finish;
-const api = studioDesigns({db,getProject,hermes:async()=>null,host:async()=>({level:'healthy'}),
+const session = {id:'s_design',tool:'codex',status:'waiting',project_id:projectId};
+const getSession = id => id===session.id ? session : null;
+const api = studioDesigns({db,getProject,getSession,hermes:async()=>null,host:async()=>({level:'healthy'}),
   generate: async ({signal,engine,previous,image})=>{
     calls++;
     if (calls===2) assert.deepEqual(previous,spec);
@@ -37,6 +39,7 @@ assert.equal(calls,1);
 assert.equal(api.submit(create).state,'done');
 const original = (await api.list(projectId,create.id)).design;
 assert.throws(()=>designBrief(original),/Approve/);
+assert.throws(()=>prepareDesignHandoff(db,projectId,original.id),/approved/);
 await assert.rejects(api.list('p_another',create.id),/unavailable/);
 assert.throws(()=>api.submit({...create,projectId:'p_another',action:'approve'}),/unavailable/);
 const approved=api.submit({...create,action:'approve'}).design;
@@ -54,6 +57,16 @@ api.submit(review);await tick();
 assert.equal(api.submit(review).state,'done');
 assert.equal((await api.list(projectId,create.id)).design.reviews[0].review,'Type is too small.');
 assert.equal((await api.list(projectId,revision.id)).design.reviews.length,0);
+assert.throws(()=>prepareDesignHandoff(db,'p_another',approved.id),/approved/);
+const record = prepareDesignHandoff(db,projectId,approved.id);
+assert.equal(record({...session,project_id:'p_another'}),false);
+assert.equal(record(session),true);
+assert.equal(api.reference(session.id).id,approved.id);
+assert.equal((await api.list(projectId,approved.id)).design.sessions[0].id,session.id);
+assert.equal((await api.list(projectId,revision.id)).design.sessions.length,0);
+session.project_id='p_another';
+assert.equal(api.reference(session.id),null);
+assert.equal((await api.list(projectId,approved.id)).design.sessions.length,0);
 assert(!JSON.stringify(db.prepare('SELECT * FROM studio_design_reviews').all()).includes('base64'));
 const stop={...revision,id:randomUUID()};
 api.submit(stop);await tick();api.submit({...stop,action:'cancel'});await tick();

@@ -58,7 +58,7 @@ export function init(host, params = {}) {
   const designer = mountDesigner(q('[data-design]'), {
     signal:ctrl.signal, selected:params.design, project:() => project.value,
     onParallel:() => tab('runs'),
-    launch:(tool, handoff) => openLaunch({projectId:project.value, device:device.value, tool, handoff, signal:ctrl.signal}),
+    launch:(tool, handoff, designId) => openLaunch({projectId:project.value, device:device.value, tool, handoff, designId, signal:ctrl.signal}),
   });
   function syncDesigner() {
     const targets = inventory?.agents.filter(a => a.supported && a.state === 'installed' && ['codex','claude','pi'].includes(a.id))

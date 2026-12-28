@@ -41,7 +41,9 @@ if (EXECUTION_NODE === 'local') {
   }));
   route('GET', '/api/studio/runs', handle(() => ({ runs: listRuns() })));
   route('GET', '/api/studio/runs/:id/draft', handle((_req, { id }) => recoverTask(id)));
-  const designs = studioDesigns({db, getProject});
+  const designs = studioDesigns({db, getProject, getSession});
+  route('GET', '/api/studio/design-session', handle((_req, _params, url) =>
+    ({design:designs.reference(url.searchParams.get('session'))})));
   route('GET', '/api/studio/designs', handle((_req, _params, url) =>
     designs.list(url.searchParams.get('project'), url.searchParams.get('id'))));
   async function studioRequest(req, limit) {

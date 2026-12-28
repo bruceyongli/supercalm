@@ -14,7 +14,24 @@ function required(value, max) {
   return value.trim();
 }
 
-export function studioDesigns({db, getProject, generate = runDesigner, host = sampleHostResources, hermes = hermesPath}) {
+// Pin only an explicitly selected, approved version in the original project.
+// A link write failure after launch must never suggest starting a second session.
+export function prepareDesignHandoff(db, projectId, designId) {
+  if (!validId(designId) || typeof projectId !== 'string' ||
+      !db.prepare('SELECT 1 FROM studio_designs WHERE projectId=? AND id=? AND approvedAt IS NOT NULL').get(projectId,designId)) {
+    throw invalid('Choose an approved design in this project.',409);
+  }
+  const record = db.prepare('INSERT INTO studio_design_sessions (sessionId,designId,createdAt) VALUES (?,?,?)');
+  return session => {
+    try {
+      if (session?.project_id !== projectId || !session.id) throw Error('Project changed');
+      record.run(session.id,designId,Date.now());
+      return true;
+    } catch { return false; }
+  };
+}
+
+export function studioDesigns({db, getProject, getSession = () => null, generate = runDesigner, host = sampleHostResources, hermes = hermesPath}) {
   db.exec(`CREATE TABLE IF NOT EXISTS studio_designs (
     id TEXT PRIMARY KEY, projectId TEXT NOT NULL, root TEXT NOT NULL, parent TEXT,
     version INTEGER NOT NULL, brief TEXT NOT NULL, feedback TEXT NOT NULL, createdAt INTEGER NOT NULL,
@@ -25,10 +42,17 @@ export function studioDesigns({db, getProject, generate = runDesigner, host = sa
     id TEXT PRIMARY KEY, designId TEXT NOT NULL REFERENCES studio_designs(id), createdAt INTEGER NOT NULL,
     report TEXT NOT NULL, fingerprint TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS studio_design_sessions (
+    sessionId TEXT PRIMARY KEY, designId TEXT NOT NULL REFERENCES studio_designs(id), createdAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS studio_design_sessions_recent ON studio_design_sessions(designId,createdAt DESC);
   CREATE INDEX IF NOT EXISTS studio_design_reviews_recent ON studio_design_reviews(designId,createdAt DESC);`);
   const find = db.prepare('SELECT * FROM studio_designs WHERE projectId=? AND id=?');
   const recent = db.prepare('SELECT id,root,parent,version,substr(brief,1,80) AS title,createdAt,approvedAt FROM studio_designs WHERE projectId=? ORDER BY createdAt DESC,rowid DESC LIMIT 100');
   const reviews = db.prepare('SELECT id,createdAt,report FROM studio_design_reviews WHERE designId=? ORDER BY createdAt DESC LIMIT 8');
+  const linked = db.prepare('SELECT sessionId,createdAt FROM studio_design_sessions WHERE designId=? ORDER BY createdAt DESC LIMIT 12');
+  const forSession = db.prepare(`SELECT d.id,d.version,d.projectId FROM studio_design_sessions l
+    JOIN studio_designs d ON d.id=l.designId WHERE l.sessionId=? AND d.projectId=? AND d.approvedAt IS NOT NULL`);
   const approve = db.prepare('UPDATE studio_designs SET approvedAt=coalesce(approvedAt,?) WHERE projectId=? AND id=?');
   const save = db.prepare(`INSERT INTO studio_designs (id,projectId,root,parent,version,brief,feedback,createdAt,design,fingerprint)
     VALUES (?,?,?,?,(SELECT coalesce(max(version),0)+1 FROM studio_designs WHERE root=?),?,?,?,?,?)`);
@@ -45,7 +69,11 @@ export function studioDesigns({db, getProject, generate = runDesigner, host = sa
     const row = validId(id) && find.get(projectId, id);
     if (!row) throw invalid('Design version unavailable in this project.', 404);
     const {fingerprint, design, ...meta} = row;
-    return {...meta, ...JSON.parse(design), reviews:reviews.all(id).map(({report,...r}) => ({...r, ...JSON.parse(report)}))};
+    const sessions = linked.all(id).flatMap(({sessionId,createdAt}) => {
+      const s = getSession(sessionId);
+      return s && s.project_id === projectId ? [{id:sessionId,tool:s.tool,status:s.status,createdAt}] : [];
+    });
+    return {...meta, ...JSON.parse(design), sessions, reviews:reviews.all(id).map(({report,...r}) => ({...r, ...JSON.parse(report)}))};
   }
   function status(projectId) {
     if (active?.projectId === projectId) {
@@ -116,5 +144,10 @@ export function studioDesigns({db, getProject, generate = runDesigner, host = sa
     void work();
     return status(projectId);
   }
-  return {list, submit};
+  function reference(sessionId) {
+    const s = sessionId && getSession(sessionId);
+    if (!s?.project_id || getProject(s.project_id)?.lifecycle !== 'persistent') return null;
+    return forSession.get(sessionId,s.project_id) || null;
+  }
+  return {list, submit, reference};
 }
