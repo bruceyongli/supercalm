@@ -354,7 +354,9 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
       if(s.kind==='design' && s.feedback){
         api(url('designs',{thread:f.design.root}),{signal:ctrl.signal}).then(data=>{
           if(ctrl.signal.aborted)return;
-          const next=data.versions.filter(v=>v.parent===f.designId);
+          const link=data.flows?.find(item=>item.id===f.id && item.designId===f.designId);
+          const eligible=new Set(link?.revisionIds);
+          const next=data.versions.filter(v=>eligible.has(v.id));
           q('[data-revision-options]').innerHTML=next.length?`<select aria-label="Revision" data-replace>${next.map(v=>option(v.id,'v'+v.version+' · '+v.feedback.slice(0,80))).join('')}</select>${primary('replace','Submit for review')}`:'<p>Waiting for a new revision of v'+f.design.version+'.</p>';
         }).catch(()=>{});
       }

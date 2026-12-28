@@ -56,6 +56,7 @@ export function init(host, params) {
   const input=q('#reply'),engine=q('[data-engine]'),form=q('#message-box'),status=q('.design-status');
   let data,canvas,canvasCtrl,token=0,timer,refresh,submitting=false,dirty=false,dictating=false;
   let layout,compact,initial=true,activeVersion=params.version,restoreScroll;
+  let followLatest=true,logWidth,logHeight;
   const busy=()=>data?.job?.state==='working';
   const fail=e=>{if(!signal.aborted)toast(e.message || 'Could not finish this action.');};
   const draftKey=()=>id+'.design.draft.'+(data?.design?.id || 'new')+'.'+(params.flow || '');
@@ -67,17 +68,20 @@ export function init(host, params) {
   }
   function setPane(mode) {
     if(mode==='split' && compact)mode='story';
-    if(mode==='canvas' && !q('.design-story').hidden && data)restoreScroll=log.scrollTop;
+    if(mode==='canvas' && !q('.design-story').hidden && data){
+      rememberPosition();
+      restoreScroll=log.scrollTop;
+    }
     layout=mode;
     root.classList.toggle('story-split',mode==='split');
     q('.design-story').hidden=mode==='canvas';
     stage.hidden=mode==='story';
     if(stage.hidden)canvas?.pause();
     if(mode!=='canvas'){
-      measureMessages();
-      if(restoreScroll!=null)log.scrollTop=restoreScroll;
-      restoreScroll=null;
       updateComposer();
+      measureMessages();
+      if(!followLatest && restoreScroll!=null)log.scrollTop=restoreScroll;
+      restoreScroll=null;
     }
     for(const b of root.querySelectorAll('[data-pane]')){
       b.setAttribute('aria-pressed',String(b.dataset.pane===mode));
@@ -232,16 +236,30 @@ export function init(host, params) {
       if(d.id!==b.dataset.version)void load(b.dataset.version);
     };
     if(q('[data-story-review]'))q('[data-story-review]').onclick=()=>dialog('review');
+    followLatest=true;
     measureMessages();
-    if(q('.design-story').hidden)restoreScroll=1e9;
-    else log.scrollTop=log.scrollHeight;
-    if(d && versions[0].id!==d.id && !job && !source)q('[aria-current=true][data-version]')?.scrollIntoView({block:'nearest'});
+    if(d && versions[0].id!==d.id && !job && !source && log.clientHeight){
+      q('[aria-current=true][data-version]')?.scrollIntoView({block:'nearest'});
+      rememberPosition();
+    }
   }
+  // Wrapping, the keyboard and switching panes all change the last scroll
+  // offset. Follow the end only if the reader was already there.
+  function rememberPosition(){
+    // Chromium can clamp the offset and dispatch scroll before ResizeObserver.
+    if(log.clientWidth!==logWidth || log.clientHeight!==logHeight)return;
+    followLatest=log.scrollHeight-log.clientHeight-log.scrollTop<4;
+  }
+  log.addEventListener('scroll',rememberPosition,{signal,passive:true});
   function measureMessages(){
+    if(!log.clientHeight)return;
     for(const b of log.querySelectorAll('.design-user:not(.open) [data-more]')){
       const p=b.previousElementSibling;
       b.hidden=p.scrollHeight<=p.clientHeight+1;
     }
+    logWidth=log.clientWidth;
+    logHeight=log.clientHeight;
+    if(followLatest)log.scrollTop=log.scrollHeight;
   }
   const messages=new ResizeObserver(measureMessages);
   messages.observe(log);

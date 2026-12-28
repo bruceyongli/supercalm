@@ -329,13 +329,32 @@ try {
       const saved=(await designs.list(projectId,null,thread)).design;
       assert.equal(saved.approvedAt,null); assert.equal(saved.version,3);assert.equal(saved.parent,versions[1].id);
       assert.match(saved.html,/Review now/);assert.doesNotMatch(saved.html,/onclick|script|data-picked/);
+      if(width===1440){
+        const atEnd=()=>page.waitForFunction(()=>{
+          const log=document.querySelector('.design-log');
+          return log.clientHeight>0 && log.scrollTop>0 && log.scrollHeight-log.scrollTop-log.clientHeight<4;
+        });
+        await page.setViewportSize({width:820,height:500});
+        await atEnd();
+        await page.setViewportSize({width:390,height:440});
+        await pick('.design-story').waitFor({state:'hidden'});
+        await storyPane();
+        await atEnd();
+        const log=pick('.design-log');
+        await log.evaluate(el=>el.scrollTop=20);
+        await pick('[data-pane=canvas]').click();
+        await storyPane();
+        assert.equal(await log.evaluate(el=>el.scrollTop),20);
+        await page.setViewportSize({width,height:930});
+        await pick('[data-pane=split][aria-pressed=true]').waitFor();
+      }
       await pick('[data-links]').click();
       await pick('[data-map-design]').click();
       await pick('[data-wf-design]').waitFor();
       assert.equal(await pick('[data-wf-design]').inputValue(),saved.id);
       await pick('dialog [data-dismiss]').click();
-      const make=()=>workflows.submit({...plan,id:randomUUID(),designId:saved.id}).flow;
-      const first=make(),second=make();
+      const make=title=>workflows.submit({...plan,title,id:randomUUID(),designId:saved.id}).flow;
+      const first=make('轻量周报 · 客户端开发'),second=make('轻量周报 · 官网演示');
       workflows.submit({projectId,id:first.id,rev:first.rev,step:'approval',action:'return',target:'design',reason:'Change the title'});
       await page.goto('http://localhost/aios/studio?project='+projectId+'&flow='+first.id+'&step=design');
       await pick('[data-act=designer]').click();
@@ -346,11 +365,29 @@ try {
       await pick('[data-request]').fill('Keep the follow-up draft');
       await pick('[data-versions] option').nth(3).waitFor({state:'attached'});
       assert.equal(await pick('[data-request]').inputValue(),'Keep the follow-up draft');
+      if(width===1440){
+        await pick('[data-edit]').click();
+        await canvas.getByText('Open review').click();
+        await pick('[data-text]').fill('Inspect revision');
+        await canvas.getByText('Inspect revision').waitFor();
+        await pick('[data-save]').click();
+        await pick('[data-versions] option').nth(4).waitFor({state:'attached'});
+        await pick('[data-links]').click();
+        await pick('dialog a[href*="'+first.id+'"]').click();
+        await pick('[data-replace] option').nth(1).waitFor({state:'attached'});
+        assert.deepEqual(await pick('[data-replace] option').evaluateAll(list=>list.map(el=>el.textContent.split(' ')[0])),['v5','v4']);
+        await pick('[data-act=designer]').click();
+        await pick('[data-versions]').selectOption((await designs.list(projectId,null,thread)).design.id);
+        await canvas.getByText('Inspect revision').waitFor();
+      }
       await pick('[data-links]').click();
       assert.equal(await pick('[data-submit-flow]').count(),1);
+      assert.equal(await pick('.dd-flow').count(),2);
+      assert.match(await pick('.dd-flow:has([data-submit-flow])').innerText(),/Change the title/);
+      await snapshot('multi-flow');
       await pick('[data-submit-flow="'+first.id+'"]').click();
       await pick('[data-node=approval][data-state=decision]').waitFor();
-      assert.equal(workflows.load(projectId,first.id).flow.design.version,4);
+      assert.equal(workflows.load(projectId,first.id).flow.design.version,width===1440?5:4);
       assert.equal(workflows.load(projectId,second.id).flow.design.version,3);
       assert.equal(designLaunches.length,1);
       assert(!leak);

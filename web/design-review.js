@@ -15,9 +15,12 @@ export function designReview(root, {data,signal,mode,submit,engine,dirty}) {
   const {design:d,projectId,flows=[]}=data;
   const fromDesign='studio?'+new URLSearchParams({project:projectId,fromDesign:d.id});
   const links=`<div class="dd-links">
-    ${flows.map(f=>`<a href="${esc(workflowURL(f))}"><b>${esc(f.title)}</b>
-      <small>v${f.version} · ${f.feedback?'Changes requested':f.acceptedAt?'Accepted':'Awaiting review'} ↗</small></a>
-      ${f.feedback && d.parent===f.designId && !dirty ? `<button type="button" data-submit-flow="${esc(f.id)}">Submit v${d.version} for review →</button>` : ''}`).join('')}
+    ${flows.map(f=>`<div class="dd-flow">
+      <a href="${esc(workflowURL(f))}"><b>${esc(f.title)}</b>
+        <small>v${f.version} · ${f.feedback?'Changes requested':f.acceptedAt?'Accepted':'Awaiting review'} ↗</small>
+        ${f.feedback?`<span>${esc(f.feedback)}</span>`:''}</a>
+      ${f.feedback && f.revisionIds?.includes(d.id) && !dirty ? `<button type="button" data-submit-flow="${esc(f.id)}" aria-label="Submit v${d.version} for review · ${esc(f.title)}">Submit v${d.version} for review →</button>` : ''}
+    </div>`).join('')}
     <a href="${esc(fromDesign)}" data-map-design>＋ Create workflow from v${d.version}</a>
     <a href="studio?project=${encodeURIComponent(projectId)}&amp;tab=runs">Parallel runs ↗</a>
     ${d.sessions.map(s=>`<a href="session?id=${encodeURIComponent(s.id)}">${esc(s.tool)} · ${esc(s.id)}<small>${esc(s.status)} ↗</small></a>`).join('')}

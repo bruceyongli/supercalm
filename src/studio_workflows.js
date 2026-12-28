@@ -66,6 +66,7 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
   const pin=db.prepare('INSERT INTO studio_workflow_sessions VALUES (?,?,?)');
   const unpin=db.prepare('DELETE FROM studio_workflow_sessions WHERE flow=?');
   const design=db.prepare('SELECT id,root,parent,version,approvedAt,createdAt,brief,design FROM studio_designs WHERE projectId=? AND id=?');
+  const history=db.prepare('SELECT id,parent FROM studio_designs WHERE projectId=? AND root=? ORDER BY version');
   const saving=new Set();
   const project = id => {
     if (typeof id!=='string' || getProject(id)?.lifecycle!=='persistent') throw bad('Choose a registered project.',404);
@@ -85,6 +86,22 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
     if (!row) throw bad('Design unavailable in this project.');
     const {design:raw,...v}=row, {checks,engine,model}=JSON.parse(raw);
     return {...v,checks,engine,model};
+  }
+  // Rework may take several turns and canvas edits. Versions increase within
+  // a thread, but a later version can be on a sibling branch.
+  function revisions(rows,base) {
+    const ids=new Set();
+    for(const row of rows)if(row.parent===base || ids.has(row.parent))ids.add(row.id);
+    return ids;
+  }
+  function forDesign(projectId,root) {
+    const links=byDesign.all(projectId,root);
+    let rows;
+    for(const link of links)if(link.feedback){
+      rows??=history.all(projectId,root);
+      link.revisionIds=[...revisions(rows,link.designId)];
+    }
+    return links;
   }
   function view(flow) {
     const v=flow.designId ? version(flow.projectId,flow.designId) : null;
@@ -211,7 +228,7 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
       record.affected=[...reset];
     } else if (action==='replace' && s.kind==='design' && node.state==='rework') {
       const v=version(f.projectId,designId);
-      if (v.parent!==f.designId) throw bad('Choose a direct revision of this design.');
+      if (!revisions(history.all(f.projectId,v.root),f.designId).has(v.id)) throw bad('Choose a revision based on the returned design.');
       f.designId=v.id;
       s.completedAt=at; s.output='Prototype v'+v.version;
       delete s.feedback;
@@ -257,8 +274,7 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
     const s=typeof id==='string' && getSession(id);
     return s?.project_id ? recent.all(id,s.project_id) : [];
   }
-  const controller={load,submit,claim,references,reference:id=>references(id)[0] || null,
-    forDesign:(projectId,root)=>byDesign.all(projectId,root)};
+  const controller={load,submit,claim,references,forDesign,reference:id=>references(id)[0] || null};
   controllers.set(db,controller);
   return controller;
 }

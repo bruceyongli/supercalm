@@ -112,7 +112,9 @@
 .design-dialogs .dd-links :is(a,button) { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; justify-content:space-between; text-align:left; font:500 14px/1.5 var(--ui); padding:9px; color:#c9d7df; border:0; background:transparent; border-radius:6px; text-decoration:none; overflow-wrap:anywhere }
 .design-dialogs .dd-links :is(a,button):hover { background:#252c32; color:#95e2d1 }
 .dd-links b { font-weight:500; }
-.design-dialogs .dd-links [data-submit-flow] { color:var(--st-active); margin-top:-8px; padding-top:4px; font-size:13px }
+.dd-flow { min-width:0; border-bottom:1px solid var(--line); padding-block:2px 5px }
+.dd-flow a span { flex-basis:100%; color:#aebac6; font-size:13px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+.design-dialogs .dd-links [data-submit-flow] { color:var(--st-active); margin-top:-3px; padding-block:6px; font-size:13px }
 .dd-decision { display:grid; gap:12px }
 .design-dialogs [data-visual] { padding:12px 0; border-block:1px solid #30373c }
 .design-dialogs [data-visual]>*:not(summary) { margin-top:9px }
