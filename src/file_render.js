@@ -70,7 +70,9 @@ export async function serveRenderedFile(req, res, { session, token, asset, resol
   // Re-check the original entry's authorization; a token never grants arbitrary
   // project access. Relative resources are limited to its real containing folder.
   const approved = await resolveFile(session, grant.entry_path);
-  if (!approved || !sameStoragePath(approved.target, grant.entry_path)) return fail(403, 'Preview no longer authorized');
+  const relocated = approved?.scope === 'session-artifact' && !approved.ownerId && approved.relocatedFrom === grant.entry_path;
+  if (!approved || approved.ownerId || !relocated && !sameStoragePath(approved.target, grant.entry_path)) return fail(403, 'Preview no longer authorized');
+  const entryPath = relocated ? approved.target : grant.entry_path;
   let name;
   try { name = decodeURIComponent(asset); } catch { return fail(400, 'Invalid path'); }
   if (!name || name.includes('\\') || name.includes('\0') || name.split('/').some(p => !p || p.startsWith('.'))) return fail(403, 'Invalid preview path');
@@ -78,8 +80,8 @@ export async function serveRenderedFile(req, res, { session, token, asset, resol
   if (!type) return fail(415, 'This file type is not served by rendered previews');
   let root, target, info, file;
   try {
-    root = await realpath(dirname(grant.entry_path)).catch(async error => {
-      if (error.code === 'ENOENT' && await archivedFile(session.id, grant.entry_path)) return dirname(grant.entry_path);
+    root = await realpath(dirname(entryPath)).catch(async error => {
+      if (error.code === 'ENOENT' && await archivedFile(session.id, entryPath)) return dirname(entryPath);
       throw error;
     });
     const candidate = join(root, name);

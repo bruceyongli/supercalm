@@ -51,7 +51,7 @@ function coldContext(session) {
     codex_uuid: spec.session.codex_uuid || null,
     claude_transcript: (spec.session.tool === 'claude' ? spec.native?.path : null)
       || spec.session.claude_transcript || null };
-  return { artifacts, uploads, session: evidenceSession };
+  return { artifacts, uploads, session: evidenceSession, linked:policy.linked || [] };
 }
 
 // True means the execution router should fall through to the ordinary controller
@@ -72,12 +72,15 @@ export async function routeColdExecutionPreview(req, url, sessionOrId) {
     const path = requestedPath(value);
     return !!path && (inside(context.artifacts, path) || context.uploads && inside(context.uploads, path));
   };
+  let entry;
   if (match[2] === 'file') {
-    if (!retained(url.searchParams.get('path'))) return false;
+    entry = url.searchParams.get('path');
+    if (!retained(entry)) return false;
   } else if (match[2].startsWith('render/')) {
     const token = match[2].split('/')[1];
     const grant = db.prepare('SELECT entry_path FROM file_render_grants WHERE token=? AND session_id=?').get(token, sid);
     if (!grant || !retained(grant.entry_path)) return false;
+    entry = grant.entry_path;
   } else {
     let name;
     try { name = decodeURIComponent(match[2].slice('attachment/'.length)); } catch { return false; }
@@ -96,6 +99,19 @@ export async function routeColdExecutionPreview(req, url, sessionOrId) {
     url.searchParams.set('path', source);
     url.searchParams.set('raw', '1');
     req.url = url.pathname + url.search;
+  }
+  // Explicitly linked files travel with report-only moves. If the historical
+  // mount is unavailable, the worker can serve this exact link and its token.
+  // Never reverse-map a new worker filename to an old controller copy.
+  if (entry && context.linked.length) {
+    const path = requestedPath(entry);
+    if (inside(context.artifacts,path) && context.linked.includes(path.slice(context.artifacts.length+1))) {
+      try { await lstat(path); }
+      catch (error) {
+        if (['ENOENT','EIO','ESTALE','ENXIO','ETIMEDOUT','ENOTCONN'].includes(error.code)) return false;
+        throw error;
+      }
+    }
   }
   req.executionColdPreviewSession = context.session;
   return true;

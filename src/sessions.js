@@ -2,7 +2,8 @@ import { reportPage } from './report_theme.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { stat, open, writeFile, readdir, mkdir, readFile, realpath } from 'node:fs/promises';
-import { downloadBreadcrumbs, stripPathPrefixMarks } from '../web/file-reference.js';
+import { downloadBreadcrumbs } from '../web/file-reference.js';
+import { artifactReference, assistantText, canReference, normalizeSessionFileRequest, relocatedPath } from './artifact_locations.js';
 import { withSessionArchiveLock } from './archive_lock.js';
 import { remoteSession, EXECUTION_NODE } from './execution_identity.js';
 import { nodeForSession, executionRequest, assertExecutionAvailable } from './execution_routing.js';
@@ -602,23 +603,6 @@ async function sessionWroteExactFile(s, candidate, target = candidate) {
   return false;
 }
 
-function normalizeSessionFileRequest(requested) {
-  let value = stripPathPrefixMarks(String(requested || '').trim());
-  if (/^file:\/\//i.test(value)) {
-    try {
-      const url = new URL(value);
-      if (url.protocol !== 'file:' || (url.hostname && url.hostname !== 'localhost')) return '';
-      value = decodeURIComponent(url.pathname);
-    } catch {
-      return '';
-    }
-  }
-  value = value.replace(/#L\d+(?:C\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '');
-  if (value === '~') return homedir();
-  if (value.startsWith(`~${sep}`)) return join(homedir(), value.slice(2));
-  return value;
-}
-
 async function sessionExternalFileMatch(s, requested, candidate, target = '') {
   if (!(await sessionMentionsFile(s, requested, target || candidate))) return null;
   if (safeSessionOperatedRoot(dirname(candidate))
@@ -691,6 +675,55 @@ async function savedDownload(s, requested) {
   return { target, displayPath: candidate, scope: 'session-artifact' };
 }
 
+// Cross-session links require an exact reference from the referring session.
+// Never treat a cached render grant, a basename, a tool log or user input as
+// a shared report. Only inspect assistant text bound to this native thread.
+function reportedPath(path) {
+  const variants = [...new Set([path, encodeURI(path), path.replaceAll(' ', '%20')])];
+  return text => typeof text === 'string' && variants.some(needle => {
+    let at = text.indexOf(needle);
+    while (at >= 0) {
+      const end = at + needle.length;
+      if ((!at || /[\s(\x60"'<=\[]/.test(text[at-1]) || text.slice(Math.max(0,at-7),at)==='file://')
+          && (end===text.length || /[\s\x60"')\]}>?,;:#，。；]/.test(text[end]))) return true;
+      at = text.indexOf(needle,at+1);
+    }
+    return false;
+  });
+}
+
+function boundReportMentions(s, matches) {
+  if (!s.codex_uuid) return false;
+  const rows = store.db.prepare('SELECT body FROM session_story_reports WHERE session_id=? AND native_id=? ORDER BY ts DESC');
+  for (const {body} of rows.iterate(s.id, s.codex_uuid)) if (matches(body)) return true;
+  return false;
+}
+
+export async function reportedArtifact(s, path) {
+  const ref = artifactReference(path);
+  if (!ref?.shareable || !s || s.execution_dormant || remoteSession(s) || s.id === ref.owner) return false;
+  const matches = reportedPath(path);
+  if (boundReportMentions(s, matches) || store.recentMessagesFor(s.id, 500)
+    .some(m => m.direction === 'out' && matches(m.text))) return true;
+  const key = 'report\0' + s.id + '\0' + (s.codex_uuid || s.claude_transcript) + '\0' + path;
+  if (sessionFileGrants.get(key) > Date.now()) return true;
+  for (const file of await sessionTranscriptFiles(s)) {
+    const stream = createReadStream(file, {encoding:'utf8'});
+    const lines = createInterface({input:stream,crlfDelay:Infinity});
+    try {
+      for await (const line of lines) {
+        if (!line.includes(ref.owner)) continue;
+        if (assistantText(line).some(matches)) {
+          cacheSessionFileEvidence(sessionFileGrants,key,Date.now()+SESSION_FILE_GRANT_MS,SESSION_FILE_GRANT_MS);
+          return true;
+        }
+      }
+    } catch { /* unreadable history cannot grant a link */ }
+    finally { lines.close(); stream.destroy(); }
+  }
+  return false;
+}
+
 async function sessionMentionsFile(s, requested, target, aliasMention = null) {
   const key = `${s.id}\0${target}`;
   if ((sessionFileGrants.get(key) || 0) > Date.now()) return true;
@@ -733,7 +766,7 @@ async function sessionMentionsFile(s, requested, target, aliasMention = null) {
     ...store.recentMessagesFor(s.id, 500).map((m) => m.text),
     ...store.eventsFor(s.id, 1000).map((e) => e.payload),
   ];
-  let found = evidence.some(mentions);
+  let found = evidence.some(mentions) || boundReportMentions(s, mentions);
   if (!found) {
     try { found = mentions((await terminalLogTail(s.id, 4 * 1024 * 1024))?.text); } catch {}
   }
@@ -777,21 +810,50 @@ async function registeredProjectWorktreeContaining(s, target) {
 // Shared with the Voice Assistant's source-grounding layer. Keep every caller behind this one
 // resolver so a document mentioned in a report gets exactly the same project/worktree/transcript
 // authorization as the interactive file viewer.
-export async function resolveSessionFile(s, rawRequested) {
+export async function resolveSessionFile(s, rawRequested, { shared = false } = {}) {
   let requested = normalizeSessionFileRequest(rawRequested);
   if (!requested) return null;
   if (artifactPrefix.test(requested)) return relativeArtifact(s, requested, sessionMentionsFile);
-  // Reports retain the original path. Relocate the file, not its mention evidence.
+  if (requested.includes('\0')) return null;
   const evidenceRequested = requested;
-  // Historical imports have no runnable checkout, but their saved reports and
-  // attachments still need the exact old-to-new locations in the handoff manifest.
+  const ref = artifactReference(requested);
+  if (ref && !ref.valid) return null;
+  if (ref && ref.owner !== s.id) {
+    const owner = store.getSession(ref.owner);
+    if (!ref.shareable || !canReference(s, owner) || remoteSession(owner) || !await reportedArtifact(s, requested)) return null;
+    const file = await resolveSessionFile(owner, requested, {shared:true});
+    if (file?.scope !== 'session-artifact' || file.ownerId) return null;
+    return {...file, ownerId:owner.id};
+  }
+  let locations = [];
   if ((s.execution_checkout || s.execution_history_only && s.execution_transfer) && isAbsolute(requested)) {
     const manifest = await readManifest(s.id);
-    const mappings = (manifest?.previous_locations || []).flatMap(m => [
-      [m.deviceUploads, deviceAttachmentDir(s.id)], [m.artifacts, m.artifactTarget], [m.worktree, m.target], [m.project, m.target],
-    ]).filter(([from, to]) => from && to).sort((a, b) => b[0].length - a[0].length);
-    const mapping = mappings.find(([from]) => requested === from || requested.startsWith(from + sep));
-    if (mapping) requested = mapping[1] + requested.slice(mapping[0].length);
+    if (manifest?.sid === s.id && (!manifest.execution_operation || manifest.execution_operation === s.execution_transfer)
+        && Array.isArray(manifest.previous_locations)) locations = manifest.previous_locations;
+  }
+  const artifacts = sessionArtifactRoot(s.id);
+  if (ref) {
+    if (!sameStoragePath(ref.root, artifacts) && !locations.some(m => m.artifacts === ref.root)) return null;
+    requested = join(artifacts,ref.name);
+  } else if (locations.length) {
+    if (requested.split(sep).includes('..')) return null;
+    requested = relocatedPath(requested, locations, {worktree:s.worktree_path, artifacts, uploads:deviceAttachmentDir(s.id)});
+  }
+  // A managed output cannot escape through a project checkout, the OS temp
+  // fallback or an unrelated workdir. Old and new path spellings have the
+  // same exact evidence, even on the first click after moving or restarting.
+  if (ref || pathInside(artifacts, requested)) {
+    const target = await realpath(requested).catch(() => '');
+    if (!pathInside(artifacts,requested) || target && target !== expectedStoragePath(requested)) return null;
+    const name = relative(artifacts,requested);
+    const aliases = locations.filter(m => m.artifacts).map(m => join(m.artifacts,name));
+    const matches = [requested,...aliases].map(reportedPath);
+    const relativeMention = name && artifactMention(name);
+    const mention = text => matches.some(test => test(text)) || relativeMention && relativeMention(text);
+    if ((target || shared) && !await sessionMentionsFile(s, evidenceRequested, target || requested, mention)
+        && !aliases.some(a => hasApprovedRenderedEntry(s.id,a))) return null;
+    return {target:target || requested,displayPath:requested,scope:'session-artifact',
+      ...(requested!==evidenceRequested && {relocatedFrom:evidenceRequested})};
   }
   const root = projectFileRoot(s);
   const candidate = normalize(isAbsolute(requested) ? requested : join(root, requested));
@@ -4162,21 +4224,23 @@ route('GET', '/api/session/:id/files', async (req, res, { id: sid }) => {
   }
 });
 
-route('GET', '/api/session/:id/file', async (req, res, { id: sid }) => {
-  const s = req.executionColdPreviewSession?.id === sid ? req.executionColdPreviewSession : store.getSession(sid);
+route('GET', '/api/session/:id/file', async (req, res, { id }) => {
+  const s = req.executionColdPreviewSession?.id === id ? req.executionColdPreviewSession : store.getSession(id);
   if (!s) return json(res, 404, { error: 'no such session' });
   const u = new URL(req.url, 'http://x');
   const rel = u.searchParams.get('path') || '';
   const raw = u.searchParams.get('raw') === '1';
   const download = u.searchParams.get('download') === '1';
   if (!rel) return json(res, 400, { error: 'path required' });
-  const resolved = await resolveSessionFile(s, rel);
+  const resolved = await resolveSessionFile(s, rel, {shared:u.searchParams.has('sharedFile')});
   if (!resolved) return json(res, 403, { error: 'path is outside the session file scope' });
+  const sid = resolved.ownerId || id;
   const { target, displayPath } = resolved;
   let file;
   try { file = await storedFileInfo(sid, target); }
   catch (error) { return json(res, error.status || 404, { error: error.status === 503 ? error.message : 'file not found' }); }
   const st = file.info;
+  if (st.isDirectory() && (resolved.ownerId || u.searchParams.has('sharedFile'))) return json(res, 403, { error:'Only shared files are available' });
   if (st.isDirectory() && resolved.scope === 'session-artifact' && !raw && !download) {
     // A folder mention is not permission to open every file in it.
     const root = sessionArtifactRoot(sid);

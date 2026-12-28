@@ -126,7 +126,7 @@ async function logMentionedImages(session, limit) {
     try {
       const resolved = await resolveSessionFile(session, rel);
       if (!resolved?.target) continue;
-      const st = await storedFileInfo(session.id, resolved.target).then(file => file.info).catch(() => null);
+      const st = await storedFileInfo(resolved.ownerId || session.id, resolved.target).then(file => file.info).catch(() => null);
       if (!st?.isFile() || !st.size) continue;
       out.push({
         label: basename(resolved.target),

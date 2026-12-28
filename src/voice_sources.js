@@ -137,7 +137,7 @@ export async function buildVoiceSourcePack({
     if (!resolved?.target || seenTargets.has(resolved.target)) continue;
     seenTargets.add(resolved.target);
     let file;
-    try { file = await storedFileInfo(session.id, resolved.target); } catch { continue; }
+    try { file = await storedFileInfo(resolved.ownerId || session.id, resolved.target); } catch { continue; }
     const info = file.info;
     if (!info.isFile() || info.size <= 0 || info.size > maxFileBytes || !TEXT_EXTENSIONS.has(extname(resolved.target).toLowerCase())) continue;
     let content;

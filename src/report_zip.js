@@ -109,18 +109,18 @@ export async function sendReportZip(res, { session, story, resolveFile, entry, t
     const data = Buffer.from(text);
     put(name, { data, size: data.length });
   }
-  async function add(path, root, supplied) {
+  async function add(path, root, supplied, ownerId = session.id) {
     if (seen.has(path)) return seen.get(path);
     if (++lookups > MAX_ENTRIES * 2) tooLarge();
     const rel = relative(root, path);
     if (!safeName(rel)) return null;
     let file;
-    try { file = supplied || await storedFileInfo(session.id, path); }
+    try { file = supplied || await storedFileInfo(ownerId, path); }
     catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null; throw error; }
     if (!file.info.isFile() || (file.canonicalTarget || await realpath(path)) !== path) return null;
     if (!roots.has(root)) roots.set(root, 'files/' + (roots.size + 1));
     const name = roots.get(root) + '/' + rel;
-    const node = { name, path, root, file, size: file.info.size, links: new Map() };
+    const node = { name, path, root, file, ownerId, size: file.info.size, links: new Map() };
     seen.set(path, node);
     put(name, node);
     if (/\.(?:md|markdown|html?|css|svg|m?js)$/i.test(name)) docs.push(node);
@@ -137,7 +137,7 @@ export async function sendReportZip(res, { session, story, resolveFile, entry, t
       const resolved = await resolveFile(session, ref);
       if (!resolved) { skipped.add(ref); continue; }
       const path = resolved.target;
-      const node = await add(path, dirname(path));
+      const node = await add(path, dirname(path), null, resolved.ownerId);
       if (node) destinations.set(ref, node);
       else skipped.add(ref);
     }
@@ -153,7 +153,7 @@ export async function sendReportZip(res, { session, story, resolveFile, entry, t
       if (!rel || isAbsolute(rel) || rel.includes('\\')) continue;
       const path = join(dirname(doc.path), rel);
       if (!safeName(relative(doc.root, path)) || !Object.hasOwn(types, extname(path).toLowerCase())) continue;
-      const node = await add(path, doc.root);
+      const node = await add(path, doc.root, null, doc.ownerId);
       if (node) doc.links.set(rel, node);
       else if (!markdown.test(doc.name) || text.includes('](' + href)) skipped.add(href);
     }

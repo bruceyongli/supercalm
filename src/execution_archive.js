@@ -60,7 +60,8 @@ export async function executionArtifactArchives(sessionId) {
 // Stream only regular report files; never follow symlinks, hydrate the source,
 // or rescan/hash the excluded media. Per-file checks still bind transferred bytes
 // to the opened source version, and the normal upload receipt checks transport.
-const historicalReportArchive = `import os,sys,stat,tarfile
+const historicalReportArchive = `import os,sys,stat,tarfile,json,base64
+linked=set(json.loads(base64.b64decode(sys.argv[2])))
 extensions={'.md','.markdown','.txt','.html','.htm','.csv','.tsv','.rst','.adoc','.asciidoc'}
 def identity(st): return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_mode)
 def regular(directory,name):
@@ -78,8 +79,8 @@ try:
    directory_identity=identity(os.fstat(descriptor))
    dirs[:]=sorted(name for name in dirs if not cold_directory(descriptor,name))
    for name in sorted(files):
-    if os.path.splitext(name)[1].lower() not in extensions: continue
     relative=os.path.join(directory,name)
+    if os.path.splitext(name)[1].lower() not in extensions and os.path.normpath(relative) not in linked: continue
     if any(c in relative for c in '\\\\\\r\\n\\0') or any(p=='..' for p in relative.split('/')): raise RuntimeError('Unsafe report archive member')
     before=os.stat(name,dir_fd=descriptor,follow_symlinks=False)
     if not stat.S_ISREG(before.st_mode): continue
@@ -94,10 +95,12 @@ try:
 finally: os.close(root)
 `;
 
-export function archivedWorkingArchive(archive, { retainHistoricalArtifacts = false } = {}) {
+export function archivedWorkingArchive(archive, { retainHistoricalArtifacts = false, linked = [] } = {}) {
   validateArchiveLocation(archive.host, archive.remoteRoot);
+  const prefix = (archive.name || archive.sourceRoot?.split('/').at(-1)) + '/';
+  const files = linked.filter(p => p.startsWith(prefix)).map(p => p.slice(prefix.length));
   const command = retainHistoricalArtifacts && archive.kind !== 'worktree'
-    ? `python3 -c ${shellQuote(historicalReportArchive)} ${shellQuote(archive.remoteRoot)}`
+    ? `python3 -c ${shellQuote(historicalReportArchive)} ${shellQuote(archive.remoteRoot)} ${Buffer.from(JSON.stringify(files)).toString('base64')}`
     : `tar ${archive.kind === 'worktree' ? '--exclude=./.git ' : ''}-C ${shellQuote(archive.remoteRoot)} -cf - .`;
   return { command: '/usr/bin/ssh', args: ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3', archive.host,
     command] };

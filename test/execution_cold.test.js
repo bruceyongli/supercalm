@@ -84,13 +84,20 @@ try {
   await mkdir(join(artifacts,'debug')); await writeFile(join(artifacts,'debug/report.md'),'# Report in a debug directory');
   await writeFile(join(artifacts,'results.csv'),'word,result\n你好,ok\n');
   await symlink(join(artifacts,'report.html'),join(artifacts,'alias.html'));
-  const reports = portableArtifactArchive(artifacts,{retainHistoricalArtifacts:true});
+  const {linkedOutputs} = await import('../src/artifact_locations.js');
+  const oldRoot='/old/session-artifacts/s_reports';
+  const linked = await linkedOutputs({session:{id:'s_reports'},artifactsPath:oldRoot,
+    tables:{messages:[{direction:'out',text:'[Proof]('+oldRoot+'/debug.json) [Other](/old/session-artifacts/s_b/movie.mp4) [Bad]('+oldRoot+'/../secret)'},
+      {direction:'in',text:'[Not a report]('+oldRoot+'/trace.log)'}]}});
+  assert.deepEqual(linked,['debug.json']);
+  const reports = portableArtifactArchive(artifacts,{retainHistoricalArtifacts:true,linked});
   const reportChild = spawn(reports.command,reports.args,{stdio:['ignore','pipe','inherit']}), reportTar = join(root,'reports.tar');
   await Promise.all([pipeline(reportChild.stdout,createWriteStream(reportTar)),new Promise((r,j)=>{reportChild.on('error',j);reportChild.on('close',c=>c===0?r():j(Error('report export failed')));})]);
   await validateArchive(reportTar);
   const reportNames = (await exec('/usr/bin/tar',['-tf',reportTar])).stdout;
   for (const path of ['report.html','notes/venv/plan.md','debug/report.md','results.csv']) assert.ok(reportNames.includes('./'+path),path);
-  for (const path of ['screenshot.png','recording.mp4','debug.json','trace.jsonl','trace.log','source.zip','alias.html','Desktop.app']) assert.ok(!reportNames.includes('./'+path),path);
+  assert.ok(reportNames.includes('./debug.json'),'an explicitly delivered result travels with its report');
+  for (const path of ['screenshot.png','recording.mp4','trace.jsonl','trace.log','source.zip','alias.html','Desktop.app']) assert.ok(!reportNames.includes('./'+path),path);
   assert.equal(await readFile(join(artifacts,'screenshot.png'),'utf8'),'cold historical data');
   console.log('execution cold policy: retained originals, exact hot Git state, reports and local dependency placeholder passed');
 } finally { await rm(root, { recursive: true, force: true }); }

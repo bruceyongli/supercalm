@@ -33,6 +33,7 @@ import { executionSource, archivedGitEvidence, archivedWorkingArchive, retainedN
 import { portableWorkingArchive, portableArtifactArchive } from './execution_tree.js';
 import { planColdWorkingFiles, validateColdBuildPaths } from './execution_cold.js';
 import { routeColdExecutionPreview } from './execution_cold_preview.js';
+import { artifactReference, canReference, linkedOutputs, normalizeSessionFileRequest } from './artifact_locations.js';
 import { buildDependencyRebuildPolicy } from './execution_dependency_policy.js';
 import { parseExecutionPane } from './execution_pane.js';
 import { registerToolRoutes } from './execution_tool_routes.js';
@@ -232,7 +233,7 @@ async function performOperation(op) {
     const artifactVersion = detail.retainHistoricalArtifacts ? 3 : detail.rebuildDependencies ? 2 : 0;
     if (artifactVersion > (spec.artifactCopyPolicy?.version || 0)) {
       spec = { ...spec, artifactCopyPolicy: { version: artifactVersion, rebuildDependencies: !!detail.rebuildDependencies,
-        ...(detail.retainHistoricalArtifacts ? { retainHistoricalArtifacts: true, attachmentsSource: join(spec.project.path, '.aios/attachments', s.id) } : {}),
+        ...(detail.retainHistoricalArtifacts ? { retainHistoricalArtifacts: true, linked:await linkedOutputs(spec), attachmentsSource: join(spec.project.path, '.aios/attachments', s.id) } : {}),
         source: spec.artifactsPath, originalsRetained: true } };
       for (const part of Object.keys(parts)) if (part === 'artifacts' || artifactVersion === 3 && (part === 'attachments' || /^artifact-\d+$/.test(part))) delete parts[part];
     }
@@ -276,7 +277,7 @@ async function performOperation(op) {
         if (!uploaded(part)) parts[part] = await uploadExecutionPart(node, op, part, archivedWorkingArchive(archive, spec.artifactCopyPolicy));
         updateOperation(op, 'copying', { parts });
       }
-      if (!uploaded('attachments')) await optionalUpload(node, op, 'attachments', join(spec.project.path, '.aios/attachments', s.id), true, parts, spec.artifactCopyPolicy);
+      if (!uploaded('attachments')) await optionalUpload(node, op, 'attachments', join(spec.project.path, '.aios/attachments', s.id), true, parts, {...spec.artifactCopyPolicy,linked:[]});
       if (!uploaded('device-uploads')) {
         const uploads=await existingDeviceAttachmentDir(s.id);
         if (uploads) await optionalUpload(node, op, 'device-uploads', uploads, true, parts);
@@ -488,6 +489,14 @@ route('POST', '/api/execution/operations/:id/retry', handle(async (req, { id }) 
 }));
 route('GET', '/api/execution/health', workerOnly(async () => ({ protocol: 1, node: EXECUTION_NODE, version: VERSION,
   commit: COMMIT_SHA, disk: currentDiskCapacity(), host: await sampleHostResources() })));
+// Controller-to-worker only. The caller never supplies a destination or a
+// filesystem root. Validate the exact report on the device holding its history.
+route('POST', '/api/execution/artifact-reference', workerOnly(async req => {
+  const {id,project,path} = await readJson(req);
+  const from = store.getSession(id);
+  return { mentioned:!!from && from.project_id === project && typeof path === 'string'
+    && await import('./sessions.js').then(m => m.reportedArtifact(from,path)) };
+}));
 route('GET', '/api/execution/state', workerOnly(async (_req, _params, url) => {
   const after = Math.max(0, Number(url.searchParams.get('after')) || 0);
   const messages = store.db.prepare('SELECT m.* FROM messages m JOIN sessions s ON s.id=m.session_id WHERE m.id>? AND s.execution_dormant=0 ORDER BY m.id LIMIT 1000').all(after);
@@ -524,6 +533,54 @@ route('POST', '/api/execution/model', handle(async req => {
   if (!node || req.headers['x-aios-node-token'] !== node.token) throw migrationError('Worker authentication required', 'execution-auth', 403);
   return runWorkerHelper(await readJson(req));
 }));
+async function routeArtifact(req, url, sid) {
+  const path = normalizeSessionFileRequest(url.searchParams.get('path'));
+  const ref = artifactReference(path);
+  if (!ref || !ref.valid) return sid;
+  const from = store.getSession(sid);
+  const owner = store.getSession(ref.owner);
+  if (!from || ref.owner === sid && !remoteSession(from)) return sid;
+  if (!canReference(from,owner)) throw migrationError('Path is outside the session file scope','artifact-not-shared',403);
+  const cross = owner.id !== sid;
+  const op = remoteSession(owner) && owner.execution_transfer && ref.root === sessionArtifactRoot(owner.id) &&
+    store.db.prepare("SELECT detail FROM execution_operations WHERE id=? AND session_id=? AND node=? AND kind='move' AND phase='complete'")
+      .get(owner.execution_transfer,owner.id,owner.execution_node);
+  // Older device-to-device imports recorded only their immediate predecessor.
+  // Recover the earlier alias only from a matching pair of committed receipts.
+  let alias;
+  if (op) {
+    const {sourceNode} = JSON.parse(op.detail);
+    if (sourceNode && sourceNode !== 'local') {
+      const previous = store.db.prepare("SELECT detail FROM execution_operations WHERE session_id=? AND node=? AND kind='move' AND phase='complete' ORDER BY created_at DESC LIMIT 1")
+        .get(owner.id,sourceNode);
+      if (previous) {
+        const {spec,artifactTarget} = JSON.parse(previous.detail);
+        if (spec?.session?.id === owner.id && spec.project?.id === owner.project_id && spec.artifactsPath === ref.root
+            && artifactReference(artifactTarget || '')?.owner === owner.id) alias = join(artifactTarget,ref.name);
+      }
+    }
+  }
+  if (!cross && !alias) return sid;
+  if (cross) {
+    if (!ref.shareable) return sid;
+    // Same-device resolution (including ZIP and voice) lives in the normal
+    // resolver. A retained controller copy may still own the historic URL.
+    if (!alias && from.execution_node === owner.execution_node && !op) return sid;
+    const source = nodeForSession(from);
+    const mentioned = source ? (await nodeRequest(source,'/api/execution/artifact-reference',{
+      method:'POST',body:{id:sid,project:from.project_id,path},timeout:55000,
+    })).mentioned : await import('./sessions.js').then(m => m.reportedArtifact(from,path));
+    if (!mentioned || !canReference(store.getSession(sid),store.getSession(owner.id))) {
+      throw migrationError('Path is outside the session file scope','artifact-not-shared',403);
+    }
+    url.pathname = '/api/session/' + encodeURIComponent(owner.id) + '/file';
+    url.searchParams.set('sharedFile','1');
+  }
+  if (alias) url.searchParams.set('path',alias);
+  req.url = url.pathname + url.search;
+  return owner.id;
+}
+
 setExecutionRouter(async (req, res, url) => {
   const match = url.pathname.match(/^\/api\/session\/([^/]+)(?:\/(.*))?$/);
   // Detail/history IDs belong to the controller's shared attention ledger. Native
@@ -554,8 +611,10 @@ setExecutionRouter(async (req, res, url) => {
   }
   let node;
   try {
-    if (await routeColdExecutionPreview(req, url, sid)) return false;
-    node = nodeForSession(sid);
+    const owner = EXECUTION_NODE === 'local' && req.method === 'GET' && match[2] === 'file'
+      ? await routeArtifact(req,url,sid) : sid;
+    if (await routeColdExecutionPreview(req, url, owner)) return false;
+    node = nodeForSession(owner);
   }
   catch (error) { json(res, error.status || 503, { error: error.message, code: error.code }); return true; }
   if (!node) return false;

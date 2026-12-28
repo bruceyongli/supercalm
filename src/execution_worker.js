@@ -15,6 +15,7 @@ import { EXECUTION_NODE, migrationError } from './execution_identity.js';
 import { validateArchive, assertLocalCheckout, gitEvidence, hashFile, assertNativeIdentity, gitBundle } from './execution_bundle.js';
 import { importExecutionState } from './execution_state.js';
 import { writeManifest } from './launch_contract.js';
+import { previousLocations } from './artifact_locations.js';
 import { claudeSlug } from './claude_transcripts.js';
 import { validateDependencyRebuildPolicy } from './execution_dependency_policy.js';
 import { prepareDependencyWorkingArchive } from './execution_dependency_archive.js';
@@ -360,8 +361,7 @@ async function finalizeImport(op, expected) {
     cold_files: spec.coldFiles || null,
     cold_artifacts: spec.artifactCopyPolicy || null,
     dependency_rebuild: row.dependencyRebuild || null,
-    previous_locations: [{ project: spec.project.path, worktree: spec.session.worktree_path, artifacts: spec.artifactsPath,
-      deviceUploads: spec.deviceUploads, target: cwd, artifactTarget: sessionArtifactRoot(spec.session.id) }] });
+    previous_locations: previousLocations(spec, cwd, sessionArtifactRoot(spec.session.id)) });
   row = { ...row, phase: 'imported', mapping, importedAt: Date.now() };
   await save(op, row);
   return { cwd, mapping, phase: 'imported', ...locations };
