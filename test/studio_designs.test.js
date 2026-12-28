@@ -6,6 +6,7 @@ import { studioDesigns, prepareDesignHandoff } from '../src/studio_designs.js';
 import { parseDesign } from '../src/studio_designer.js';
 import { designBrief } from '../web/design-transfer.js';
 import { designerSessions } from '../src/design_threads.js';
+import { designers } from '../web/design-identity.js';
 import { playbackRoute } from '../web/design-editor.js';
 assert.deepEqual(playbackRoute([[1,2],[0],[0]],0),[0,1,0,2]);
 assert.deepEqual(playbackRoute([[1],[0],[]],0),[0,1]);
@@ -20,7 +21,8 @@ assert.throws(()=>parseDesign('<checks>Missing page</checks>'),/Incomplete/);
 let calls = 0, finish;
 const session = {id:'s_design',tool:'codex',status:'waiting',project_id:projectId};
 const getSession = id => id===session.id ? session : null;
-const api = studioDesigns({db,getProject,getSession,hermes:async()=>null,host:async()=>({level:'healthy'}),
+const profiles={added:()=>[designers[0]],resolve:()=>({name:'claude-design',version:'fixture',source:'Test only'})};
+const api = studioDesigns({db,getProject,profiles,getSession,hermes:async()=>null,host:async()=>({level:'healthy'}),
   generate: async ({signal,engine,previous,image,preview})=>{
     calls++;
     if (calls===2) assert.deepEqual(previous,spec);
@@ -31,10 +33,13 @@ const api = studioDesigns({db,getProject,getSession,hermes:async()=>null,host:as
       signal.addEventListener('abort',()=>reject(Error('cancelled')),{once:true});
     });
   }});
-assert.equal((await api.list(projectId)).engines[0].installed,false);
+const engines=(await api.list(projectId)).engines;
+assert.equal(engines[0].installed,false);
+assert.deepEqual(engines.map(e=>e.label),['Hermes claude-design · Spark','Hermes claude-design · Astra 6.3','Spark direct']);
 assert.throws(()=>api.submit({...create,projectId:'missing'}),/registered/);
 assert.throws(()=>api.submit({...create,engine:'cli-options'}),/engine/);
 assert.equal(api.submit(create).state,'working');
+assert.match(designerSessions(db)[0].agentLabel,/^Hermes claude-design · /);
 assert.equal(api.submit(create).id,create.id);
 assert.throws(()=>api.submit({...create,brief:'Wrong'}),/already used/);
 assert.throws(()=>api.submit({...create,id:randomUUID()}),/busy/);
@@ -52,6 +57,7 @@ assert.equal((await api.list(projectId,null,create.id)).preview,undefined);
 assert.equal(calls,1);
 assert.equal(api.submit(create).state,'done');
 const original = (await api.list(projectId,create.id)).design;
+assert.equal(designerSessions(db)[0].agentLabel,'Hermes'); // No recorded skill on this fixture.
 assert.throws(()=>designBrief(original),/Approve/);
 assert.throws(()=>prepareDesignHandoff(db,projectId,original.id),/approved/);
 await assert.rejects(api.list('p_another',create.id),/unavailable/);
@@ -91,7 +97,7 @@ assert.equal((await reopened.list(projectId,create.id)).design.approvedAt,approv
 assert.equal(designerSessions(db).length,1);
 assert.equal(designerSessions(db)[0].id,'d_'+create.id);
 const other=randomUUID();
-const opened=reopened.submit({projectId,action:'open',id:other});
+const opened=reopened.submit({projectId,action:'open',engine:'spark',id:other});
 assert.equal(opened.session.tool,'designer');
 assert.equal((await reopened.list(null,null,other)).job,null);
 assert.equal((await reopened.list(null,null,create.id)).job.error,'Cancelled.');
@@ -129,7 +135,7 @@ const worker=studioDesigns({db,getProject,hermes:async()=>null,host:async()=>({l
   generate:async({brief})=>new Promise(resolve=>waiting.push(()=>resolve({...spec,engine:'spark',model:brief})))});
 const enqueue=brief=>{
   const thread=randomUUID();
-  worker.submit({action:'open',id:thread,projectId});
+  worker.submit({action:'open',engine:'spark',id:thread,projectId});
   const body={projectId,id:randomUUID(),thread,action:'create',engine:'spark',brief};
   return {body,job:worker.submit(body)};
 };
@@ -151,7 +157,7 @@ assert.equal((await worker.list(null,null,queued.body.thread)).design.brief,'Sec
 assert.equal((await worker.list(null,null,stopped.body.thread)).design,null);
 // A single inspiration image is ephemeral multimodal input, never an A/B review or a stored attachment.
 let captured;
-const visual=studioDesigns({db,getProject,host:async()=>({level:'healthy'}),hermes:async()=>true,
+const visual=studioDesigns({db,getProject,profiles,host:async()=>({level:'healthy'}),hermes:async()=>true,
   generate:async args=>{captured=args;return {...spec,engine:args.engine};}});
 const ref={...create,id:randomUUID(),reference:review.image};
 assert.throws(()=>visual.submit({...ref,reference:'https://example.test/picture.jpg'}),/reference/);

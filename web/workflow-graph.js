@@ -1,5 +1,6 @@
 import { escapeHtml as esc } from './common.js';
 import { sessionIndicator } from './session-indicator.js';
+import { designAuthor } from './design-identity.js';
 
 export const tools = {codex:'Codex',claude:'Claude Code',pi:'Pi',agy:'Antigravity'};
 export const states = {
@@ -9,7 +10,7 @@ export const states = {
 export const attention = ['question','decision','blocked','rework','stopped','waiting','ready'];
 export function owner(s,d) {
   if (s.kind==='human') return 'You';
-  if (s.kind==='design') return d?.skill?'Hermes · '+d.skill:d?.engine==='spark'?'Spark':'Hermes';
+  if (s.kind==='design') return designAuthor(d?.engine,d?.skill);
   return [tools[s.tool] || s.tool,s.session?.effort || s.effort].filter(Boolean).join(' · ');
 }
 export function status(s) {

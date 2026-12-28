@@ -6,6 +6,7 @@
 import { api, escapeHtml as esc, fmtAgo, wireMic } from './common.js';
 import { navigate } from './navigation.js';
 import { isStaleSessionPatch, mergeSessionPatch, mergeSessionSnapshot } from './session-state.js';
+import { openAgentSetup } from './agent-setup.js';
 import { groupedModelOptions } from './model-select.js';
 import { attentionCopy, cleanAttentionText } from './attention-preview.js';
 import { observeOnTheGoNeeds } from './on-the-go.js';
@@ -203,8 +204,8 @@ export function upsertSession(raw, { publish = true } = {}) {
   return next;
 }
 
-export function agentChip(tool) {
-  return `<span class="dk-agent" style="color:${AGENT_COLOR[tool] || '#9aa7b8'}">${esc(tool || 'cli')}</span>`;
+export function agentChip(tool,label=tool) {
+  return `<span class="dk-agent" style="color:${AGENT_COLOR[tool] || '#9aa7b8'}">${esc(label || 'cli')}</span>`;
 }
 
 // Rail/drawer rows: the full first line (CSS ellipsizes at rail width; ≤720 clamps to 2 lines) —
@@ -550,7 +551,7 @@ function renderSide() {
        ${s.id === cur ? 'aria-current="page"' : ''} ${pins.has(s.id) ? 'data-pinned' : ''}
        ${needsSessionAttention(s) ? `data-attention="${reportKind(s)}"` : ''} ${cleaning.has(s.id) ? 'data-cleaning' : ''}
        ${s.tool==='designer'?'data-designer':''} title="${s.tool==='designer'?esc(s.agentLabel || 'Designer')+' · ':''}${esc(railTitle(s))}${cleaning.has(s.id) ? ' · ' + cleaning.get(s.id) : ''}">
-      <span class="dk-sess-l1"><i class="dk-dot ${indicator.dot}" data-indicator="${esc(indicator.kind)}" role="img" aria-label="${esc(indicator.detail)}" title="${esc(indicator.detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
+      <span class="dk-sess-l1"><i class="dk-dot ${indicator.dot}" data-indicator="${esc(indicator.kind)}" role="img" aria-label="${esc(indicator.detail)}" title="${esc(indicator.detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool,s.tool==='designer'?s.agentLabel?.split(' · ')[0]:s.tool)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
       <span class="dk-sess-l2">${s.project ? `<span class="dk-sess-proj" title="${esc(s.project)}">${esc(s.project)}</span>` : ''}${s.tool==='designer'?'':resourceLineHtml()}</span>
     </a>` };
   };
@@ -795,6 +796,8 @@ export async function openLaunch(opts = {}) {
   const devices = (stateCache.executionDevices || [{ id: 'local', label: 'This Mac', online: true }]).filter(d => d.launchable !== false);
   const review = opts.review;
   const handoff = opts.handoff;
+  const canChooseAgent=!review && !opts.tool && !handoff;
+  let designers=stateCache.designers || [];
   if (opts.fromRail && !projects.some(p => p.id === opts.projectId)) {
     m.remove(); toast('This project is unavailable. Open the project catalog to check it.'); return;
   }
@@ -825,8 +828,21 @@ export async function openLaunch(opts = {}) {
         <label class="dk-field">Name<input id="nl-name" placeholder="auto from path" /></label>
         <label class="dk-check"><input type="checkbox" id="nl-kb" /> Build knowledge base after launch</label>
       </div>
-      <div class="dk-field">Agent
-        <div class="dk-seg" id="nl-tool">${tools.map((t, i) => `<button data-tool="${esc(t.id)}" class="${i === 0 ? 'on' : ''}">${esc(t.label || t.id)}</button>`).join('')}${!review && !opts.tool && !handoff && projects.length ? '<button data-tool="designer">Designer</button>' : ''}</div>
+      <div class="dk-field">
+        <div class="nl-agent-head"><span id="nl-coding-label">Coding</span>${canChooseAgent?'<button type="button" id="nl-add-agent">＋ Add agent</button>':''}</div>
+        <div id="nl-tool">
+          <div class="dk-seg" role="group" aria-labelledby="nl-coding-label">${tools.map((t,i)=>`<button data-tool="${esc(t.id)}" class="${i===0?'on':''}">${esc(t.label || t.id)}</button>`).join('')}</div>
+          <div id="nl-designers" hidden>
+            <span id="nl-design-label">Design</span>
+            <div class="dk-seg" role="group" aria-labelledby="nl-design-label"></div>
+          </div>
+        </div>
+        <div id="nl-canvas" hidden>
+          <span>Canvas</span>
+          <select aria-label="Designer model" id="nl-design-model"><option value="spark">Spark</option><option value="astra">Astra 6.3 · medium</option></select>
+          <label class="dk-check"><input type="checkbox" id="nl-multiple"> Ask all designers</label>
+          <small id="nl-design-note"></small>
+        </div>
       </div>
       <div class="dk-two">
         <label class="dk-field">Model<select id="nl-model"></select></label>
@@ -855,12 +871,28 @@ export async function openLaunch(opts = {}) {
       </div>
     </div>`;
   const q = (sel) => m.querySelector(sel);
-  const toolBtns = [...m.querySelectorAll('#nl-tool [data-tool]')];
-  const isDesigner = () => !!q('[data-tool=designer].on');
+  let toolBtns = [...m.querySelectorAll('#nl-tool [data-tool]')];
+  const activeAgent=()=>toolBtns.find(b=>b.classList.contains('on'))?.dataset.tool;
+  const activeDesigner=()=>designers.find(d=>d.id===activeAgent());
+  const isDesigner=()=>!!activeDesigner();
   const deviceHidden=q('#nl-device').parentElement.hidden, taskHint=q('#nl-task').placeholder;
-  let designId;
+  const designIds=new Map();
+  const syncDesign=()=>{
+    const multiple=q('#nl-multiple').checked;
+    const astra=q('#nl-design-model').value==='astra';
+    q('label[for=nl-task]').textContent=multiple?'Design brief':'Design brief (optional)';
+    q('#nl-task').placeholder=multiple?'One brief for all selected designers.':'Describe your design, or start with a blank canvas.';
+    q('#nl-gate').textContent='';
+    q('#nl-go').textContent=multiple?'Open '+designers.length+' canvases':'Open canvas';
+    q('#nl-design-note').textContent=(multiple?'The same brief runs in separate sessions, one at a time. ':'')+
+      (astra?'Briefs and screenshots go through the Codex proxy.':'');
+  };
+  q('#nl-multiple').onchange=q('#nl-design-model').onchange=syncDesign;
+  q('#nl-task').addEventListener('input',()=>{
+    if(isDesigner())q('#nl-gate').textContent='';
+  });
   const fillEfforts = ({ reset = false } = {}) => {
-    const t = tools.find(x => x.id === toolBtns.find(b => b.classList.contains('on'))?.dataset.tool);
+    const t = tools.find(x => x.id === activeAgent());
     const model = (t?.models || []).find(x => x.id === q('#nl-model').value);
     const efforts = model?.efforts ?? t?.efforts ?? [];
     const previous = q('#nl-effort').value;
@@ -880,11 +912,17 @@ export async function openLaunch(opts = {}) {
       q('#nl-project').selectedIndex=-1;
       q('#nl-project').onchange?.();
     }
-    q('#nl-task').placeholder=design?'Describe your design, or start with a blank canvas.':taskHint;
-    q('label[for=nl-task]').textContent=design?'Design brief (optional)':review?'Review instructions':'Task';
-    q('#nl-go').textContent=design?'Open Designer':'Launch';
+    q('#nl-task').placeholder=taskHint;
+    q('label[for=nl-task]').textContent=review?'Review instructions':'Task';
+    q('#nl-canvas').hidden=!design;
+    q('#nl-multiple').checked=false;
+    q('#nl-multiple').parentElement.hidden=designers.length<2;
+    if(design){
+      q('#nl-design-model').value=activeDesigner().model;
+      syncDesign();
+    }else q('#nl-go').textContent='Launch';
     q('#nl-gate').textContent='';
-    const t = tools.find((x) => x.id === (toolBtns.find((b) => b.classList.contains('on'))?.dataset.tool));
+    const t = tools.find(x=>x.id===activeAgent());
     const pi = t?.id === 'pi';
     q('#nl-pi').hidden = !pi;
     q('#nl-pi-full').checked = false;
@@ -903,8 +941,63 @@ export async function openLaunch(opts = {}) {
     fillEfforts({ reset: true });
   };
   q('#nl-model').onchange = () => fillEfforts();
+  function choose(id){
+    const selected=toolBtns.find(b=>b.dataset.tool===id);
+    if(!selected || selected.disabled)return;
+    for(const b of toolBtns){
+      b.classList.toggle('on',b===selected);
+      b.setAttribute('aria-pressed',String(b===selected));
+    }
+    fillModels();
+  }
+  function drawAgents(next){
+    const previous=activeAgent();
+    const prior=activeDesigner();
+    designers=next;
+    const group=q('#nl-designers');
+    group.hidden=!canChooseAgent;
+    group.querySelector('.dk-seg').innerHTML=group.hidden?'':designers.length?designers.map(d=>
+      `<button data-tool="${esc(d.id)}" data-role="designer">${esc(d.label)}</button>`).join(''):
+      '<span class="nl-no-designers">No agents added</span>';
+    toolBtns=[...m.querySelectorAll('#nl-tool [data-tool]')];
+    for(const b of toolBtns){
+      b.onclick=()=>choose(b.dataset.tool);
+      b.classList.toggle('on',b.dataset.tool===previous);
+      b.setAttribute('aria-pressed',String(b.dataset.tool===previous));
+    }
+    if(!prior)return;
+    if(!activeDesigner()){
+      fillModels();
+      q('#nl-gate').textContent='Choose another agent.';
+      return;
+    }
+    if(prior.model!==activeDesigner().model)q('#nl-design-model').value=activeDesigner().model;
+    q('#nl-multiple').parentElement.hidden=designers.length<2;
+    if(designers.length<2)q('#nl-multiple').checked=false;
+    syncDesign();
+  }
   fillModels();
-  for (const b of toolBtns) b.onclick = () => { toolBtns.forEach((x) => x.classList.toggle('on', x === b)); fillModels(); };
+  drawAgents(designers);
+  if(canChooseAgent)q('#nl-add-agent').onclick=()=>openAgentSetup({
+    host:m,device:q('#nl-device').value,deviceLabel:q('#nl-device').selectedOptions[0]?.textContent || 'this device',
+    onChange(next){
+      if(!m.isConnected)return;
+      if(JSON.stringify(designers)===JSON.stringify(next))return;
+      stateCache.designers=next;launchOptionsAt=0;
+      drawAgents(next);
+      window.dispatchEvent(new CustomEvent('aios:designers-changed',{detail:next}));
+    },
+    onChoose(id,multiple){
+      if(!m.isConnected)return;
+      choose(id);
+      if(isDesigner() && multiple){
+        q('#nl-multiple').checked=true;
+        syncDesign();
+      }
+      if(isDesigner() && !projects.length)q('#nl-gate').textContent='Create a project first to open a canvas.';
+      else q('#nl-task').focus();
+    }
+  });
   // Visibility must be SYNCED, not only reacted to: on a fresh install with zero projects,
   // "+ new project…" is the pre-selected first option and no change event ever fires — the old
   // onchange-only wiring left the path field permanently hidden, so a first-time user could not
@@ -920,7 +1013,15 @@ export async function openLaunch(opts = {}) {
   if (opts.projectId && projects.some((p) => p.id === opts.projectId)) q('#nl-project').value = opts.projectId;
   else if (opts.newProject || opts.path) { q('#nl-project').value = '__new'; if (opts.path) q('#nl-path').value = opts.path; }
   syncNewProj();
-  if (opts.designer) q('[data-tool=designer]')?.click();
+  if(opts.addAgent && canChooseAgent){
+    if (opts.device)q('#nl-device').value=devices.some(d=>d.online && d.id===opts.device)?opts.device:'';
+    q('#nl-add-agent').click();
+  }
+  if(opts.designer && canChooseAgent){
+    const designer=opts.agentId?designers.find(d=>d.id===opts.agentId):designers[0];
+    if(designer)choose(designer.id);
+    else q('#nl-add-agent').click();
+  }
   if (opts.initialTask) q('#nl-task').value = opts.initialTask;
   if (q('#nl-project').value === '__new' && !q('#nl-path').value) setTimeout(() => q('#nl-path').focus(), 0);
   q('#nl-path')?.addEventListener('input', () => { const seg = q('#nl-path').value.split('/').filter(Boolean).pop() || ''; if (!q('#nl-name').value) q('#nl-name').placeholder = seg || 'auto from path'; });
@@ -978,7 +1079,7 @@ export async function openLaunch(opts = {}) {
     task.focus();
   };
   const mic = wireMic(q('#nl-mic'), q('#nl-task'), q('#nl-mic-status'), {
-    hint: () => toolBtns.find((b) => b.classList.contains('on'))?.dataset.tool,
+    hint: activeAgent,
     stt: () => { const p = q('#nl-project')?.value; return p && p !== '__new' ? `&project=${encodeURIComponent(p)}` : ''; }, // ground the dictated task in the chosen project
   }); // speak the task; STT matches the selected agent
   const closeLaunch = () => {
@@ -991,6 +1092,7 @@ export async function openLaunch(opts = {}) {
   q('#nl-cancel').onclick = closeLaunch;
   m.addEventListener('click', (e) => { if (e.target === m && !q('#nl-go').disabled) closeLaunch(); });
   m.addEventListener('keydown', e => {
+    if (q('dialog[open]'))return;
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape' && !q('#nl-go').disabled) { e.preventDefault(); closeLaunch(); }
     if (e.key !== 'Tab') return;
@@ -1003,26 +1105,38 @@ export async function openLaunch(opts = {}) {
   if (opts.tool) q('#nl-task').setSelectionRange(q('#nl-task').value.length, q('#nl-task').value.length);
   q('#nl-go').onclick = async () => {
     if (opts.signal?.aborted || !m.isConnected || q('#nl-go').disabled) return;
+    if(!activeAgent()){q('#nl-gate').textContent='Choose an agent.';return;}
     const isNew = q('#nl-project').value === '__new';
     const task = q('#nl-task').value.trim();
     if (isDesigner()) {
       const projectId=q('#nl-project').value;
       if(isNew || !projects.some(p=>p.id===projectId)) { q('#nl-gate').textContent='Choose an existing project.'; return; }
       if(task.length>3000) {q('#nl-gate').textContent='Limit the brief to 3,000 characters.';return;}
+      const chosen=activeDesigner();
+      const agents=q('#nl-multiple').checked?[chosen,...designers.filter(d=>d!==chosen)]:[chosen];
+      if(agents.length>1 && !task){q('#nl-gate').textContent='Enter one brief for all designers.';return;}
       const fields=[...m.querySelectorAll('input:enabled,select:enabled,button:enabled,textarea:enabled')];
       fields.forEach(el=>el.disabled=true);
+      const opened=[];
       try {
-        designId ||= crypto.randomUUID();
-        const body={action:'open',projectId,id:designId,brief:task};
-        const result=await api('api/studio/designs',{method:'POST',headers:{'content-type':'application/json','x-aios-studio':'1'},body:JSON.stringify(body)});
-        if(!result.session) throw Error('Could not open the design session.');
-        upsertSession(result.session);
+        for(const d of agents){
+          if(!m.isConnected || opts.signal?.aborted)return;
+          const engine=d.engine+(q('#nl-design-model').value==='astra'?'-astra':'');
+          const key=JSON.stringify([projectId,engine,task]);
+          if(!designIds.has(key))designIds.set(key,crypto.randomUUID());
+          const body={action:'open',projectId,id:designIds.get(key),brief:task,engine};
+          const result=await api('api/studio/designs',{method:'POST',headers:{'content-type':'application/json','x-aios-studio':'1'},body:JSON.stringify(body)});
+          if(result.session?.id!=='d_'+body.id)throw Error('Could not confirm the design session.');
+          upsertSession(result.session);
+          opened.push(result.session);
+        }
         if(!m.isConnected || opts.signal?.aborted)return;
         closeLaunch();
-        navigate('session?id='+encodeURIComponent(result.session.id));
+        if(opened.length>1)toast('Opened '+opened.length+' canvases. Switch designers in the sidebar.');
+        navigate('session?id='+encodeURIComponent(opened[0].id));
       } catch(e) {
         fields.forEach(el=>el.disabled=false);
-        q('#nl-gate').textContent=e.message;
+        q('#nl-gate').textContent=(opened.length?opened.length+' opened. Retry the same brief to continue. ':'')+e.message;
       }
       return;
     }
@@ -1042,7 +1156,7 @@ export async function openLaunch(opts = {}) {
     q('#nl-go').textContent = 'Launching…';
     q('#nl-go').disabled = q('#nl-cancel').disabled = true;
     try {
-      const body = { path, tool: toolBtns.find((b) => b.classList.contains('on'))?.dataset.tool || 'claude', task, autonomy: q('#nl-auto').value, model: q('#nl-model').value || undefined, effort: q('#nl-effort').value || undefined };
+      const body = { path, tool: activeAgent(), task, autonomy: q('#nl-auto').value, model: q('#nl-model').value || undefined, effort: q('#nl-effort').value || undefined };
       body.device = q('#nl-device').value;
       if (opts.tool || review) {
         if (!body.device || opts.tool && (body.device !== opts.device || body.tool !== opts.tool) || isNew || q('#nl-project').value !== opts.projectId) throw Error('Launch target changed. Reopen the session launcher.');

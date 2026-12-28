@@ -32,7 +32,13 @@ export function init(host, params = {}) {
     <nav class="st-tabs" aria-label="Agent Studio"><button data-tab-studio="flow">Workflows</button><button data-tab-studio="agents">Capabilities</button><button data-tab-studio="runs">Parallel runs</button></nav><button type="button" data-refresh>Refresh</button></header>
     <div class="st-target"><label>Project <select data-project></select></label><label>Run on<select data-device></select></label><span data-device-info role="status"></span></div>
     <div data-load role="status">Loading projects…</div>
-    <div data-workflows hidden></div><div data-agents hidden></div>
+    <div data-workflows hidden></div>
+    <section data-agent-setup hidden>
+      <div class="st-heading"><h2>Design</h2><button type="button" data-add-agent class="st-primary">＋ Add agent</button></div>
+      <div data-designers></div>
+      <h2>Coding</h2>
+    </section>
+    <div data-agents hidden></div>
     <section data-runs hidden>
       <div class="st-brief">
         <div class="st-brief-head"><h2>One task, separate branches</h2><select aria-label="Insert task template" data-template><option value="">Insert template…</option></select></div>
@@ -65,6 +71,18 @@ export function init(host, params = {}) {
   const chosen = () => [...root.querySelectorAll('[data-choice]:checked')].map(b => b.value);
   const parallel = () => !q('[data-runs]').hidden;
   const locked = () => busy || !!attempt;
+  q('[data-add-agent]').onclick=()=>openLaunch({projectId:project.value,device:device.value,addAgent:true,signal:ctrl.signal});
+  function showDesigners(designers=[]){
+    const list=q('[data-designers]');
+    list.innerHTML=designers.length?designers.map(d=>
+      `<button type="button" data-designer-id="${esc(d.id)}">${esc(d.label)}<small>Canvas · ${d.model==='astra'?'Astra 6.3 · medium':'Spark'}</small></button>`
+    ).join(''):'<span class="st-muted">Add a designer to start a canvas.</span>';
+    for(const b of list.querySelectorAll('button'))b.onclick=()=>openLaunch({projectId:project.value,designer:true,agentId:b.dataset.designerId,signal:ctrl.signal});
+  }
+  window.addEventListener('aios:designers-changed',e=>showDesigners(e.detail),{signal:ctrl.signal});
+  window.addEventListener('aios:cli-changed',e=>{
+    if(device.value===e.detail.device && !q('[data-agents]').hidden)void inspect();
+  },{signal:ctrl.signal});
   const workflows = mountWorkflows(q('[data-workflows]'), {
     signal:ctrl.signal, params, project:()=>project.value,device:()=>device.value,launch:openLaunch,
     sessions:()=>getHome().sessions.filter(s=>s.project_id===project.value),
@@ -241,6 +259,7 @@ export function init(host, params = {}) {
     }
   };
   function tab(name) {
+    q('[data-agent-setup]').hidden=name!=='agents';
     q('[data-runs]').hidden = name !== 'runs'; q('[data-agents]').hidden = name !== 'agents';
     q('[data-workflows]').hidden = name !== 'flow';
     root.classList.toggle('show-workflows',name==='flow');
@@ -265,6 +284,7 @@ export function init(host, params = {}) {
     if (!alive() || token !== epoch) return;
     if (!options) { q('[data-load]').hidden = false; q('[data-load]').textContent = 'Cannot load launch options. Try Refresh.'; return; }
     projects = options.projects || []; devices = (options.executionDevices || []).filter(d => d.launchable !== false); tools = options.tools || [];
+    showDesigners(options.designers);
     let oldProject = project.value || params.project;
     // A pinned design or workflow in a merged project still belongs to its original repository.
     if(oldProject && (params.flow || params.fromDesign)){

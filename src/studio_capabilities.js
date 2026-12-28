@@ -5,14 +5,13 @@ import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { lstat, opendir, realpath } from 'node:fs/promises';
-import { TOOL_PATH } from './config.js';
-import { TOOLS } from './session_tools.js';
+import { SESSION_TOOL_PATH, TOOLS } from './session_tools.js';
 import { piFlagsSupported } from './pi_adapter.js';
 import { EXECUTION_NODE, migrationError } from './execution_identity.js';
 import { executionNode, nodeRequest } from './execution_transport.js';
 
 const run = promisify(execFile);
-const path = TOOL_PATH.replaceAll('$HOME', homedir()).split(':').filter(isAbsolute).join(':') + ':/bin';
+const path = SESSION_TOOL_PATH.replaceAll('$HOME', homedir()).split(':').filter(isAbsolute).join(':') + ':/bin';
 const piSafety = ['--offline', '--no-approve', '--no-extensions', '--no-mcp'];
 const roots = { claude: ['.claude/skills'], codex: ['.agents/skills', '.codex/skills'], pi: ['.pi/agent/skills', '.agents/skills'] };
 async function readSkills(tool) {
@@ -55,6 +54,7 @@ export async function probeAgent(id, execute = inspect, skills = readSkills) {
   return { id, version, state, flags, skills: installedSkills };
 }
 let cache = null, flight = null;
+export function invalidateInventory() { cache=null; }
 export async function localInventory() {
   if (cache && Date.now() - cache.checkedAt < 30000) return cache;
   if (!flight) flight = Promise.all(Object.keys(TOOLS).map(id => probeAgent(id)))

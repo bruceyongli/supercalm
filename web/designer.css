@@ -1,14 +1,86 @@
 /* Project rail and launcher */
-#dk-side [data-view=project] [data-designer] .dk-agent {
-  display:inline-block; flex:none; width:14px; height:15px; font-size:0; border:0; padding:0; background:#99b9b6;
-  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m4 15 12-12 5 5L9 20l-6 1zM13 6l5 5' stroke='black' fill='none' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;
-}
+#dk-side [data-view] [data-designer] .dk-agent { display:inline-block; color:#90d7c7!important; font:500 10.5px system-ui; padding:0; border:0; overflow:hidden; text-overflow:ellipsis; flex-shrink:0; max-width:50%; white-space:nowrap }
 #dk-launch .dk-two[hidden],.designer [hidden] { display:none!important }
-#dk-launch #nl-tool { flex-wrap:wrap }
-#dk-launch #nl-tool:has([data-tool=designer]) button { flex:1 0 auto; font:500 12.5px system-ui,sans-serif; padding-inline:9px }
-#dk-launch:has([data-tool=designer].on) :is([data-tool=designer],#nl-go) { background:#24423d; border-color:#41675e; color:#96e5d4 }
-#dk-launch:has([data-tool=designer].on) #nl-go { background:#79dbc7; color:#102724 }
-#dk-launch:has([data-tool=designer].on) #nl-go:hover { background:#95e5d5 }
+#dk-launch .nl-agent-head,#nl-canvas { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
+#dk-launch #nl-add-agent { background:none; font:550 13px system-ui; color:#96e5d4; border:0; cursor:pointer; padding:6px 0 6px 12px }
+#dk-launch #nl-add-agent:hover { color:white }
+#dk-launch #nl-tool { display:grid; gap:10px; min-width:0 }
+#dk-launch #nl-designers { display:grid; gap:6px }
+#dk-launch #nl-designers:has(.nl-no-designers) { display:flex; align-items:center; justify-content:space-between; padding-block:5px }
+#dk-launch .nl-no-designers { color:#9ba8b9; font:12px system-ui }
+#dk-launch #nl-designers[hidden] { display:none }
+#dk-launch #nl-tool .dk-seg button { flex:1 0 auto; font:500 13px system-ui,sans-serif; padding-inline:10px; min-height:36px }
+#dk-launch:has([data-role=designer].on) :is([data-role=designer].on,#nl-go) { background:#24423d; border-color:#41675e; color:#96e5d4 }
+#dk-launch:has([data-role=designer].on) #nl-go { background:#79dbc7; color:#102724 }
+#dk-launch:has([data-role=designer].on) #nl-go:hover { background:#95e5d5 }
+#dk-launch #nl-canvas { justify-content:flex-start; margin-top:3px; gap:6px 10px; padding:7px 11px; background:#131e23; border-radius:9px; color:#b1c9c7 }
+#dk-launch #nl-canvas[hidden],#dk-launch #nl-canvas label[hidden] { display:none }
+#dk-launch #nl-canvas select { padding:6px 8px }
+#dk-launch #nl-canvas .dk-check { margin-left:auto; cursor:pointer; white-space:nowrap; width:auto; gap:7px; min-height:30px }
+#dk-launch #nl-multiple { width:16px; height:16px; flex:none; padding:0; margin:0; cursor:pointer }
+#nl-canvas small { width:100%; line-height:1.45; font:12px/1.45 system-ui }
+#nl-canvas small:empty { display:none }
+#nl-canvas input,.agent-setup input { accent-color:#80dfcb }
+#dk-launch .agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw - 26px)); max-width:none; max-height:91dvh; padding:20px; box-sizing:border-box; border:1px solid #34414c; border-radius:18px; background:#11171e; color:#e6edf4; box-shadow:0 24px 100px #0008; font:14px/1.5 system-ui,sans-serif; overscroll-behavior:contain }
+.agent-setup::backdrop { background:#02060bc9; backdrop-filter:blur(4px) }
+.agent-setup :is(button,select,input) { font:inherit; color:inherit; border:1px solid #303d49; background:#0c1118; border-radius:8px; padding:8px 12px; min-width:0; box-sizing:border-box }
+.agent-setup :is(select,button,input[type=checkbox]) { cursor:pointer }
+.agent-setup button:hover:not(:disabled) { border-color:#738492; color:white }
+.agent-setup :is(input,button,select):focus-visible { outline:2px solid #80dfcb; outline-offset:2px }
+.agent-setup button:disabled { opacity:.52; cursor:default }
+.agent-setup :is(.as-top,.as-roles,.as-find,.as-bottom,.as-config) { display:flex; align-items:center; gap:9px }
+.agent-setup .as-top,.agent-setup .as-bottom { justify-content:space-between }
+.agent-setup .as-top h2 { font:600 20px/1.4 system-ui; letter-spacing:-.6px; margin:0 }
+.agent-setup [data-dismiss] { font-size:20px; border:none; background:transparent; padding:2px 8px; color:#b4bfce }
+.agent-setup .as-find { margin:14px 0 }
+.agent-setup .as-find input { flex:auto; font-size:14px }
+.agent-setup .as-find button { font-size:13px; flex:none; border-color:#38505a; background:#1c2e37; color:#b8e0ec }
+.agent-setup .as-roles { border-bottom:1px solid #29323c; margin-bottom:12px; gap:17px }
+.agent-setup .as-roles button { font:550 13px/1.4 system-ui; padding:9px 0; color:#a2afbf; background:none; border-radius:0; border:0; border-bottom:2px solid transparent }
+.agent-setup .as-roles [aria-pressed=true] { color:#90e3cd; border-color:currentColor }
+.agent-setup .as-roles [data-all] { margin-left:auto; font-size:12px }
+.agent-setup .as-list { display:grid; gap:8px }
+.agent-setup .as-card { background:#171f29; border-radius:11px; border:1px solid #303a45; overflow:hidden }
+.agent-setup .as-card:has(input:checked) { border-color:#539c8b; background:#1b302f }
+.agent-setup .as-card>label { display:flex; gap:12px; padding:14px; align-items:center }
+.agent-setup .as-card>label:has(input) { cursor:pointer }
+.agent-setup .as-card i { display:grid; place-items:center; width:36px; height:36px; flex:none; font:600 17px system-ui; border-radius:10px; color:#9ce1d5; background:#24413e }
+.agent-setup .as-card:nth-child(2) i { background:#263855; color:#b1cbff }
+.agent-setup .as-card:nth-child(3) i { background:#493a32; color:#ffcca7 }
+.agent-setup .as-card>label>span { flex:auto; font-size:14px; min-width:0 }
+.agent-setup .as-card span span { display:block; font-size:12.5px; color:#acbac8; margin-top:2px }
+.agent-setup .as-card small { margin-left:10px; color:#8ee3bf }
+.agent-setup .as-card input[type=checkbox] { width:18px; height:18px; margin:0; flex:none }
+.agent-setup .as-config { padding:9px 12px; background:#101821; flex-wrap:wrap; font-size:12px; color:#c2cbd5; gap:8px }
+.agent-setup .as-config :is(button,select) { padding:6px 8px }
+.agent-setup .as-config label { display:flex; align-items:center; gap:7px }
+.agent-setup [data-use] { background:#233e39; color:#96e5d4; border-color:#385851 }
+.agent-setup [data-remove] { margin-left:auto; color:#e5b5b4; background:transparent; border-color:transparent }
+.agent-setup .as-about { color:#9eacbd; margin:14px 0; font-size:12px }
+.agent-setup .as-result { color:#9de2d1; font-size:13px; overflow-wrap:anywhere }
+.agent-setup .as-error { color:#ffc79f; font-size:13px }
+.agent-setup .as-card .as-error { padding:0 14px 12px }
+.agent-setup .as-bottom { padding-top:14px; margin-top:14px; border-top:1px solid #28343f }
+.agent-setup .as-primary { margin-left:auto; background:#91dfcc; color:#102a25; font-weight:600; border-color:transparent }
+.agent-setup .as-primary:hover:not(:disabled) { background:#abf4e1; color:#0d2421 }
+@media(max-width:540px){
+  #dk-launch #nl-canvas .dk-check { margin-left:0 }
+  #dk-launch:has([data-role=designer].on) .dk-launch-foot { gap:7px }
+  #dk-launch:has([data-role=designer].on) .dk-launch-foot button { padding-inline:8px }
+  #dk-launch:has([data-role=designer].on) #nl-gate { order:-1; flex:1 0 100%; max-width:100% }
+  #dk-launch:has([data-role=designer].on) #nl-gate:empty { display:none }
+  #dk-launch .agent-setup { padding:14px }
+  .agent-setup .as-roles { gap:10px }
+  .agent-setup .as-roles button { font-size:12px }
+  .agent-setup .as-card>label { padding:12px 10px; gap:9px }
+  .agent-setup .as-config { padding:9px 8px; gap:6px }
+  .agent-setup .as-config label { font-size:0; gap:0 }
+  .agent-setup .as-config select { font-size:12px }
+  .agent-setup .as-find input { font-size:16px; padding-left:8px }
+  .agent-setup .as-card i { width:29px; height:31px }
+  .agent-setup .as-bottom button { padding:9px 8px; font-size:13px }
+  #dk-launch #nl-tool .dk-seg button { font-size:12px; padding-inline:7px }
+}
 /* Story and the composer use the shared workspace styles at every width. */
 .designer #session-title-value { min-width:0; text-overflow:ellipsis; overflow:hidden }
 .designer .design-canvas {
@@ -32,6 +104,8 @@
   background:none; border:0; gap:6px; cursor:pointer; font:500 13px/1.4 var(--ui); text-decoration:none;
 }
 .design-intro { padding:10vh 0 0; max-width:36ch; text-align:left; margin-inline:auto }
+.design-intro [data-intro-author] { color:#95dbcc; font:500 13px var(--ui) }
+.designer #message-box.long-draft #composer-settings-toggle { max-width:min(200px,55cqw) }
 .design-intro h2 { color:var(--ink); margin:13px 0 8px; font:550 21px/1.3 var(--ui); letter-spacing:-.5px }
 .design-intro p { color:var(--story-muted); font:14px/1.5 var(--ui); margin-bottom:10px }
 .design-error { color:#f1be95 }

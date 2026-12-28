@@ -1,6 +1,14 @@
 // Session launchers extend the built-in tools without changing boot configuration or updater targets.
-import { TOOLS as builtins } from './config.js';
+import { join } from 'node:path';
+import { DATA_DIR, TOOL_PATH, TOOLS as builtins } from './config.js';
+import { EXECUTION_NODE } from './execution_identity.js';
 import { piArgv, piEfforts } from './pi_adapter.js';
+
+// Only coding sessions and their capability probes use the private fallback.
+// Preserve the order of configured tools and the worker's own managed PATH.
+export const CONTROLLER_AGENT_BIN = join(DATA_DIR, 'agent-tools/bin');
+export const SESSION_TOOL_PATH = EXECUTION_NODE === 'local' && /^\/[\w./ -]+$/.test(CONTROLLER_AGENT_BIN)
+  ? TOOL_PATH + ':' + CONTROLLER_AGENT_BIN : TOOL_PATH;
 
 const codex = Object.create(builtins.codex);
 codex.argv = (task, options = {}) => {

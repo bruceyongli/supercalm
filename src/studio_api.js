@@ -9,6 +9,11 @@ import { assertStorageSessionAvailable, assertStorageLaunchAvailable } from './s
 import { helperEnabled } from './project_helpers.js';
 import { deviceInventory, localInventory } from './studio_capabilities.js';
 import { createRun, listRuns, getRunBase, recoverTask } from './studio_runs.js';
+import { designerProfiles } from './designer_profiles.js';
+import { agentSetup } from './agent_setup.js';
+import { connectCodingAgent } from './agent_runtime.js';
+import { authorizeDeviceSetup } from './execution_pair_authority.js';
+import { executionNode, nodeRequest } from './execution_transport.js';
 import { studioDesigns } from './studio_designs.js';
 import { bus } from './bus.js';
 import { studioWorkflows } from './studio_workflows.js';
@@ -20,13 +25,22 @@ const handle = fn => async (req, res, params, url) => {
     if (EXECUTION_NODE !== 'local' && !await workerAuthorized(req)) throw migrationError('Controller authentication required.', 'execution-auth', 403);
     json(res, 200, await fn(req, params, url));
   } catch (error) {
-    const publicCodes = ['studio-request','studio-design','studio-workflow','review-unavailable','invalid-studio-run','studio-run-conflict','agent-unavailable','execution-auth','execution-device-offline'];
+    const publicCodes = ['agent-setup','pairing-operator-required','studio-request','studio-design','studio-workflow','review-unavailable','invalid-studio-run','studio-run-conflict','agent-unavailable','execution-auth','execution-device-offline'];
     const known = publicCodes.includes(error.code);
     json(res, error.status || 503, { code: known ? error.code : 'studio-unavailable',
       error: known ? error.message : 'Cannot verify the project or device. Check its connection, repository and storage, then retry.' });
   }
 };
-if (EXECUTION_NODE !== 'local') route('GET', '/api/execution/studio-inventory', handle(localInventory));
+const connectPath='/api/execution/connect-agent';
+if (EXECUTION_NODE !== 'local') {
+  route('GET', '/api/execution/studio-inventory', handle(localInventory));
+  route('POST', connectPath,handle(async req=>{
+    let data;
+    try{data=JSON.parse((await readBody(req,256)).toString('utf8'));}catch{throw invalid('Choose an agent.');}
+    if(data?.device!==EXECUTION_NODE)throw invalid('Check the selected device.');
+    return connectCodingAgent(data.id);
+  }));
+}
 if (EXECUTION_NODE === 'local') {
   route('GET', '/api/studio/capabilities', handle(async (_req, _params, url) => {
     const device = url.searchParams.get('device');
@@ -43,7 +57,17 @@ if (EXECUTION_NODE === 'local') {
   }));
   route('GET', '/api/studio/runs', handle(() => ({ runs: listRuns() })));
   route('GET', '/api/studio/runs/:id/draft', handle((_req, { id }) => recoverTask(id)));
-  const designs = studioDesigns({db, getProject, getSession, notify:row=>bus.emit('designer-status',row)});
+  const profiles=designerProfiles(db);
+  const setup=req=>agentSetup({profiles,authorize:()=>authorizeDeviceSetup(req),
+    device:id=>{
+      if(!executionDeviceList().some(d=>d.id===id && d.online && d.launchable!==false))throw invalid('Choose a connected execution device.');
+    },
+    connectCode:(device,id)=>device===EXECUTION_NODE?connectCodingAgent(id):
+      nodeRequest(executionNode(device),connectPath,{method:'POST',body:{device,id},timeout:360000})
+  });
+  route('GET','/api/studio/agents',handle(req=>setup(req).snapshot()));
+  route('POST','/api/studio/agents',handle(async req=>setup(req).submit(await studioRequest(req,4096))));
+  const designs = studioDesigns({db, profiles, getProject, getSession, notify:row=>bus.emit('designer-status',row)});
   const flows = studioWorkflows({db, getProject, getSession, designs});
   route('GET', '/api/studio/design-session', handle((_req, _params, url) => {
     const id=url.searchParams.get('session'), related=flows.references(id);
@@ -66,16 +90,7 @@ if (EXECUTION_NODE === 'local') {
     assertStorageLaunchAvailable();
     return request;
   }
-  route('POST', '/api/studio/designs', handle(async req => {
-    const body=await studioRequest(req,4900000);
-    if(body?.action==='open' && body.brief) {
-      const {engines}=await designs.list(body.projectId);
-      if (typeof body.brief!=='string' || !body.brief.trim() || body.brief.length>3000 || body.brief.includes('\0'))throw invalid('Check the design brief.');
-      designs.submit({action:'open',id:body.id,projectId:body.projectId});
-      designs.submit({action:'create',id:body.id,thread:body.id,projectId:body.projectId,brief:body.brief,engine:engines.find(e=>e.installed).id});
-    }
-    return designs.submit(body);
-  }));
+  route('POST', '/api/studio/designs', handle(async req => designs.submit(await studioRequest(req,4900000))));
   route('POST', '/api/studio/runs', handle(async req => ({run:await createRun(await studioRequest(req, 100000))})));
 }
 route('GET', '/api/session/:id/changes', handle(async (_req, { id }) => {

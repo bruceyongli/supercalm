@@ -6,12 +6,12 @@ import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { access, constants, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { TOOL_PATH } from './config.js';
+import { TOOL_PATH, DATA_DIR } from './config.js';
 import { HELPER_MODEL } from './helper_model.js';
 
 const path = TOOL_PATH.replaceAll('$HOME', homedir()).split(':').filter(isAbsolute).join(':') + ':/bin';
 export async function hermesPath() {
-  for (const dir of path.split(':')) {
+  for (const dir of [...path.split(':'),join(homedir(),'.local/bin'),join(DATA_DIR,'agent-tools/hermes/bin')]) {
     const file = join(dir, 'hermes');
     try { await access(file, constants.X_OK); return file; } catch {}
   }
@@ -26,10 +26,11 @@ const reviewedSkills = new Set([
   // 1.1.0 with the upstream clarification that design-md is optional.
   '7f298ce7f6b6c8bec086821fde283f41b02b10b15caa587c739ad0fe80e96ce7',
 ]);
+export const reviewedHermesSource = source => reviewedSkills.has(createHash('sha256').update(source).digest('hex'));
 export async function designSkill() {
   const file = join(homedir(), '.hermes/hermes-agent/skills/creative', designSkillName, 'SKILL.md');
   const source = await readFile(file,'utf8').catch(()=>null);
-  if (!source || !reviewedSkills.has(createHash('sha256').update(source).digest('hex'))) return null;
+  if (!source || !reviewedHermesSource(source)) return null;
   return {name:designSkillName,version:'1.1.0',source};
 }
 export const hermesDesignerAvailable = async () => !!await hermesPath() && !!await designSkill();
@@ -82,7 +83,7 @@ export async function hermesTurn(prompt, complete, signal, {binary, role, skill,
     const config = {model:{provider:'custom', default:model, base_url:base, api_key:token}, agent:{max_turns:1,tool_use_enforcement:false},
       memory:{memory_enabled:false,user_profile_enabled:false}, skills:{auto_load:false}, mcp_servers:{}};
     if (skill) {
-      const path=join(dir,'skills/creative',designSkillName);
+      const path=join(dir,'skills/creative',['opendesign','impeccable'].includes(skill.name)?skill.name:designSkillName);
       await mkdir(path,{recursive:true,mode:0o700});
       await writeFile(join(path,'SKILL.md'),skill.source,{mode:0o600});
       role=skill.source+'\n\n'+role;

@@ -1,14 +1,31 @@
-# Designer sessions
+# Adding agents and starting a design session
 
-Open a Designer session in an existing project. Story, the message composer, draft storage and file cards use the common session UI. Canvas is the design workspace. The composer settings show which engine will process the next request. The author on each earlier version describes the engine that created it.
+Open **New session → Add agent** or **Agent Studio → Capabilities → Add agent**. Choose **Coding** or **Design**, or describe the role in the search field. Find agents suggests a selection that you can change before pressing Add. You can add several agents from one role at once. The launcher preserves your draft.
 
-## Engine choices
+Designer is a role. A new installation starts with no designers selected. Each added designer gets a named launcher button and opens Canvas in an existing project. Story, messages, drafts and file cards use the shared session UI. Coding agents open a terminal workspace on the selected execution device.
 
-- Hermes with Spark uses the configured helper model. Hermes with Astra 6.3 uses the existing authenticated Codex proxy. Select Astra explicitly to send the brief, previous design, feedback and preview images through that provider.
-- Both Hermes options use an isolated Hermes ACP process per turn. The reviewed community skill is [claude-design](https://github.com/NousResearch/hermes-agent/tree/main/skills/creative/claude-design) from the Hermes distribution. SuperCalm supplies the workflow around it. The hosted Anthropic product is separate.
-- Spark direct provides one generation pass. The browser feedback loop is specific to the two Hermes entries. A failed request never switches providers automatically.
+## Selecting a designer
 
-The controller looks for Hermes on the configured tool path, the reviewed skill in the Hermes checkout and Google Chrome in Applications. Set `AIOS_CHROME` to the absolute path of the Chrome executable for a nonstandard install. The skill is checked against reviewed file digests in `src/studio_hermes.js`. Compare any upstream changes before updating the list. Existing Hermes user settings, tools, memory, MCP servers and project files are outside the design turn.
+- [Hermes claude-design](https://github.com/NousResearch/hermes-agent/tree/main/skills/creative/claude-design) uses the community skill from the Hermes distribution. Older versions without recorded skill metadata retain their Hermes label.
+- [OpenDesign](https://github.com/nexu-io/open-design/tree/ed27ee546ea8a3a99e8842dbf118c4ecce8073e1/plugins/_official) uses the OD Next prototype guidance, orchestration and selected planning instructions.
+- [Impeccable](https://github.com/pbakaus/impeccable/tree/4216d6b1d942f86182a098b63badabaff4019138/.hermes/skills/impeccable) uses the Hermes instructions and six references for new work, refinement and polish.
+
+All three profiles run on the controller in isolated Hermes ACP processes with SuperCalm's output contract and browser feedback loop. The integration reads verified instructions only. It does not launch the OpenDesign desktop app, run external hooks, or manage a user's Hermes skills, memory or MCP configuration.
+
+Use an agent immediately with Spark, or save a different default for future sessions. Selecting Astra 6.3 explicitly routes the brief, earlier design, references, feedback and preview images through the authenticated Codex proxy at medium reasoning effort. You can override the model when opening a session. A failed request never switches providers. Spark direct remains available under Run with for a single generation pass.
+
+To compare alternatives, select a designer, check **Ask all designers** and enter one brief. Each added designer gets a separate session in the same project using the same model selection. The controller processes them one at a time. The selected designer opens first. Switch between named sessions in the sidebar. If a launch response is lost, retry the same request in the open dialog to reuse its IDs. Within an existing session, **Run with** can send the next revision to a different designer. Earlier versions retain their authors.
+
+Remove a designer from Add agent to hide it from the launcher and future runs. Saved designs, approvals and the shared runtime stay in place. Re-add it to resume work with the same profile or choose another designer explicitly.
+
+## Setup and maintenance
+
+Find and Add ask the Spark helper to match catalog entries and plan supported operations. The helper receives the search text or selected catalog entries. It receives no project files or CLI login data. The server validates the plan against the exact selection and known operations. If the helper is unavailable or its plan fails validation, the dialog reports use of the built-in catalog. Only Add can provision tools. No model-generated commands are executed.
+
+- The controller checks Google Chrome and Hermes ACP. Set `AIOS_CHROME` to the absolute executable path for a nonstandard Chrome installation. A missing Hermes runtime can be provisioned with `uv` and Python 3.12 in the controller's private data directory. This requires operator authorization and access to package registries. Existing installations must pass the ACP check.
+- SuperCalm loads a reviewed local claude-design skill when available. Other files are fetched from GitHub when added and verified before storage and before use. Review upstream changes before updating the digests in `src/designer_profiles.js` or `src/studio_hermes.js`. Only identity and defaults appear in the launcher API.
+- The coding setup catalog covers Codex, Claude Code and Pi. The selected device verifies an existing CLI or installs a pinned release into a private directory, checks it and rolls back a failed installation. Use the authorized controller browser or private Tailscale URL for device setup. Existing logins remain under each CLI's control. A provider may still require sign-in. Pi requires an explicit Full access choice at launch.
+- New adapters need a catalog entry, a verified setup operation and a workspace that understands the agent's launch and resume behavior. The coding tool list also includes existing launchers without an automatic installer.
 
 ## From request to handoff
 

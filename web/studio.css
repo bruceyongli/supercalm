@@ -31,6 +31,14 @@
 .st-target > span { margin:0 0 7px auto; font-size:12px; }
 .studio [data-load]:not(:empty) { padding:15px 0; }
 .studio .st-muted { margin:15px 0; font-size:13px; }
+.studio [data-agent-setup] { margin-top:20px }
+.studio [data-designers] { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0 24px }
+.studio [data-designers] button { display:grid; flex:1 1 175px; justify-content:start; gap:4px; padding:12px 14px; text-align:left }
+.studio [data-designers] small { font:12px/1.5 system-ui; color:var(--st-green) }
+@container studio (max-width:565px){
+  .studio [data-designers] button { flex-basis:100%; grid-template-columns:1fr auto; align-items:center; padding:10px }
+  .studio [data-designers] small { text-align:right }
+}
 .st-matrix { border-top:1px solid var(--st-rule); }
 .st-agent { padding:20px 0 16px; border-bottom:1px solid var(--st-rule); }
 .st-agent-line { display:grid; align-items:center; gap:18px; grid-template-columns:40px minmax(145px,1fr) minmax(160px,1.4fr) minmax(74px,.5fr) auto; }

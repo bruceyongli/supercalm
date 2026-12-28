@@ -2,15 +2,17 @@
 // handoff. Each revision is a new row; approval belongs to exactly one row.
 import { createHash } from 'node:crypto';
 import { migrationError } from './execution_identity.js';
-import { hermesDesignerAvailable, designSkillName } from './studio_hermes.js';
+import { hermesPath } from './studio_hermes.js';
 import { designBrowserAvailable } from './design_probe.js';
 import { HELPER_MODEL } from './helper_model.js';
 import { runDesigner, parseDesign, designModel } from './studio_designer.js';
 import { designThreads } from './design_threads.js';
 import { sampleHostResources } from './resource_usage.js';
+import { designerFor } from '../web/design-identity.js';
+import { designerProfiles } from './designer_profiles.js';
 
 const invalid = (message, status = 400) => migrationError(message, 'studio-design', status);
-const canRunHermes = async () => await hermesDesignerAvailable() && await designBrowserAvailable();
+const canRunHermes = async () => await hermesPath() && await designBrowserAvailable();
 const validId = id => typeof id === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id);
 function required(value, max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) throw invalid('Check the length and content of the brief.');
@@ -34,7 +36,7 @@ export function prepareDesignHandoff(db, projectId, designId) {
   };
 }
 
-export function studioDesigns({db, getProject, getSession = () => null, generate = runDesigner, host = sampleHostResources, hermes = canRunHermes, notify = () => {}}) {
+export function studioDesigns({db, getProject, getSession = () => null, generate = runDesigner, host = sampleHostResources, hermes = canRunHermes, profiles = designerProfiles(db), notify = () => {}}) {
   db.exec(`CREATE TABLE IF NOT EXISTS studio_designs (
     id TEXT PRIMARY KEY, projectId TEXT NOT NULL, root TEXT NOT NULL, parent TEXT,
     version INTEGER NOT NULL, brief TEXT NOT NULL, feedback TEXT NOT NULL, createdAt INTEGER NOT NULL,
@@ -89,11 +91,13 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
   async function list(projectId, id, thread) {
     if (thread != null) projectId = threads.read(thread,projectId).projectId;
     const p = project(projectId);
-    const installed = !!await hermes();
-    const base = {projectId, engines:[
-      {id:'hermes',label:'Hermes · '+designSkillName+' · Spark',skill:designSkillName,installed,model:HELPER_MODEL},
-      {id:'hermes-astra',label:'Hermes · '+designSkillName+' · Astra 6.3',skill:designSkillName,installed,model:designModel('hermes-astra')},
-      {id:'spark',label:'Spark direct',installed:true,model:HELPER_MODEL}],model:HELPER_MODEL};
+    const agents=profiles.added();
+    const installed=agents.length>0 && !!await hermes();
+    const engines=agents.flatMap(a=>[a.engine,a.engine+'-astra'].map(key=>({
+      id:key,label:a.label+' · '+(key===a.engine?'Spark':'Astra 6.3'),skill:a.skill,agentId:a.id,installed,model:designModel(key)
+    })));
+    engines.push({id:'spark',label:'Spark direct',installed:true,model:HELPER_MODEL});
+    const base={projectId,engines,model:HELPER_MODEL};
     if (thread == null) {
       const design=id ? get(projectId,id) : null;
       const root=design?.root || (active?.projectId===projectId ? active.root : null);
@@ -107,7 +111,7 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
     // Drafts are visible only to this thread. They never enter version history,
     // the session rail or the approval / developer handoff path.
     const preview=active?.root===thread && active.id===row.job?.id && active.projectId===projectId ? active.preview : null;
-    return {...base,session:threads.entry(row,p),job:row.job,versions,design,...(preview && {preview})};
+    return {...base,launchEngine:row.launchEngine,session:threads.entry(row,p),job:row.job,versions,design,...(preview && {preview})};
   }
   function submit(input) {
     const {projectId, action, id, target, thread} = input || {};
@@ -115,7 +119,16 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
     const p = project(projectId);
     if (!validId(id)) throw invalid('A unique request ID is required.');
     if (action==='open') {
-      const t=threads.open(id,projectId);
+      if(engine!=='spark'){
+        if(!designerFor(engine))throw invalid('Choose an added designer.');
+        profiles.resolve(engine);
+      }
+      if(input.brief)required(input.brief,3000);
+      const t=threads.open(id,projectId,engine);
+      if(input.brief){
+        submit({action:'create',id,thread:id,projectId,brief:input.brief,engine});
+        return {session:threads.entry(threads.read(id,projectId),p)};
+      }
       return {session:threads.entry(t,p)};
     }
     const existing=thread!=null ? threads.read(thread,projectId) : null;
@@ -141,7 +154,7 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
       threads.change(d.root,threads.read(d.root).job);
       return {design:get(projectId,id)};
     }
-    if (action!=='edit' && (!['create','revise','review'].includes(action) || !['hermes','hermes-astra','spark'].includes(engine))) throw invalid('Select a design action and engine.');
+    if (action!=='edit' && (!['create','revise','review'].includes(action) || engine!=='spark' && !designerFor(engine))) throw invalid('Select a design action and engine.');
     const prior = action === 'create' ? null : get(projectId, target);
     if (existing && prior && prior.root!==thread) throw invalid('Choose a version in this session.',409);
     const root=prior?.root || thread || id;
@@ -166,10 +179,11 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
       if ((done || pending).fingerprint !== fingerprint) throw invalid('Request ID already used.',409);
       return done ? {id, state:'done', designId:done.id} : threads.read(root).job;
     }
+    const profile=designerFor(engine) ? profiles.resolve(engine) : null;
     if (active?.root===root || queue.some(q=>q.root===root) ||
         (action!=='edit' && ((active && !existing) || queue.length>=12)))
       throw invalid('The designer is busy. Wait for the current request to finish.',409);
-    if (!prior && (existing || threads.open(root,projectId)).version) throw invalid('This session already has a design. Open the latest version.',409);
+    if (!prior && (existing || threads.open(root,projectId,engine)).version) throw invalid('This session already has a design. Open the latest version.',409);
     if (action==='edit') {
       // Normalizing HTML and applying inspector styles can grow a valid draft.
       const html=required(input.html,48000);
@@ -182,7 +196,7 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
     }
     const ctrl = new AbortController();
     const job={id,action,target:prior?.id,startedAt:Date.now(),state:'working',queued:!!active,text:image ? '' : feedback || brief,engine,
-      model:designModel(engine),...(engine!=='spark' && {skill:designSkillName})};
+      model:designModel(engine),...(profile && {skill:profile.name})};
     if (reference) job.hasReference = true;
     threads.change(root,job);
     async function work() {
@@ -207,7 +221,7 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
           signal.throwIfAborted();
           if (active?.id===id && active.root===root) active.preview=draft;
         };
-        const result = await generate({engine, brief, feedback, image, reference, previous, signal, progress, preview});
+        const result = await generate({engine, profile, brief, feedback, image, reference, previous, signal, progress, preview});
         signal.throwIfAborted();
         if (project(projectId).path !== p.path) throw invalid('The project changed while designing.');
         if (image) saveReview.run(id,target,Date.now(),JSON.stringify(result),fingerprint);
@@ -215,7 +229,7 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
         threads.change(root);
       } catch (e) {
         const error = ctrl.signal.aborted ? 'Cancelled.' : signal.aborted ? 'The designer timed out. Try a smaller scope.' :
-          e.code === 'studio-design' ? e.message : 'The designer could not finish. Check the engine or try Spark direct.';
+          e.code === 'studio-design' ? e.message : 'The designer could not finish. Check the selected agent and its model.';
         threads.change(root,{...job, state:'failed', error});
       } finally { active = null; pump(); }
     }

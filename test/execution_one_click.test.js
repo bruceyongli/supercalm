@@ -7,6 +7,10 @@ const socket={remoteAddress:'127.0.0.1',remotePort:54321,localAddress:'127.0.0.1
 const table=['tcp4 0 0 127.0.0.1.8793 127.0.0.1.54321 ESTABLISHED 0 0 0 0 node:123',
   'tcp4 0 0 127.0.0.1.54321 127.0.0.1.8793 ESTABLISHED 0 0 0 0 tailscaled:321'].join('\n');
 assert.equal(peerPid(table,socket),'321');assert.throws(()=>peerPid(table,{...socket,remotePort:54320}));
+const chrome=table.replace('tailscaled:321','Google Chrome He:9876 00102 00000106 00000000 0 0');
+assert.equal(peerPid(chrome,socket),'9876');
+assert.throws(()=>peerPid(chrome.replace('Google','extra:123'),socket));
+assert.throws(()=>peerPid(chrome.replace('He:9876','He'),socket));
 const dns='controller.example.ts.net',url='https://'+dns,key=dns+':443',selfIp='192.0.2.1';
 const req={socket,headers:{origin:url,'x-aios-pairing':'1','sec-fetch-site':'same-origin','content-type':'application/json','tailscale-user-login':'owner@example.invalid',
   'x-forwarded-host':dns,'x-forwarded-proto':'https','x-forwarded-for':'192.0.2.2'}};

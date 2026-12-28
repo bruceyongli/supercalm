@@ -9,6 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as tick } from 'node:timers/promises';
 import { studioWorkflows } from '../src/studio_workflows.js';
+import { agentSetup } from '../src/agent_setup.js';
+import { designers,designerFor } from '../web/design-identity.js';
 import { designerSessions } from '../src/design_threads.js';
 import { studioDesigns } from '../src/studio_designs.js';
 import { createWebAssets } from '../src/web_assets.js';
@@ -39,19 +41,36 @@ try {
     const errors=[], launches=[], posts=[], sends=[];
     let changed=false;
     let versions=[];
-    const actions=[],designLaunches=[];
+    const actions=[],designLaunches=[],opened=[];
+    let dropResponse=false;
     const db=new DatabaseSync(':memory:');
     const getProject=id=>id===projectId?{id,name:'AIOS',lifecycle:'persistent',path:'/fixture'}:null;
     const actors=sessions.map(s=>({...s,revision:3,category:'review',status:'waiting'}));
     actors.push({...actors[0],id:'s_inspect',title:'Compare both designs'});
     const getSession=id=>actors.find(s=>s.id===id);
-    const designs=studioDesigns({db,getProject,getSession,host:async()=>({level:'healthy'}),hermes:async()=>true,
-      generate:async({brief,image})=>image ? {engine:'hermes',review:'Check heading spacing.'} :
-        brief!=='Weekly focus · Interactive chart' ? {...sample,engine:'hermes',model:'Local Qwen'} : ({engine:'hermes',model:'Local Qwen',checks:'All steps visible on mobile.',css:'body{padding:20px}',
+    const registered=new Map([[designers[0].id,'spark']]);
+    const profiles={
+      added:()=>designers.filter(a=>registered.has(a.id)).map(a=>({...a,model:registered.get(a.id)})),
+      resolve:engine=>{
+        const d=designerFor(engine);
+        assert(registered.has(d.id));return {name:d.skill,source:'fixture',version:d.version};
+      },
+      add:async id=>registered.set(id,'spark'),
+      settings:({action,id,model})=>{
+        if(action==='remove')registered.delete(id);else registered.set(id,model);
+        return {designers:profiles.added()};
+      }
+    };
+    const setup=agentSetup({profiles,model:async({catalog})=>catalog.filter(a=>a.role==='designer').map(a=>({id:a.id,operation:'connect-canvas'})),
+      ensureDesign:async()=>{},device:id=>assert.equal(id,device),authorize:async()=>{},connectCode:async(dev,id)=>({id,version:'1.12.0'})});
+    const designs=studioDesigns({db,getProject,getSession,profiles,host:async()=>({level:'healthy'}),hermes:async()=>true,
+      generate:async({brief,image,engine,profile})=>image ? {engine,review:'Check heading spacing.'} :
+        brief!=='Weekly focus · Interactive chart' ? {...sample,engine,skill:profile?.name,model:'Local Qwen'} : ({engine:'hermes',model:'Local Qwen',checks:'All steps visible on mobile.',css:'body{padding:20px}',
         html:'<section data-screen="brief"><h2>Weekly focus</h2><button data-go="details">Review draft</button></section><section data-screen="details"><button data-go="brief">Return</button></section>'})});
     const designId=randomUUID();
     designs.submit({projectId,id:designId,action:'create',brief:'Weekly focus · Interactive chart',engine:'hermes'});
     await tick();
+    registered.clear();
     const workflows=studioWorkflows({db,getSession,getProject,designs});
     const plan={id:randomUUID(),projectId,designId,action:'create',title:'Agent Studio · Design handoff',steps:[
       {kind:'agent',tool:'codex',name:'Build A',task:'Build the chart',needs:['approval']},
@@ -77,6 +96,12 @@ try {
           return json(workflows.submit(req.postDataJSON()));
         }catch(error){return route.fulfill({status:error.status||400,json:{error:error.message}});}
       }
+      if(p==='api/studio/agents'){
+        if(req.method()==='GET')return json(setup.snapshot());
+        assert.equal(req.headers()['x-aios-studio'],'1');
+        assert.equal(req.headers()['x-aios-pairing'],'1');
+        return json(await setup.submit(req.postDataJSON()));
+      }
       if(p==='api/studio/designs'){
         const param=k=>url.searchParams.get(k);
         try{
@@ -89,11 +114,19 @@ try {
           const body=req.postDataJSON(); actions.push(body.action);
           assert.equal(body.projectId,projectId);
           if(body.action==='review')assert(body.image.startsWith('data:image/jpeg;base64,'));
-          return json(designs.submit(body));
+          const result=designs.submit(body);
+          if(body.action==='open'){
+            opened.push(body);
+            if(dropResponse && body.engine==='hermes-astra'){
+              dropResponse=false;
+              return route.abort();
+            }
+          }
+          return json(result);
         }catch(e){return route.fulfill({status:400,json:{error:e.message}});}
       }
       if(p==='api/phone/home')return json({sessions:[...sessions,actors.at(-1)],designerSessions:designerSessions(db),counts:{}});
-      if(p==='api/launch-options')return json({projects:[{id:projectId,name:'AIOS',path:'/fixture'}],executionDevices:[{id:device,label:'Development Mac',online:true,default:true}],tools});
+      if(p==='api/launch-options')return json({projects:[{id:projectId,name:'AIOS',path:'/fixture'}],executionDevices:[{id:device,label:'Development Mac',online:true,default:true}],tools,designers:profiles.added()});
       if(p==='api/studio/capabilities')return json({device,projectId,parallel:true,wiki:true,checkedAt:now,agents:tools.map((t,i)=>({id:t.id,state:i===3?'missing':'installed',version:['0.180.0','2.1.0','1.11.0',null][i],skills:i===0?['accessibility','browser-check']:[],flags:['--model','--resume'],supported:true}))});
       if(p==='api/studio/runs') {
         if(req.method()==='GET')return json({runs:[run]});
@@ -231,6 +264,7 @@ try {
     await pick('[data-open-review]').waitFor();
     assert.match(page.url(),new RegExp('session\\?id=d_'+designId));
     assert.equal(await pick('#term,[data-mode=terminal]').count(),0);
+    assert.equal(await pick('[data-engine]').inputValue(),'');
     assert.equal(await pick('#dk-sessions [data-designer][aria-current]').count(),1);
     await pick('[data-links]').click();
     await pick('dialog a[href*="'+plan.id+'"]').click();
@@ -239,13 +273,60 @@ try {
     await pick('[data-open-review]').waitFor();
     await drawer();
     await pick('#dk-sess-plus').click();
-    await pick('#nl-tool [data-tool=designer]').click();
+    assert.equal(await pick('#nl-tool [data-tool=designer],#nl-tool [data-role=designer]').count(),0);
+    assert.equal(await pick('#nl-coding-label').innerText(),'Coding');
+    assert.equal(await pick('#nl-design-label').innerText(),'Design');
+    assert.equal(await pick('#nl-designers .nl-no-designers').innerText(),'No agents added');
+    await snapshot('launcher-empty');
+    await pick('#nl-task').fill('Keep my draft');
+    await pick('#nl-add-agent').click();
+    await pick('.agent-setup [data-id=opendesign]').waitFor();
+    assert.deepEqual(await pick('.as-roles [data-role]').allTextContents(),['Design','Coding']);
+    await snapshot('add-agent');
+    await pick('.agent-setup [data-role=coding]').click();
+    await pick('.agent-setup [data-id=pi] input').check();
+    await pick('.agent-setup [data-add]').click();
+    await pick('.agent-setup [data-id=pi] [data-use]').waitFor();
+    await pick('.agent-setup [data-role=designer]').click();
+    await pick('.as-find input').fill('我需要设计师');
+    await pick('.as-find button').click();
+    await pick('.as-card input:checked').first().waitFor();
+    assert.equal(await pick('.as-card input:checked').count(),3);
+    await snapshot('role');
+    await pick('.agent-setup [data-add]').click();
+    await pick('.as-card [data-use]').first().waitFor();
+    assert.equal(await pick('.as-card [data-use]').count(),3);
+    assert.equal(await pick('.agent-setup [data-add]').textContent(),'Use all 3 designers');
+    await page.waitForFunction(()=>document.querySelector('[data-engine]')?.value==='hermes');
+    await pick('.as-card[data-id=opendesign] select').selectOption('astra');
+    await pick('.as-result').filter({hasText:'Saved'}).waitFor();
+    await snapshot('agents-ready');
+    await pick('.agent-setup [data-add]').click();
+    assert(await pick('#nl-multiple').isChecked());
+    assert.equal(await pick('#nl-task').inputValue(),'Keep my draft');
+    await pick('#nl-add-agent').click();
+    const remove=pick('.as-card[data-id=hermes-claude-design] [data-remove]');
+    await remove.click();await remove.click();
+    await pick('.as-card[data-id=hermes-claude-design] input').waitFor();
+    await page.waitForFunction(()=>document.querySelector('[data-engine]')?.value==='');
+    assert.equal(await pick('#nl-tool [data-tool=hermes-claude-design]').count(),0);
+    await pick('.agent-setup [data-all]').click();
+    await pick('.agent-setup [data-add]').click();
+    await pick('.as-card[data-id=opendesign] [data-use]').click();
+    assert.equal(await pick('#nl-task').inputValue(),'Keep my draft');
+    assert.equal(await pick('#nl-design-model').inputValue(),'astra');
+    await pick('#nl-task').fill('');
+    await pick('#nl-tool [data-tool=hermes-claude-design]').click();
+    assert.deepEqual(await page.getByRole('group',{name:'Coding',exact:true}).locator('button').allTextContents(),tools.map(t=>t.label));
+    assert.deepEqual(await page.getByRole('group',{name:'Design',exact:true}).locator('button').allTextContents(),designers.map(d=>d.label));
+    assert.equal(await pick('#nl-design-model').inputValue(),'spark');
     assert(!await pick('#nl-model').isVisible()); assert(!await pick('#nl-device').isVisible());
     await snapshot('launcher');
     await pick('#nl-go').click();
     await pick('[data-example]').click();
     const designSession=new URL(page.url()).searchParams.get('id'),thread=designSession.slice(2);
     assert.notEqual(thread,designId);
+    assert.equal(await pick('[data-intro-author]').textContent(),'Hermes claude-design');
     await snapshot('designer');
     const storyPane=async()=>{if(!await pick('#reply').isVisible())await pick('[data-pane=story]').click();};
     if(width===1440 || width===390) {
@@ -286,7 +367,9 @@ try {
       await pick('#nl-cancel').click(); assert.equal(launches.length,0);
       await storyPane();
       // The same composer and Story actions as CLI sessions, with real version-scoped drafts.
-      assert.equal(await pick('#story-panel .story-author').innerText(),'Hermes');
+      assert.equal(await pick('#story-panel .story-author').innerText(),'Hermes claude-design');
+      assert.equal(await pick('#composer-settings-toggle span').last().textContent(),'Hermes claude-design');
+      assert.equal(await pick('#s-badge small').textContent(),'Hermes claude-design');
       assert.equal(await pick('#message-box').count(),1);
       assert.equal(await pick('#reply').getAttribute('rows'),'1');
       await pick('#story-find').click();
@@ -341,7 +424,7 @@ try {
       versions=(await designs.list(projectId,null,thread)).versions;
       assert.equal(await pick('[data-develop]').count(),0);
       assert.equal(versions[0].hasReference,1);
-      assert.match(versions[0].feedback,/^> \*\*Hermes\*\*.*Increase the spacing$/s);
+      assert.match(versions[0].feedback,/^> \*\*Hermes claude-design\*\*.*Increase the spacing$/s);
       assert.equal(await pick('[data-kind=you]').last().locator('[data-story-action=resend]').count(),0);
       assert.equal(await pick('[data-kind=you]').first().locator('[data-story-action=resend]').count(),1);
       assert.equal(await pick('[data-open-artifact]').count(),2);
@@ -456,8 +539,49 @@ try {
       assert(!leak);
     }
     await page.goto('http://localhost/aios/studio');
+    await drawer();
+    await pick('#dk-sess-plus').click();
+    await pick('#nl-tool [data-tool=opendesign]').click();
+    assert.equal(await pick('#nl-design-model').inputValue(),'astra');
+    await pick('#nl-multiple').check();
+    await pick('#nl-go').click();
+    assert.match(await pick('#nl-gate').innerText(),/one brief/);
+    const brief='Design a weekly focus dashboard with a daily breakdown.';
+    await pick('#nl-task').fill(brief);
+    await snapshot('compare-launch');
+    dropResponse=width===1440;
+    await pick('#nl-go').click();
+    if(width===1440){
+      await pick('#nl-gate').filter({hasText:'1 opened'}).waitFor();
+      await pick('#nl-go').click();
+    }
+    await pick('[data-open-review]').waitFor();
+    const comparison=opened.filter(r=>r.brief===brief);
+    assert.equal(comparison.length,width===1440?5:3);
+    assert.equal(new Set(comparison.map(r=>r.id)).size,3);
+    assert(comparison.every(r=>r.projectId===projectId));
+    assert.deepEqual(comparison.slice(-3).map(r=>r.engine),['opendesign-astra','hermes-astra','impeccable-astra']);
+    assert.equal(new URL(page.url()).searchParams.get('id'),'d_'+comparison[0].id);
+    const rows=designerSessions(db).filter(s=>s.title===brief.slice(0,-1));
+    assert.equal(rows.length,3);
+    await drawer();
+    for(const row of rows){
+      const chip=pick('#dk-sessions [data-designer] .dk-agent').filter({hasText:row.agentLabel.split(' · ')[0]}).first();
+      assert(await chip.isVisible(),row.agentLabel);
+    }
+    await snapshot('comparison');
+    await page.goto('http://localhost/aios/studio');
     await pick('[data-tab-studio=agents]').click();
     await pick('[data-new=pi]').waitFor(); assert(await pick('[data-new=agy]').isDisabled());
+    assert.equal(await pick('[data-designer-id]').count(),3);
+    assert.deepEqual(await pick('[data-agent-setup] h2').allTextContents(),['Design','Coding']);
+    await pick('[data-designer-id=impeccable]').click();
+    await pick('#nl-tool [data-tool=impeccable].on').waitFor();
+    await pick('#nl-cancel').click();
+    await pick('[data-add-agent]').click();
+    await pick('.as-card [data-use]').first().waitFor();
+    await pick('.agent-setup [data-back]').click();
+    await pick('#nl-cancel').click();
     await pick('.st-agent summary').first().click(); await snapshot('agents');
     await pick('[data-new=pi]').click(); await pick('#nl-task').waitFor();
     assert(await pick('#nl-task').evaluate(e=>e===document.activeElement));

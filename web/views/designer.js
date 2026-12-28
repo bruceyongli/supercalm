@@ -8,9 +8,9 @@ import { upsertSession, openLaunch, togglePin, pinLabel, subscribeHome, toast } 
 import { studioDialog, option } from '../workflow-editor.js';
 import { mountCanvas } from '../design-editor.js';
 import { designReview, workflowURL } from '../design-review.js';
+import { designerFor, designAuthor as provider } from '../design-identity.js';
 
 const example='Design a weekly focus dashboard. Let me choose a day, inspect its sessions, then return to the week.';
-const provider = (id,skill) => skill?'Hermes · '+skill:({hermes:'Hermes','hermes-astra':'Hermes',spark:'Spark'})[id] || 'Designer';
 const phases={draft:'Designing…',repair:'Repairing navigation…',inspect:'Testing three screen sizes…',refine:'Refining from screenshots…',verify:'Checking the revision…'};
 const prompts = [
   ['Design a screen','Design a screen for …\nPeople should be able to …','edit'],
@@ -63,8 +63,8 @@ export function init(host, params) {
   const composer=mountComposer({
     shell:root,id,signal,sendInput,updateSendState:updateComposer,revealDraft,
     draftStore:sessionStorage,draftKey,quoteKey:draftKey,prompts,
-    fork:detail=>openLaunch({projectId:data.projectId,designer:true,signal,initialTask:quotedPrompt(detail,'')}),
-    hint:()=>provider(engine.value),
+    fork:detail=>openLaunch({projectId:data.projectId,designer:true,agentId:designerFor(engine.value)?.id,signal,initialTask:quotedPrompt(detail,'')}),
+    hint:()=>provider(engine.value,data?.engines.find(e=>e.id===engine.value)?.skill),
     stt:()=>data?'&project='+encodeURIComponent(data.projectId):'',
     commands:()=>[
       {name:'canvas',hint:'open design',run:()=>setPane('canvas')},
@@ -131,7 +131,8 @@ export function init(host, params) {
     const blocked=!data || submitting || selecting || busy() || dirty || form.dataset.dictating || !engine.value || reference?.pending();
     q('#send').disabled=!!blocked || !input.value.trim();
     engine.disabled=submitting || busy();
-    const message=dirty?'Save the canvas as a version before sending another request.':'';
+    const message=dirty?'Save the canvas as a version before sending another request.':
+      data && !engine.value?'This agent is unavailable. Add it in New session or choose another under Run with.':'';
     q('#send').title=message || 'Send';
     status.hidden=!message;
     if(status.textContent!==message)status.textContent=message;
@@ -139,18 +140,43 @@ export function init(host, params) {
   function showEngine(){
     const toggle=q('#composer-settings-toggle');
     const option=data.engines.find(e=>e.id===engine.value);
-    toggle.innerHTML=glyph('tools')+'<span>'+esc(provider(engine.value))+'</span>'+glyph('down');
+    const author=engine.value?provider(engine.value,option?.skill):'Choose agent';
+    toggle.innerHTML=glyph('tools')+'<span>'+esc(author)+'</span>'+glyph('down');
     toggle.title=(option?.label || 'Designer')+' · Run settings';
     toggle.setAttribute('aria-label',toggle.title);
-    q('[data-model]').textContent=(option?.skill?'Hermes ACP · '+option.skill+' · ':'Model · ')+(option?.model || data.model)
-      +(engine.value==='hermes-astra'?' · Sends the brief, references and preview images via the Codex proxy.':'');
-    q('#s-badge small').textContent=provider(engine.value,option?.skill);
+    q('[data-model]').textContent=(option?.skill?author+' · ACP · ':'Model · ')+(option?.model || data.model)
+      +(engine.value.endsWith('-astra')?' · Sends the brief, references and preview images via the Codex proxy.':'');
+    q('#s-badge small').textContent=author;
+    const intro=q('[data-intro-author]');
+    if(intro)intro.textContent=author;
     q('#s-badge').title=toggle.title;
     settings.setAttribute('aria-busy','false');
     updateComposer();
   }
+  function refreshEngines(){
+    const selected=engine.value || data.job?.engine || data.design?.engine || data.launchEngine;
+    engine.innerHTML=data.engines.map(e=>option(e.id,e.label,selected===e.id && e.installed)).join('');
+    data.engines.forEach((e,i)=>{engine.options[i].disabled=!e.installed;});
+    if(selected && !data.engines.some(e=>e.id===selected && e.installed)){
+      engine.prepend(new Option('Choose an available agent…','',true,true));
+      engine.options[0].disabled=true;
+      engine.value='';
+    }else if(!selected)engine.value='spark';
+    showEngine();
+  }
   engine.onchange=showEngine;
   const request=(version,scope=signal)=>api('api/studio/designs?'+new URLSearchParams({thread,...(version?{id:version}:{})}),{signal:scope});
+  // Refresh only the choices. Repainting the session would discard unsaved canvas edits.
+  let catalogRequest=0;
+  window.addEventListener('aios:designers-changed',async()=>{
+    const current=++catalogRequest;
+    try{
+      const result=await request(activeVersion);
+      if(signal.aborted || !data || current!==catalogRequest)return;
+      data.engines=result.engines;
+      refreshEngines();
+    }catch(e){fail(e);}
+  },{signal});
   const post=body=>api('api/studio/designs',{signal,method:'POST',headers:{'content-type':'application/json','x-aios-studio':'1'},
     body:JSON.stringify({id:crypto.randomUUID(),thread,projectId:data.projectId,target:data.design?.id,...body})});
 
@@ -198,7 +224,7 @@ export function init(host, params) {
     const s=data.session;
     q('[data-project-name]').textContent=s.project;
     q('#session-title-value').textContent=s.title;
-    q('#session-identity').title=s.title+' · Designer';
+    q('#session-identity').title=s.title+' · '+(s.agentLabel || 'Designer');
     setSessionBrowserIdentity({...s,project:{name:s.project},toolColor:'#79deca'});
     upsertSession(s);
   }
@@ -208,7 +234,7 @@ export function init(host, params) {
     input.focus();
   }
   function empty(el){
-    el.innerHTML=`<div class="design-intro"><h2>What are we designing?</h2>
+    el.innerHTML=`<div class="design-intro"><div data-intro-author>${esc(q('#s-badge small').textContent)}</div><h2>What are we designing?</h2>
       <p>Describe the screen and how it should work.</p>
       <button data-example>Try a weekly dashboard ${glyph('external')}</button></div>`;
     el.querySelector('button').onclick=()=>input.value.trim()?input.focus():fill(example);
@@ -265,7 +291,7 @@ export function init(host, params) {
     if(job && !busy())turns.push({kind:'fail',toolId:job.id,ts:job.startedAt,title:job.error,
       body:job.hasReference?'Attach the reference image again before retrying.':'',retry:job.text?job:null});
     const verb=job?.queued?'Queued':job?.action==='review'?'Comparing screenshots…':phases[job?.phase] || 'Designing…';
-    paintStory(turns,busy()?{verb,detail:provider(job.engine,data.engines.find(e=>e.id===job.engine)?.skill)}:null,latest);
+    paintStory(turns,busy()?{verb,detail:provider(job.engine,job.skill)}:null,latest);
   }
   function showDesign(draft=!data.design && !!data.preview){
     canvasCtrl?.abort();canvas=null;dirty=false;
@@ -302,11 +328,7 @@ export function init(host, params) {
     }
     data=result;
     activeVersion=data.design?.id;
-    const selected=engine.value || data.job?.engine || data.design?.engine;
-    engine.innerHTML=data.engines.map(e=>option(e.id,e.label,selected===e.id && e.installed)).join('');
-    data.engines.forEach((e,i)=>{engine.options[i].disabled=!e.installed;});
-    if(!engine.selectedOptions[0] || engine.selectedOptions[0].disabled)engine.value=data.engines.find(e=>e.installed)?.id || '';
-    showEngine();
+    refreshEngines();
     identity();
     if(switched){
       composer.restoreDraft();

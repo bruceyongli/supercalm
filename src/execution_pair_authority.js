@@ -16,7 +16,11 @@ export function peerPid(table,socket) {
   for(const line of table.split('\n')){
     const f=line.trim().split(/\s+/);
     if(f[3]!==endpoint(socket.remoteAddress,socket.remotePort) || f[4]!==endpoint(socket.localAddress,socket.localPort) || f[5]!=='ESTABLISHED')continue;
-    const pid=/:(\d+)$/.exec(f[10]||'')?.[1]; if(pid && +pid>1)return pid;
+    // macOS netstat prints a single process:pid column, but the truncated
+    // executable name can contain spaces (e.g. "Google Chrome He:1234").
+    // Reject ambiguous rows and still verify the UID and absolute path via ps.
+    const pid=/^[^:]{1,64}:(\d+)(?:\s+[^:]*)?$/.exec(f.slice(10).join(' '))?.[1];
+    if(pid && +pid>1)return pid;
   }
   throw denied();
 }
