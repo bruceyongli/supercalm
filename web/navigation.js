@@ -23,3 +23,7 @@ export function takeWorkflowDraft(id) {
   workflowDraft = null;
   return pending?.id === id ? pending.text : '';
 }
+
+export function designURL(design,flow) {
+  return 'session?'+new URLSearchParams({id:'d_'+design.root,version:design.id,...(flow?{flow}:{})});
+}

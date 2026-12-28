@@ -5,7 +5,7 @@ import { $, api, createPreview, mediaPager, escapeHtml, wireMic, registerSW, isI
 import { initAgentPanel } from './agents/host.js';
 import { getHome, getLaunchOptions, mountShell, openLaunch, pinLabel, togglePin, subscribeSessionEvents, upsertSession } from './shell.js';
 import { bindPrompts } from './workspace-actions.js';
-import { navigate, takeWorkflowDraft } from './navigation.js';
+import { navigate, takeWorkflowDraft, designURL } from './navigation.js';
 import { stopAllPlayback as stopStoryVoice } from './tts-player.js'; // stop report narration on leave/switch (module-singleton audio)
 import { isStaleSessionPatch, mergeSessionPatch } from './session-state.js';
 import { createSessionRequestScope, isSessionAbort } from './session-request-scope.js';
@@ -1138,18 +1138,23 @@ if (workspaceAdd && workspaceMenu) {
     if (checkedDesign) return;
     checkedDesign = true;
     try {
-      const {design,flow} = await api('api/studio/design-session?' + new URLSearchParams({session:id}), {signal:_sig});
-      if (!_sig.aborted && flow?.id) {
-        const link = workspaceMenu.querySelector('[data-open-flow]');
+      const {design,flow,flows} = await api('api/studio/design-session?' + new URLSearchParams({session:id}), {signal:_sig});
+      if (_sig.aborted) return;
+      const links=flows || (flow ? [flow] : []);
+      const first=workspaceMenu.querySelector('[data-open-flow]');
+      for(const [i,item] of links.entries()) {
+        const link=i ? first.cloneNode(false) : first;
+        if(i) {link.removeAttribute('data-open-flow');first.parentElement.insertBefore(link,first.parentElement.querySelector('details'));}
         link.hidden=false;
-        link.title=flow.title;
-        link.onclick=()=>navigate('studio?' + new URLSearchParams({project:flow.projectId,flow:flow.id,step:flow.step}));
+        link.innerHTML=glyph('handoff')+escapeHtml(links.length>1 ? item.title : 'Open workflow');
+        link.title=item.title;
+        link.onclick=()=>navigate('studio?' + new URLSearchParams({project:item.projectId,flow:item.id,step:item.step}));
       }
       if (_sig.aborted || !design?.projectId || !design.id) return;
       designLink.querySelector('span').textContent = 'Open approved design v' + design.version;
       designLink.onclick = () => {
         closeWorkspaceMenu();
-        navigate('studio?' + new URLSearchParams({project:design.projectId,design:design.id}));
+        navigate(designURL(design));
       };
       designLink.hidden = false;
     } catch { checkedDesign = false; }

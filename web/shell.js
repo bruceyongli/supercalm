@@ -152,6 +152,10 @@ function replaceHome(next, { requestedAtEpoch = sessionMutationEpoch } = {}) {
     const s = normalizeSession(raw);
     if (s) incoming.push(s);
   }
+  if (next?.designerSessions?.length) {
+    incoming.push(...next.designerSessions);
+    incoming.sort((a,b)=>b.last_activity-a.last_activity);
+  }
   const changedAfterRequest = new Set(
     [...sessionTouchedAt].filter(([, epoch]) => epoch > requestedAtEpoch).map(([id]) => id),
   );
@@ -321,7 +325,7 @@ function patchRailSession(current, next) {
   else if (project) project.remove();
   else if (nextProject) currentSummary.prepend(nextProject);
   // Telemetry has its own refresh clock. Session SSE must not replace it with loading placeholders.
-  if (!currentSummary.querySelector('.dk-sess-res')) currentSummary.insertAdjacentHTML('beforeend', resourceLineHtml());
+  if (!current.hasAttribute('data-designer') && !currentSummary.querySelector('.dk-sess-res')) currentSummary.insertAdjacentHTML('beforeend', resourceLineHtml());
   return true;
 }
 function reconcileKeyed(container, specs) {
@@ -389,14 +393,14 @@ function mountRail(side) {
     const isCurrent = new URLSearchParams(location.search).get('id') === id;
     menu.innerHTML = `<div class="rail-preview"><b>${esc(railTitle(session))}</b><span>${esc(title)}</span>
       <span>${esc(railIndicator(session).label)} · ${esc(fmtAgo(session.last_activity))}</span>
-      ${resourceLineHtml()}</div><hr>
+      ${session.tool==='designer' ? esc(session.summary) : resourceLineHtml()}</div><hr>
       <a href="${link(id)}">${isCurrent ? 'Back to conversation' : 'Open session'}</a>
       <button type="button" data-rail-pin="${esc(id)}">${pinLabel(id)}</button>
       ${session.project_id ? `<a href="projects?project=${encodeURIComponent(session.project_id)}">Project settings</a>` : ''}
       ${parent && parent.id !== id ? `<a href="${link(parent.id)}">Parent session</a>` : ''}
       ${helpers.length ? `<button type="button" data-rail-family="${esc(id)}" data-rail-filter="all">All helpers <span>${helpers.length}</span></button>` : ''}
       ${needs.length ? `<button type="button" data-rail-family="${esc(id)}" data-rail-filter="needs">Needs you <span>${needs.length}</span></button>` : ''}
-      <button type="button" data-rail-compare>Compare resources</button>
+      ${session.tool==='designer' ? '' : '<button type="button" data-rail-compare>Compare resources</button>'}
       ${isCurrent && $('#session-title-value') ? '<button type="button" data-rail-rename>Rename session</button>' : ''}`;
     menu.dataset.resourceId = id;
     return true;
@@ -448,7 +452,7 @@ function mountRail(side) {
     if (data.organize) return openProjectOrganizer(data.project, data.organize);
     if ('railAdd' in data) return openLaunch({ newProject: true });
     if ('railCompare' in data) {
-      compareSessionResources(sessionFamilies(home.sessions).filter(f => f.live.length), railTitle);
+      compareSessionResources(sessionFamilies(home.sessions.filter(s=>s.tool!=='designer')).filter(f => f.live.length), railTitle);
       return;
     }
     if ('railRename' in data) {
@@ -545,9 +549,9 @@ function renderSide() {
     <a class="dk-sess${s.id === cur ? ' active' : ''}" href="session?id=${esc(s.id)}" data-dk-sess data-sid="${esc(s.id)}"
        ${s.id === cur ? 'aria-current="page"' : ''} ${pins.has(s.id) ? 'data-pinned' : ''}
        ${needsSessionAttention(s) ? `data-attention="${reportKind(s)}"` : ''} ${cleaning.has(s.id) ? 'data-cleaning' : ''}
-       title="${esc(railTitle(s))}${cleaning.has(s.id) ? ' · ' + cleaning.get(s.id) : ''}">
+       ${s.tool==='designer'?'data-designer':''} title="${s.tool==='designer'?'Designer · ':''}${esc(railTitle(s))}${cleaning.has(s.id) ? ' · ' + cleaning.get(s.id) : ''}">
       <span class="dk-sess-l1"><i class="dk-dot ${indicator.dot}" data-indicator="${esc(indicator.kind)}" role="img" aria-label="${esc(indicator.detail)}" title="${esc(indicator.detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
-      <span class="dk-sess-l2">${s.project ? `<span class="dk-sess-proj" title="${esc(s.project)}">${esc(s.project)}</span>` : ''}${resourceLineHtml()}</span>
+      <span class="dk-sess-l2">${s.project ? `<span class="dk-sess-proj" title="${esc(s.project)}">${esc(s.project)}</span>` : ''}${s.tool==='designer'?'':resourceLineHtml()}</span>
     </a>` };
   };
   if (workspace) {
@@ -612,7 +616,7 @@ let appVersion = null; // footer build stamp; renderSide falls back to the hostn
 // operator is about to open, so the click paints instantly. Once per session per page; bounded to ~200 KB.
 const _prefetched = new Set();
 export function prefetchStory(id) {
-  if (!id || _prefetched.has(id)) return;
+  if (!id || id.startsWith('d_') || _prefetched.has(id)) return;
   _prefetched.add(id);
   api(`api/session/${id}/story`).then((r) => {
     if (r?.sessionId !== id || !Array.isArray(r.events) || !r.events.length) return;
@@ -822,7 +826,7 @@ export async function openLaunch(opts = {}) {
         <label class="dk-check"><input type="checkbox" id="nl-kb" /> Build knowledge base after launch</label>
       </div>
       <div class="dk-field">Agent
-        <div class="dk-seg" id="nl-tool">${tools.map((t, i) => `<button data-tool="${esc(t.id)}" class="${i === 0 ? 'on' : ''}">${esc(t.label || t.id)}</button>`).join('')}</div>
+        <div class="dk-seg" id="nl-tool">${tools.map((t, i) => `<button data-tool="${esc(t.id)}" class="${i === 0 ? 'on' : ''}">${esc(t.label || t.id)}</button>`).join('')}${!review && !opts.tool && !handoff && projects.length ? '<button data-tool="designer">Designer</button>' : ''}</div>
       </div>
       <div class="dk-two">
         <label class="dk-field">Model<select id="nl-model"></select></label>
@@ -852,6 +856,9 @@ export async function openLaunch(opts = {}) {
     </div>`;
   const q = (sel) => m.querySelector(sel);
   const toolBtns = [...m.querySelectorAll('#nl-tool [data-tool]')];
+  const isDesigner = () => !!q('[data-tool=designer].on');
+  const deviceHidden=q('#nl-device').parentElement.hidden, taskHint=q('#nl-task').placeholder;
+  let designId;
   const fillEfforts = ({ reset = false } = {}) => {
     const t = tools.find(x => x.id === toolBtns.find(b => b.classList.contains('on'))?.dataset.tool);
     const model = (t?.models || []).find(x => x.id === q('#nl-model').value);
@@ -864,6 +871,19 @@ export async function openLaunch(opts = {}) {
   };
   let previousAutonomy = null;
   const fillModels = () => {
+    const design=isDesigner();
+    q('#nl-device').parentElement.hidden=deviceHidden || design;
+    q('.dk-two').hidden=design;
+    q('#nl-prompts').hidden=!!review || design;
+    q('#nl-project option[value="__new"]').disabled=design;
+    if (design && q('#nl-project').value==='__new') {
+      q('#nl-project').selectedIndex=-1;
+      q('#nl-project').onchange?.();
+    }
+    q('#nl-task').placeholder=design?'Describe your design, or start with a blank canvas.':taskHint;
+    q('label[for=nl-task]').textContent=design?'Design brief (optional)':review?'Review instructions':'Task';
+    q('#nl-go').textContent=design?'Open Designer':'Launch';
+    q('#nl-gate').textContent='';
     const t = tools.find((x) => x.id === (toolBtns.find((b) => b.classList.contains('on'))?.dataset.tool));
     const pi = t?.id === 'pi';
     q('#nl-pi').hidden = !pi;
@@ -900,6 +920,7 @@ export async function openLaunch(opts = {}) {
   if (opts.projectId && projects.some((p) => p.id === opts.projectId)) q('#nl-project').value = opts.projectId;
   else if (opts.newProject || opts.path) { q('#nl-project').value = '__new'; if (opts.path) q('#nl-path').value = opts.path; }
   syncNewProj();
+  if (opts.designer) q('[data-tool=designer]')?.click();
   if (q('#nl-project').value === '__new' && !q('#nl-path').value) setTimeout(() => q('#nl-path').focus(), 0);
   q('#nl-path')?.addEventListener('input', () => { const seg = q('#nl-path').value.split('/').filter(Boolean).pop() || ''; if (!q('#nl-name').value) q('#nl-name').placeholder = seg || 'auto from path'; });
   if (review) {
@@ -951,6 +972,7 @@ export async function openLaunch(opts = {}) {
   bindPrompts(q('#nl-prompts'), q('#nl-task'));
   q('#nl-example').onclick = () => {
     const task = q('#nl-task');
+    if(isDesigner() && !task.value.trim()) task.value='Design a weekly focus dashboard. Let me choose a day, inspect its sessions, then return to the week.';
     if (!task.value.trim()) task.value = 'Read the failing tests, fix the root cause they expose, run the full suite, and summarize the change for review.';
     task.focus();
   };
@@ -982,6 +1004,27 @@ export async function openLaunch(opts = {}) {
     if (opts.signal?.aborted || !m.isConnected || q('#nl-go').disabled) return;
     const isNew = q('#nl-project').value === '__new';
     const task = q('#nl-task').value.trim();
+    if (isDesigner()) {
+      const projectId=q('#nl-project').value;
+      if(isNew || !projects.some(p=>p.id===projectId)) { q('#nl-gate').textContent='Choose an existing project.'; return; }
+      if(task.length>3000) {q('#nl-gate').textContent='Limit the brief to 3,000 characters.';return;}
+      const fields=[...m.querySelectorAll('input:enabled,select:enabled,button:enabled,textarea:enabled')];
+      fields.forEach(el=>el.disabled=true);
+      try {
+        designId ||= crypto.randomUUID();
+        const body={action:'open',projectId,id:designId,brief:task};
+        const result=await api('api/studio/designs',{method:'POST',headers:{'content-type':'application/json','x-aios-studio':'1'},body:JSON.stringify(body)});
+        if(!result.session) throw Error('Could not open the design session.');
+        upsertSession(result.session);
+        if(!m.isConnected || opts.signal?.aborted)return;
+        closeLaunch();
+        navigate('session?id='+encodeURIComponent(result.session.id));
+      } catch(e) {
+        fields.forEach(el=>el.disabled=false);
+        q('#nl-gate').textContent=e.message;
+      }
+      return;
+    }
     const ref = q('#nl-ref')?.value.trim();
     if (review && (!ref || !/^[\p{L}\p{N}_][\p{L}\p{N}_./-]{0,179}$/u.test(ref) || ref.includes('..') || /^(HEAD|FETCH_HEAD|ORIG_HEAD)$/i.test(ref))) {
       q('#nl-gate').textContent = 'Enter an explicit branch name or commit SHA.'; q('#nl-ref').focus(); return;
@@ -1228,6 +1271,9 @@ export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
   const openStream = () => {
     try {
       const ev = new EventSource('api/events');
+      ev.addEventListener('designer-status', e => {
+        try { const s=JSON.parse(e.data); if(s.tool==='designer' && s.id.startsWith('d_'))upsertSession(s); } catch {}
+      });
       ev.addEventListener('project-organization', async () => {
         if (launchOptionsPromise) await launchOptionsPromise;
         await getLaunchOptions({ refresh: true });

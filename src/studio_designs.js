@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { migrationError } from './execution_identity.js';
 import { hermesPath } from './studio_hermes.js';
 import { HELPER_MODEL } from './helper_model.js';
-import { runDesigner } from './studio_designer.js';
+import { runDesigner, parseDesign } from './studio_designer.js';
+import { designThreads } from './design_threads.js';
 import { sampleHostResources } from './resource_usage.js';
 
 const invalid = (message, status = 400) => migrationError(message, 'studio-design', status);
@@ -31,7 +32,7 @@ export function prepareDesignHandoff(db, projectId, designId) {
   };
 }
 
-export function studioDesigns({db, getProject, getSession = () => null, generate = runDesigner, host = sampleHostResources, hermes = hermesPath}) {
+export function studioDesigns({db, getProject, getSession = () => null, generate = runDesigner, host = sampleHostResources, hermes = hermesPath, notify = () => {}}) {
   db.exec(`CREATE TABLE IF NOT EXISTS studio_designs (
     id TEXT PRIMARY KEY, projectId TEXT NOT NULL, root TEXT NOT NULL, parent TEXT,
     version INTEGER NOT NULL, brief TEXT NOT NULL, feedback TEXT NOT NULL, createdAt INTEGER NOT NULL,
@@ -51,15 +52,23 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
   const recent = db.prepare('SELECT id,root,parent,version,substr(brief,1,80) AS title,createdAt,approvedAt FROM studio_designs WHERE projectId=? ORDER BY createdAt DESC,rowid DESC LIMIT 100');
   const reviews = db.prepare('SELECT id,createdAt,report FROM studio_design_reviews WHERE designId=? ORDER BY createdAt DESC LIMIT 8');
   const linked = db.prepare('SELECT sessionId,createdAt FROM studio_design_sessions WHERE designId=? ORDER BY createdAt DESC LIMIT 12');
-  const forSession = db.prepare(`SELECT d.id,d.version,d.projectId FROM studio_design_sessions l
+  const forSession = db.prepare(`SELECT d.id,d.root,d.version,d.projectId FROM studio_design_sessions l
     JOIN studio_designs d ON d.id=l.designId WHERE l.sessionId=? AND d.projectId=? AND d.approvedAt IS NOT NULL`);
   const approve = db.prepare('UPDATE studio_designs SET approvedAt=coalesce(approvedAt,?) WHERE projectId=? AND id=?');
   const save = db.prepare(`INSERT INTO studio_designs (id,projectId,root,parent,version,brief,feedback,createdAt,design,fingerprint)
     VALUES (?,?,?,?,(SELECT coalesce(max(version),0)+1 FROM studio_designs WHERE root=?),?,?,?,?,?)`);
   const saveReview = db.prepare('INSERT INTO studio_design_reviews VALUES (?,?,?,?,?)');
   const receipt = db.prepare('SELECT id,fingerprint FROM studio_designs WHERE id=? UNION ALL SELECT designId,fingerprint FROM studio_design_reviews WHERE id=?');
-  const failures = new Map();
+  const threads = designThreads({db,getProject,notify,invalid,validId});
+  // Keep one model call on the host. Independent sessions may submit while
+  // another is running. Do not carry pending work across a controller restart.
   let active;
+  const queue=[];
+  function pump(){
+    if(active || !queue.length)return;
+    active=queue.shift();
+    void active.work();
+  }
   function project(projectId) {
     const p = typeof projectId === 'string' && getProject(projectId);
     if (p?.lifecycle !== 'persistent') throw invalid('Choose a registered project.');
@@ -75,57 +84,101 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
     });
     return {...meta, ...JSON.parse(design), sessions, reviews:reviews.all(id).map(({report,...r}) => ({...r, ...JSON.parse(report)}))};
   }
-  function status(projectId) {
-    if (active?.projectId === projectId) {
-      const {id, action, target, startedAt} = active;
-      return {id, action, target, startedAt, state:'working'};
-    }
-    const issue = failures.get(projectId);
-    if (issue?.until > Date.now()) return issue;
-    return null;
-  }
-  async function list(projectId, id) {
-    project(projectId);
+  async function list(projectId, id, thread) {
+    if (thread != null) projectId = threads.read(thread,projectId).projectId;
+    const p = project(projectId);
     const installed = !!await hermes();
-    return {projectId, engines:[{id:'hermes',label:'Hermes ACP',installed},{id:'spark',label:'Spark direct',installed:true}],
-      model:HELPER_MODEL, job:status(projectId), versions:recent.all(projectId), design:id ? get(projectId,id) : null};
+    const base = {projectId, engines:[{id:'hermes',label:'Hermes ACP',installed},{id:'spark',label:'Spark direct',installed:true}],model:HELPER_MODEL};
+    if (thread == null) {
+      const design=id ? get(projectId,id) : null;
+      const root=design?.root || (active?.projectId===projectId ? active.root : null);
+      return {...base,job:root ? threads.read(root,projectId).job : threads.latestJob(projectId),versions:recent.all(projectId),design};
+    }
+    const row=threads.read(thread,projectId);
+    const versions=threads.history(thread,projectId);
+    const version=id || versions[0]?.id;
+    const design=version ? get(projectId,version) : null;
+    if (design && design.root!==thread) throw invalid('Version belongs to another session.',404);
+    return {...base,session:threads.entry(row,p),job:row.job,versions,design};
   }
   function submit(input) {
-    const {projectId, action, id, target, engine} = input || {};
+    const {projectId, action, id, target, thread} = input || {};
+    const engine = action==='edit' ? 'manual' : input?.engine;
     const p = project(projectId);
     if (!validId(id)) throw invalid('A unique request ID is required.');
+    if (action==='open') {
+      const t=threads.open(id,projectId);
+      return {session:threads.entry(t,p)};
+    }
+    const existing=thread!=null ? threads.read(thread,projectId) : null;
+    if (action==='rename' && existing) {
+      threads.setTitle(thread,required(input.title,100));
+      return {session:threads.entry(threads.read(thread),p)};
+    }
     if (action === 'cancel') {
-      if (active?.projectId !== projectId || active.id !== id) throw invalid('This request is no longer running.',409);
+      const index=queue.findIndex(q=>q.projectId===projectId && q.id===id && q.root===thread);
+      if(index>=0){
+        const [queued]=queue.splice(index,1);
+        threads.change(thread,{...queued.job,state:'failed',error:'Cancelled.'});
+        return {id,state:'cancelled'};
+      }
+      if (active?.projectId !== projectId || active.id !== id || existing && active.root!==thread) throw invalid('This request is no longer running.',409);
       active.ctrl.abort();
       return {id,state:'cancelling'};
     }
     if (action === 'approve') {
-      get(projectId, id);
+      const d=get(projectId,id);
+      if (existing && d.root!==thread) throw invalid('Choose a version in this session.',409);
       approve.run(Date.now(), projectId, id);
+      threads.change(d.root,threads.read(d.root).job);
       return {design:get(projectId,id)};
     }
-    if (!['create','revise','review'].includes(action) || !['hermes','spark'].includes(engine)) throw invalid('Select a design action and engine.');
+    if (action!=='edit' && (!['create','revise','review'].includes(action) || !['hermes','spark'].includes(engine))) throw invalid('Select a design action and engine.');
     const prior = action === 'create' ? null : get(projectId, target);
+    if (existing && prior && prior.root!==thread) throw invalid('Choose a version in this session.',409);
+    const root=prior?.root || thread || id;
     const brief = prior?.brief || required(input.brief, 3000);
-    const feedback = action === 'revise' ? required(input.feedback, 1800) : '';
+    const feedback = action === 'revise' || action==='edit' ? required(input.feedback, 1800) : '';
     const image = action === 'review' ? input.image : undefined;
     if (action === 'review' && (typeof image !== 'string' || image.length > 4000000 ||
       !/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+={0,2}$/.test(image))) {
       throw invalid('Select two screenshots, up to 3 MB combined after resizing.');
     }
-    const fingerprint = createHash('sha256').update(JSON.stringify([projectId, action, engine, prior?.id, brief, feedback, image])).digest('hex');
+    const parts=[projectId, action, engine, prior?.id, brief, feedback, image];
+    if (action==='create' && thread) parts.push(thread);
+    if (action==='edit') parts.push(input.html);
+    const fingerprint = createHash('sha256').update(JSON.stringify(parts)).digest('hex');
     const done = receipt.get(id,id);
-    if (done || active?.id === id) {
-      if ((done || active).fingerprint !== fingerprint) throw invalid('Request ID already used.',409);
-      return done ? {id, state:'done', designId:done.id} : status(projectId);
+    const pending=active?.id===id ? active : queue.find(q=>q.id===id);
+    if (done || pending) {
+      if ((done || pending).fingerprint !== fingerprint) throw invalid('Request ID already used.',409);
+      return done ? {id, state:'done', designId:done.id} : threads.read(root).job;
     }
-    if (active) throw invalid('The designer is busy. Wait for the current request to finish.',409);
+    if (active?.root===root || queue.some(q=>q.root===root) ||
+        (action!=='edit' && ((active && !existing) || queue.length>=12)))
+      throw invalid('The designer is busy. Wait for the current request to finish.',409);
+    if (!prior && (existing || threads.open(root,projectId)).version) throw invalid('This session already has a design. Open the latest version.',409);
+    if (action==='edit') {
+      const html=required(input.html,32000);
+      const parsed=parseDesign(`<style>${prior.css}</style>${html}<checks>${prior.checks}</checks>`);
+      if (parsed.html!==html || parsed.css!==prior.css.trim()) throw invalid('Invalid design markup.');
+      const result={html,css:prior.css,checks:prior.checks,engine:prior.engine,model:prior.model,manual:true};
+      save.run(id,projectId,root,prior.id,root,brief,feedback,Date.now(),JSON.stringify(result),fingerprint);
+      threads.change(root);
+      return {id,state:'done',designId:id};
+    }
     const ctrl = new AbortController();
-    const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(180000)]);
-    active = {id, projectId, target:prior?.id, action, fingerprint, ctrl, startedAt:Date.now()};
-    failures.delete(projectId);
+    const job={id,action,target:prior?.id,startedAt:Date.now(),state:'working',queued:!!active,text:image ? '' : feedback || brief,engine};
+    threads.change(root,job);
     async function work() {
+      const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(180000)]);
       try {
+        if(job.queued) {
+          job.queued=false;
+          job.startedAt=Date.now();
+          threads.change(root,job);
+        }
+        if (project(projectId).path !== p.path) throw invalid('The project changed while waiting.');
         const resources = await host();
         if (['critical','warning'].includes(resources?.level)) throw invalid('Host under pressure. Retry after memory usage settles.',503);
         signal.throwIfAborted();
@@ -134,15 +187,17 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
         signal.throwIfAborted();
         if (project(projectId).path !== p.path) throw invalid('The project changed while designing.');
         if (image) saveReview.run(id,target,Date.now(),JSON.stringify(result),fingerprint);
-        else save.run(id,projectId,prior?.root || id,prior?.id || null,prior?.root || id,brief,feedback,Date.now(),JSON.stringify(result),fingerprint);
+        else save.run(id,projectId,root,prior?.id || null,root,brief,feedback,Date.now(),JSON.stringify(result),fingerprint);
+        threads.change(root);
       } catch (e) {
         const error = ctrl.signal.aborted ? 'Cancelled.' : signal.aborted ? 'The designer timed out. Try a smaller scope.' :
           e.code === 'studio-design' ? e.message : 'The designer could not finish. Check the engine or try Spark direct.';
-        failures.set(projectId, {id, state:'failed', error, until:Date.now()+600000});
-      } finally { active = null; }
+        threads.change(root,{...job, state:'failed', error});
+      } finally { active = null; pump(); }
     }
-    void work();
-    return status(projectId);
+    queue.push({id,projectId,root,fingerprint,ctrl,job,work});
+    pump();
+    return job;
   }
   function reference(sessionId) {
     const s = sessionId && getSession(sessionId);

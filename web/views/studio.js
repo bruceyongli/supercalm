@@ -2,7 +2,7 @@
 import { api, escapeHtml as esc, fmtAgo } from '../common.js';
 import { getHome, getLaunchOptions, openLaunch, refreshHome, subscribeHome } from '../shell.js';
 import { sessionIndicator } from '../session-indicator.js';
-import { mountDesigner } from '../studio-designer.js';
+import { navigate, designURL } from '../navigation.js';
 import { mountWorkflows } from '../studio-workflows.js';
 import { bindPrompts } from '../workspace-actions.js';
 
@@ -18,12 +18,21 @@ export function init(host, params = {}) {
   teardown();
   const ctrl = lifetime = new AbortController();
   const alive = () => !ctrl.signal.aborted && lifetime === ctrl;
+  // Preserve exact-version bookmarks without mounting the retired workspace.
+  if (params.design && !params.flow) {
+    host.textContent='Opening design session…';
+    api('api/studio/designs?'+new URLSearchParams({project:params.project,id:params.design}),{signal:ctrl.signal})
+      .then(({design})=>{if(alive())navigate(designURL(design),{push:false});})
+      .catch(e=>{if(alive())host.textContent=e.message;});
+    return;
+  }
+  if(params.tab==='design')void openLaunch({projectId:params.project,designer:true,signal:ctrl.signal});
   host.innerHTML = `<section class="studio st-ui">
     <header class="st-heading"><h1>Agent Studio</h1>
-    <nav class="st-tabs" aria-label="Agent Studio"><button data-tab-studio="flow">Workflows</button><button data-tab-studio="design">Designer</button><button data-tab-studio="agents">Capabilities</button><button data-tab-studio="runs">Parallel runs</button></nav><button type="button" data-refresh>Refresh</button></header>
-    <div class="st-target"><label>Project <select data-project></select></label><label><span data-device-label>Run on</span><select data-device></select></label><span data-device-info role="status"></span></div>
+    <nav class="st-tabs" aria-label="Agent Studio"><button data-tab-studio="flow">Workflows</button><button data-tab-studio="agents">Capabilities</button><button data-tab-studio="runs">Parallel runs</button></nav><button type="button" data-refresh>Refresh</button></header>
+    <div class="st-target"><label>Project <select data-project></select></label><label>Run on<select data-device></select></label><span data-device-info role="status"></span></div>
     <div data-load role="status">Loading projects…</div>
-    <div data-workflows hidden></div><div data-design hidden></div><div data-agents hidden></div>
+    <div data-workflows hidden></div><div data-agents hidden></div>
     <section data-runs hidden>
       <div class="st-brief">
         <div class="st-brief-head"><h2>One task, separate branches</h2><select aria-label="Insert task template" data-template><option value="">Insert template…</option></select></div>
@@ -61,22 +70,10 @@ export function init(host, params = {}) {
     sessions:()=>getHome().sessions.filter(s=>s.project_id===project.value),
     catalog:()=>tools.map(t=>({...t,available:inventory?.agents.some(a=>a.id===t.id && a.supported && a.state==='installed'),
       reason:inventory?'':q('[data-load]').textContent})),
-    showDesign:(id,feedback)=>tab('design',id,feedback),
   });
   async function mapWork(designId,runId) {
     await tab('flow');
     if(alive()) await workflows.create(designId,runId);
-  }
-  const designer = mountDesigner(q('[data-design]'), {
-    signal:ctrl.signal, selected:params.design, project:() => project.value,
-    onParallel:() => tab('runs'),
-    onWorkflow:id=>mapWork(id),
-    launch:(tool, handoff, designId) => openLaunch({projectId:project.value, device:device.value, tool, handoff, designId, signal:ctrl.signal}),
-  });
-  function syncDesigner() {
-    const targets = inventory?.agents.filter(a => a.supported && a.state === 'installed' && ['codex','claude','pi'].includes(a.id))
-      .map(a => ({...tool(a.id),version:a.version})) || [];
-    designer.targets(targets);
   }
   function update() {
     const ids = chosen(), n = ids.length;
@@ -124,7 +121,7 @@ export function init(host, params = {}) {
   async function inspect() {
     if (locked()) return;
     const token = ++epoch;
-    inventory = null; syncDesigner();
+    inventory = null;
     q('[data-agents]').replaceChildren(); q('[data-choices]').replaceChildren();
     q('[data-device-info]').textContent = ''; update();
     if (!project.value || !devices.some(d => d.id === device.value && d.online)) {
@@ -138,7 +135,7 @@ export function init(host, params = {}) {
       if (data.device !== device.value || data.projectId !== project.value || !Array.isArray(data.agents)) throw Error('Could not verify the selected device.');
       inventory = data;
       q('[data-device-info]').textContent = 'Checked ' + new Date(data.checkedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-      showAgents(); syncDesigner();
+      showAgents();
     } catch (error) { if (alive() && epoch === token) q('[data-load]').textContent = error.message || 'Device unavailable. Retry refresh.'; }
     finally { if (alive() && epoch===token) workflows.inspect(); }
   }
@@ -199,7 +196,7 @@ export function init(host, params = {}) {
           if (found) {
             selected = found.id;
             if (projects.some(p => p.id === found.projectId) && project.value !== found.projectId) {
-              project.value = found.projectId; pickDevice(); designer.load(); void inspect();
+              project.value = found.projectId; pickDevice(); void inspect();
             }
             outcome.textContent = `Previous request found in ${found.project}. Check its sessions below.`;
             remember('');
@@ -243,15 +240,12 @@ export function init(host, params = {}) {
       update();
     }
   };
-  function tab(name,designId,feedback) {
+  function tab(name) {
     q('[data-runs]').hidden = name !== 'runs'; q('[data-agents]').hidden = name !== 'agents';
     q('[data-workflows]').hidden = name !== 'flow';
     root.classList.toggle('show-workflows',name==='flow');
     if(name!=='flow') workflows.stop();
-    q('[data-design]').hidden = name !== 'design';
-    q('[data-load]').hidden = name === 'design' || name==='flow';
-    q('[data-device-label]').textContent = name === 'design' ? 'Code on' : 'Run on';
-    if (name === 'design' && projects.length) designer.load(designId,feedback);
+    q('[data-load]').hidden = name==='flow';
     for (const b of root.querySelectorAll('[data-tab-studio]')) b.setAttribute('aria-pressed', String(b.dataset.tabStudio === name));
     if (parallel() && projects.length) void historyLoad();
     if(name==='flow' && projects.length) return workflows.start();
@@ -260,7 +254,7 @@ export function init(host, params = {}) {
   for (const b of root.querySelectorAll('[data-tab-studio]')) b.onclick = () => tab(b.dataset.tabStudio);
   task.oninput = () => { if (!pendingId) outcome.textContent = ''; update(); };
   q('[data-choices]').onchange = pi.onchange = update;
-  project.onchange = () => { pickDevice(); historyView(); designer.load(); workflows.start(); void inspect(); };
+  project.onchange = () => { pickDevice(); historyView(); workflows.start(); void inspect(); };
   device.onchange = () => void inspect();
   async function load() {
     const token = ++epoch;
@@ -272,6 +266,11 @@ export function init(host, params = {}) {
     if (!options) { q('[data-load]').hidden = false; q('[data-load]').textContent = 'Cannot load launch options. Try Refresh.'; return; }
     projects = options.projects || []; devices = (options.executionDevices || []).filter(d => d.launchable !== false); tools = options.tools || [];
     let oldProject = project.value || params.project;
+    // A pinned design or workflow in a merged project still belongs to its original repository.
+    if(oldProject && (params.flow || params.fromDesign)){
+      const source=projects.flatMap(p=>p.merged_projects || []).find(p=>p.id===oldProject);
+      if(source)projects=[...projects,source];
+    }
     if (!oldProject && !q('[data-workflows]').hidden) {
       try { oldProject=projects.find(p=>p.id===localStorage.getItem('studio.workflow.project'))?.id; }catch{}
     }
@@ -281,16 +280,20 @@ export function init(host, params = {}) {
     if (oldProject && !projects.some(p => p.id === oldProject)) project.selectedIndex = -1;
     if (oldDevice) device.value = devices.some(d => d.id === oldDevice && d.online) ? oldDevice : '';
     else pickDevice();
-    designer.load();
-    workflows.start();
+    const starting=workflows.start();
+    if(params.fromDesign && params.project===project.value) {
+      const version=params.fromDesign;
+      delete params.fromDesign;
+      await starting;
+      if(alive() && token===epoch) await workflows.create(version);
+    }
     if (parallel()) void historyLoad();
     if (alive() && token === epoch) await inspect();
   }
   q('[data-refresh]').onclick = load;
   const unsubscribe = subscribeHome(live);
   ctrl.signal.addEventListener('abort', unsubscribe, {once:true});
-  tab(params.flow ? 'flow' : params.tab === 'runs' || params.run || pendingId ? 'runs' : params.tab === 'agents' ? 'agents' :
-    params.design || params.tab==='design' ? 'design' : 'flow');
+  tab(params.flow || params.fromDesign ? 'flow' : params.tab === 'runs' || params.run || pendingId ? 'runs' : params.tab === 'agents' ? 'agents' : 'flow');
   void load();
 }
 export function teardown() { lifetime?.abort(); lifetime = null; }

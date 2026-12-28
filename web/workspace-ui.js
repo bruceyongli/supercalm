@@ -133,13 +133,14 @@ export function installPageDrop(shell, signal, hasFiles, receive, reveal) {
   }, { signal });
 }
 
-export function installDivider(handle, main, shell, signal) {
-  let ratio = 50;
+export function installDivider(handle, main, shell, signal, initial=50) {
+  let ratio = initial;
   const paint = value => {
     ratio = Math.max(32, Math.min(68, Math.round(value)));
     main.style.setProperty('--story-share', ratio + '%');
     handle.setAttribute('aria-valuenow', String(ratio));
   };
+  if(initial!==50)paint(initial);
   handle.addEventListener('pointerdown', e => {
     if (e.button === 0) handle.setPointerCapture(e.pointerId);
   }, { signal });
@@ -149,11 +150,11 @@ export function installDivider(handle, main, shell, signal) {
     const share = shell.classList.contains('stacked') ? (e.clientY-box.top)/box.height : (e.clientX-box.left)/box.width;
     paint(share * 100);
   }, { signal });
-  handle.ondblclick = () => paint(50);
+  handle.ondblclick = () => paint(initial);
   handle.onkeydown = e => {
     const delta = { ArrowLeft:-3, ArrowUp:-3, ArrowRight:3, ArrowDown:3 }[e.key];
     if (!delta && e.key !== 'Home') return;
     e.preventDefault();
-    paint(delta ? ratio + delta : 50);
+    paint(delta ? ratio + delta : initial);
   };
 }

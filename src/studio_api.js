@@ -10,6 +10,7 @@ import { helperEnabled } from './project_helpers.js';
 import { deviceInventory, localInventory } from './studio_capabilities.js';
 import { createRun, listRuns, getRunBase, recoverTask } from './studio_runs.js';
 import { studioDesigns } from './studio_designs.js';
+import { bus } from './bus.js';
 import { studioWorkflows } from './studio_workflows.js';
 import { sessionChanges } from './studio_changes.js';
 
@@ -42,24 +43,39 @@ if (EXECUTION_NODE === 'local') {
   }));
   route('GET', '/api/studio/runs', handle(() => ({ runs: listRuns() })));
   route('GET', '/api/studio/runs/:id/draft', handle((_req, { id }) => recoverTask(id)));
-  const designs = studioDesigns({db, getProject, getSession});
+  const designs = studioDesigns({db, getProject, getSession, notify:row=>bus.emit('designer-status',row)});
   const flows = studioWorkflows({db, getProject, getSession, designs});
-  route('GET', '/api/studio/design-session', handle((_req, _params, url) =>
-    ({design:designs.reference(url.searchParams.get('session')),flow:flows.reference(url.searchParams.get('session'))})));
+  route('GET', '/api/studio/design-session', handle((_req, _params, url) => {
+    const id=url.searchParams.get('session'), related=flows.references(id);
+    return {design:designs.reference(id),flow:related[0] || null,flows:related};
+  }));
   route('GET', '/api/studio/workflows', handle((_req, _params, url) =>
     flows.load(url.searchParams.get('project'), url.searchParams.get('id'))));
   route('POST', '/api/studio/workflows', handle(async req => flows.submit(await studioRequest(req, 300000))));
-  route('GET', '/api/studio/designs', handle((_req, _params, url) =>
-    designs.list(url.searchParams.get('project'), url.searchParams.get('id'))));
+  route('GET', '/api/studio/designs', handle(async (_req, _params, url) => {
+    const thread=url.searchParams.get('thread');
+    const result=await designs.list(url.searchParams.get('project'),url.searchParams.get('id'),thread);
+    if (thread) result.flows=flows.forDesign(result.projectId,thread);
+    return result;
+  }));
   async function studioRequest(req, limit) {
     if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '') || req.headers['x-aios-studio'] !== '1' ||
-        ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) throw invalid('Start a request from Agent Studio.');
+        ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) throw invalid('Start a request from SuperCalm.');
     let request;
     try { request = JSON.parse((await readBody(req, limit)).toString('utf8')); } catch { throw invalid('Check the request and its size.'); }
     assertStorageLaunchAvailable();
     return request;
   }
-  route('POST', '/api/studio/designs', handle(async req => designs.submit(await studioRequest(req, 4900000))));
+  route('POST', '/api/studio/designs', handle(async req => {
+    const body=await studioRequest(req,4900000);
+    if(body?.action==='open' && body.brief) {
+      const {engines}=await designs.list(body.projectId);
+      if (typeof body.brief!=='string' || !body.brief.trim() || body.brief.length>3000 || body.brief.includes('\0'))throw invalid('Check the design brief.');
+      designs.submit({action:'open',id:body.id,projectId:body.projectId});
+      designs.submit({action:'create',id:body.id,thread:body.id,projectId:body.projectId,brief:body.brief,engine:engines.find(e=>e.installed).id});
+    }
+    return designs.submit(body);
+  }));
   route('POST', '/api/studio/runs', handle(async req => ({run:await createRun(await studioRequest(req, 100000))})));
 }
 route('GET', '/api/session/:id/changes', handle(async (_req, { id }) => {

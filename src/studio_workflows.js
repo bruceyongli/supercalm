@@ -55,7 +55,14 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
   const find=db.prepare('SELECT * FROM studio_workflows WHERE id=? AND projectId=?');
   const list=db.prepare('SELECT id,title,updatedAt FROM studio_workflows WHERE projectId=? ORDER BY updatedAt DESC,rowid DESC');
   const recent=db.prepare(`SELECT f.id,f.projectId,f.title,l.step FROM studio_workflow_sessions l
-    JOIN studio_workflows f ON f.id=l.flow WHERE sid=? AND f.projectId=? ORDER BY f.updatedAt DESC LIMIT 1`);
+    JOIN studio_workflows f ON f.id=l.flow WHERE sid=? AND f.projectId=? ORDER BY f.updatedAt DESC`);
+  const byDesign=db.prepare(`SELECT f.id,f.title,f.projectId,f.rev,d.version,d.id designId,
+    json_extract(f.data,'$.steps[0].feedback') feedback,
+    CASE WHEN json_extract(f.data,'$.steps[0].completedAt') IS NULL THEN 'design'
+         WHEN json_extract(f.data,'$.steps[1].completedAt') IS NULL THEN 'approval' ELSE 'design' END step,
+    json_extract(f.data,'$.steps[1].completedAt') acceptedAt
+    FROM studio_workflows f JOIN studio_designs d ON d.id=json_extract(f.data,'$.designId') AND d.projectId=f.projectId
+    WHERE f.projectId=? AND d.root=? ORDER BY f.updatedAt DESC`);
   const pin=db.prepare('INSERT INTO studio_workflow_sessions VALUES (?,?,?)');
   const unpin=db.prepare('DELETE FROM studio_workflow_sessions WHERE flow=?');
   const design=db.prepare('SELECT id,root,parent,version,approvedAt,createdAt,brief,design FROM studio_designs WHERE projectId=? AND id=?');
@@ -246,11 +253,12 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
       cancel() { saving.delete(f.id); }
     };
   }
-  function reference(id) {
+  function references(id) {
     const s=typeof id==='string' && getSession(id);
-    return s?.project_id ? recent.get(id,s.project_id) || null : null;
+    return s?.project_id ? recent.all(id,s.project_id) : [];
   }
-  const controller={load,submit,claim,reference};
+  const controller={load,submit,claim,references,reference:id=>references(id)[0] || null,
+    forDesign:(projectId,root)=>byDesign.all(projectId,root)};
   controllers.set(db,controller);
   return controller;
 }

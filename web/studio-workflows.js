@@ -1,6 +1,6 @@
 import { api, escapeHtml as esc, isInteracting, coalesce } from './common.js';
 import { sessionIndicator } from './session-indicator.js';
-import { navigate, openWorkflowDraft } from './navigation.js';
+import { navigate, openWorkflowDraft, designURL } from './navigation.js';
 import { requestStory } from './story-request.js';
 import { reportPreview } from './studio-review.js';
 import { fileReferences, isFileReference, localFilePath } from './file-reference.js';
@@ -82,7 +82,7 @@ const sample={
     {id:'n2',name:'Review result',kind:'human',state:'locked',needs:['n0','n1'],waiting:['n0','n1']},
   ]
 };
-export function mountWorkflows(root,{signal,params,project,device,catalog,sessions,launch,showDesign}) {
+export function mountWorkflows(root,{signal,params,project,device,catalog,sessions,launch}) {
   root.innerHTML=`<div class="wf-header"><select data-flow-list aria-label="Workflow"></select>
     <span data-progress></span><button data-create>${icon('plus')}New workflow</button></div>
     <div data-wf-error role="alert"></div>
@@ -215,8 +215,12 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
     if (root.hidden || !projectId || projectId!==project() || q('dialog[open]')) return;
     const token=epoch;
     try {
-      const [d,r]=await Promise.all([api(url('designs'),{signal}),api('api/studio/runs',{signal})]);
+      const [d,r]=await Promise.all([api(url('designs',focusDesign?{id:focusDesign}:{}),{signal}),api('api/studio/runs',{signal})]);
       if(!valid(token))return;
+      if(focusDesign && !d.versions.some(v=>v.id===focusDesign)){
+        if(d.design?.id!==focusDesign)throw Error('Reopen this version in its original project.');
+        d.versions.unshift({...d.design,title:d.design.brief.slice(0,80)});
+      }
       editWorkflow(root,{catalog:catalog(),sessions:sessions(),versions:d.versions,runs:r.runs.filter(x=>x.projectId===projectId),
         focusDesign,focusRun,save});
     } catch(e){if(valid(token))setError(e);}
@@ -324,7 +328,7 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
         ${canReturn?'<button data-act="return">Send back</button>':''}
         ${canDraft && canDeliver?'<button data-act="deliver">Submit revision</button>':''}
         ${ss && s.state!=='question'?`<a href="${href(s)}">Open session ${icon('session')}</a>`:''}
-        ${source?`<button data-act="designer">${s.feedback?'Revise in Designer':'Designer'} ${icon('session')}</button>`:''}
+        ${source?`<button data-act="designer">${s.feedback?'Revise in session':'Open design session'} ${icon('session')}</button>`:''}
       </div>
       ${ss?`<small>${esc(ss.id)} ${esc(ss.branch || '')}</small>`:''}
       ${s.needs.length?`<section><h3>Inputs · ${s.needs.length-s.waiting.length}/${s.needs.length}</h3>${s.needs.map(k=>{
@@ -348,10 +352,10 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
         embedded(thumb,d);
       }).catch(()=>{if(!ctrl.signal.aborted)thumb.textContent='Preview unavailable';});
       if(s.kind==='design' && s.feedback){
-        api(url('designs'),{signal:ctrl.signal}).then(data=>{
+        api(url('designs',{thread:f.design.root}),{signal:ctrl.signal}).then(data=>{
           if(ctrl.signal.aborted)return;
           const next=data.versions.filter(v=>v.parent===f.designId);
-          q('[data-revision-options]').innerHTML=next.length?`<select aria-label="Revision" data-replace>${next.map(v=>option(v.id,'v'+v.version+' · '+v.title)).join('')}</select>${primary('replace','Submit for review')}`:'<p>Waiting for a new revision of v'+f.design.version+'.</p>';
+          q('[data-revision-options]').innerHTML=next.length?`<select aria-label="Revision" data-replace>${next.map(v=>option(v.id,'v'+v.version+' · '+v.feedback.slice(0,80))).join('')}</select>${primary('replace','Submit for review')}`:'<p>Waiting for a new revision of v'+f.design.version+'.</p>';
         }).catch(()=>{});
       }
     }
@@ -366,7 +370,7 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
     if(key==='create')return create();
     if(key==='preview')return preview();
     if(key==='session' && s.session)return navigate(href(s));
-    if(key==='designer')return showDesign(f.designId,s.feedback);
+    if(key==='designer')return navigate(designURL(f.design,f.id));
     if(key==='replace')return save({...body,designId:q('[data-replace]').value},'approval');
     if(key==='draft' && s.session) {
       const token=epoch,reference=f.designId?await design():null;

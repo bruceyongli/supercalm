@@ -49,7 +49,7 @@ export function mountSessionResources(container, { request = api, interval = 15_
   const rows = () => {
     if (side?.inert) return [];
     const bounds = viewport?.getBoundingClientRect();
-    return [...container.querySelectorAll('[data-dk-sess]')].filter(el => visible(el, bounds)).slice(0, 80);
+    return [...container.querySelectorAll('[data-dk-sess]')].filter(el => !el.hasAttribute('data-designer') && visible(el, bounds)).slice(0, 80);
   };
   function paint() {
     const preview = side?.querySelector('#rail-session-menu:not([hidden])');

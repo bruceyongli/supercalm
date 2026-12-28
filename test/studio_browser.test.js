@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as tick } from 'node:timers/promises';
 import { studioWorkflows } from '../src/studio_workflows.js';
+import { designerSessions } from '../src/design_threads.js';
 import { studioDesigns } from '../src/studio_designs.js';
 import { createWebAssets } from '../src/web_assets.js';
 import { makeBrief, patchLines } from '../web/studio-review.js';
@@ -37,15 +38,16 @@ try {
     page.setDefaultTimeout(6000);
     const errors=[], launches=[], posts=[], sends=[];
     let changed=false;
-    let versions=[], job=null;
+    let versions=[];
     const actions=[],designLaunches=[];
     const db=new DatabaseSync(':memory:');
-    const getProject=id=>id===projectId?{id,lifecycle:'persistent',path:'/fixture'}:null;
+    const getProject=id=>id===projectId?{id,name:'AIOS',lifecycle:'persistent',path:'/fixture'}:null;
     const actors=sessions.map(s=>({...s,revision:3,category:'review',status:'waiting'}));
     actors.push({...actors[0],id:'s_inspect',title:'Compare both designs'});
     const getSession=id=>actors.find(s=>s.id===id);
     const designs=studioDesigns({db,getProject,getSession,host:async()=>({level:'healthy'}),hermes:async()=>true,
-      generate:async()=>({engine:'hermes',model:'Local Qwen',checks:'All steps visible on mobile.',css:'body{padding:20px}',
+      generate:async({brief,image})=>image ? {engine:'hermes',review:'Check heading spacing.'} :
+        brief!=='Weekly focus · Interactive chart' ? {...sample,engine:'hermes',model:'Local Qwen'} : ({engine:'hermes',model:'Local Qwen',checks:'All steps visible on mobile.',css:'body{padding:20px}',
         html:'<section data-screen="brief"><h2>Weekly focus</h2><button data-go="details">Review draft</button></section><section data-screen="details"><button data-go="brief">Return</button></section>'})});
     const designId=randomUUID();
     designs.submit({projectId,id:designId,action:'create',brief:'Weekly focus · Interactive chart',engine:'hermes'});
@@ -57,7 +59,6 @@ try {
       {kind:'agent',tool:'codex',name:'Compare',task:'Verify delivery',needs:['n0','n1']},
       {kind:'human',name:'Sign off',task:'Check mobile evidence',needs:['n2']}]};
     workflows.submit(plan);
-    const drawings = new Map();
     const sample = {css:'body{padding:16px}section{display:none!important}section.active[data-screen=review]{display:grid!important}', html:'<section data-screen="first"><a href="/bad">url</a><img src="/bad"><button data-go="review" onclick="top.location=1">Open review</button></section><section data-screen="review"><button data-go="first">Go back</button><script>document.body.remove()</script></section>', checks:'No overflow'};
     let leak=false;
     page.on('pageerror',e=>errors.push(e.message));
@@ -76,33 +77,22 @@ try {
           return json(workflows.submit(req.postDataJSON()));
         }catch(error){return route.fulfill({status:error.status||400,json:{error:error.message}});}
       }
-      if(p==='api/studio/designs' && url.searchParams.get('id')===designId) return json(await designs.list(projectId,designId));
-      if (p==='api/studio/designs') {
-        if (req.method()==='GET') {
-          const design=drawings.get(url.searchParams.get('id')) || null;
-          const response={projectId,engines:[{id:'hermes',label:'Hermes ACP',installed:true}],model:'Local Qwen',versions,design,job};
-          job=null;
-          return json(response);
-        }
-        assert.equal(req.headers()['x-aios-studio'],'1');
-        const body=req.postDataJSON(); actions.push(body.action);
-        const {id,action}=body;
-        assert.equal(body.projectId,projectId);
-        if (action==='approve') {
-          const d=drawings.get(id); d.approvedAt=now;
-          return json({design:d});
-        }
-        const parent=drawings.get(body.target);
-        if (action==='review') {
-          assert(body.image.startsWith('data:image/jpeg;base64,'));
-          parent.reviews.push({id,createdAt:now,engine:body.engine,review:'Check heading spacing.'});
-        } else {
-          const d={...sample,projectId,version:versions.length+1,id,engine:body.engine,brief:parent?.brief||body.brief,feedback:body.feedback,createdAt:now,approvedAt:null,reviews:[],parent:parent?.id};
-          drawings.set(id,d); versions.unshift({...d,title:d.brief});
-        }
-        return json({id,action,target:body.target,state:'working',startedAt:now});
+      if(p==='api/studio/designs'){
+        const param=k=>url.searchParams.get(k);
+        try{
+          if(req.method()==='GET'){
+            const result=await designs.list(param('project'),param('id'),param('thread'));
+            if(param('thread'))result.flows=workflows.forDesign(projectId,param('thread'));
+            return json(result);
+          }
+          assert.equal(req.headers()['x-aios-studio'],'1');
+          const body=req.postDataJSON(); actions.push(body.action);
+          assert.equal(body.projectId,projectId);
+          if(body.action==='review')assert(body.image.startsWith('data:image/jpeg;base64,'));
+          return json(designs.submit(body));
+        }catch(e){return route.fulfill({status:400,json:{error:e.message}});}
       }
-      if(p==='api/phone/home')return json({sessions:[...sessions,actors.at(-1)],counts:{}});
+      if(p==='api/phone/home')return json({sessions:[...sessions,actors.at(-1)],designerSessions:designerSessions(db),counts:{}});
       if(p==='api/launch-options')return json({projects:[{id:projectId,name:'AIOS',path:'/fixture'}],executionDevices:[{id:device,label:'Development Mac',online:true,default:true}],tools});
       if(p==='api/studio/capabilities')return json({device,projectId,parallel:true,wiki:true,checkedAt:now,agents:tools.map((t,i)=>({id:t.id,state:i===3?'missing':'installed',version:['0.180.0','2.1.0','1.11.0',null][i],skills:i===0?['accessibility','browser-check']:[],flags:['--model','--resume'],supported:true}))});
       if(p==='api/studio/runs') {
@@ -112,7 +102,7 @@ try {
         if(posts.length===1)return route.abort();
         return json({run:{...run,id:body.id,title:body.task}});
       }
-      if(p==='api/studio/design-session') return json({flow:workflows.reference(url.searchParams.get('session')),design:versions[1] ? {projectId,id:versions[1].id,version:1} : null});
+      if(p==='api/studio/design-session') return json({flow:workflows.reference(url.searchParams.get('session')),design:versions[1] ? {projectId,id:versions[1].id,root:versions[1].root,version:1} : null});
       if(p==='api/session' && req.postDataJSON().studioDesign) {
         assert.equal(req.headers()['x-aios-studio'],'1');
         designLaunches.push(req.postDataJSON());
@@ -234,13 +224,36 @@ try {
       assert.match(await pick('[data-node=n1]').innerText(),/low/);
       await pick('[data-node=n2]').click();assert.equal(await pick('.wf-input').count(),2);
     }
-    await pick('[data-tab-studio=design]').click();
+    assert.equal(await pick('[data-tab-studio=design]').count(),0);
+    const drawer=async()=>{if(!await pick('#dk-sess-plus').isVisible() || await pick('#dk-side').evaluate(el=>el.inert))
+      await pick('body.session-page [data-rail-toggle],body:not(.session-page) #dk-menu-btn').first().click();};
+    await page.goto('http://localhost/aios/studio?project='+projectId+'&design='+designId);
+    await pick('[data-open-review]').waitFor();
+    assert.match(page.url(),new RegExp('session\\?id=d_'+designId));
+    assert.equal(await pick('#term,[data-mode=terminal]').count(),0);
+    assert.equal(await pick('#dk-sessions [data-designer][aria-current]').count(),1);
+    await pick('[data-links]').click();
+    await pick('dialog a[href*="'+plan.id+'"]').click();
+    await pick('[data-node=design]').click();
+    await pick('[data-act=designer]').click();
+    await pick('[data-open-review]').waitFor();
+    await drawer();
+    await pick('#dk-sess-plus').click();
+    await pick('#nl-tool [data-tool=designer]').click();
+    assert(!await pick('#nl-model').isVisible()); assert(!await pick('#nl-device').isVisible());
+    await snapshot('launcher');
+    await pick('#nl-go').click();
     await pick('[data-example]').click();
+    const designSession=new URL(page.url()).searchParams.get('id'),thread=designSession.slice(2);
+    assert.notEqual(thread,designId);
     await snapshot('designer');
+    const storyPane=async()=>{if(!await pick('[data-request]').isVisible())await pick('[data-pane=story]').click();};
     if(width===1440 || width===390) {
       await pick('[data-generate]').click();
       await pick('[data-busy]').waitFor();
       await pick('[data-open-review]').waitFor();
+      versions=(await designs.list(projectId,null,thread)).versions;
+      assert.equal(versions.length,1);
       const canvas=page.frameLocator('[data-current] iframe');
       await canvas.getByText('Open review').click();
       assert.equal(await canvas.locator('section:visible').evaluate(el=>getComputedStyle(el).display),'grid');
@@ -250,6 +263,9 @@ try {
       await pick('[data-width]').click(); await pick('[data-expand]').click();
       await snapshot('canvas');
       await pick('[data-expand]').click();
+      await pick('[data-play]').click();
+      await canvas.getByText('Go back').waitFor();
+      await pick('[data-prev]').click();
       assert.equal(await pick('[data-develop]').count(),0);
       await pick('[data-open-review]').click();
       await pick('[data-approve]').click();
@@ -267,23 +283,79 @@ try {
       assert.equal(designLaunches[0].tool,'claude');
       assert.doesNotMatch(designLaunches[0].task,/onclick|document.body.remove/);
       await pick('#nl-cancel').click(); assert.equal(launches.length,0);
+      await storyPane();
       await pick('[data-request]').fill('Increase the spacing');
+      await drawer(); await pick('[data-sid="d_'+designId+'"]').first().click();
+      await pick('[data-current] iframe').waitFor();
+      await drawer(); await pick('[data-sid="'+designSession+'"]').first().click();
+      await page.waitForURL('**/*id='+designSession+'*');
+      await pick('[data-current] iframe').waitFor();
+      await storyPane();
+      assert.equal(await pick('[data-request]').inputValue(),'Increase the spacing');
       await pick('[data-generate]').click();
       await pick('[data-compare]').click(); await pick('[data-other] iframe').waitFor();
+      versions=(await designs.list(projectId,null,thread)).versions;
       assert.equal(await pick('[data-develop]').count(),0);
       await snapshot('versions');
       await pick('[data-versions]').selectOption(versions[1].id);
+      await pick('[data-open-review]').filter({hasText:'Hand off'}).click();
       await pick('[data-develop]').waitFor();
       if(width===1440){
         const shot={name:'screen.png',mimeType:'image/png',buffer:await page.screenshot()};
-        await pick('.ds-check summary').click();
+        await pick('[data-visual] summary').click();
         for(const file of ['reference','build'])await pick('[data-'+file+']').setInputFiles(shot);
         await pick('[data-review]').click();
+        await pick('[data-busy]').waitFor();
+        await pick('[data-busy]').waitFor({state:'detached'});
+        await pick('[data-open-review]').click();
         await page.getByText('Check heading spacing.').waitFor();
-        assert.deepEqual(actions,['create','approve','revise','review']);
+        assert.deepEqual(actions,['open','create','approve','revise','review']);
       }
+      await pick('dialog [data-dismiss]').click();
+      await pick('[data-edit]').click();
+      await canvas.getByText('Open review').click();
+      assert.equal(await pick('[data-go-to]').inputValue(),'review');
+      await pick('[data-text]').fill('Review now');
+      await canvas.getByText('Review now').waitFor();
+      await pick('[data-undo]').click();
+      await canvas.getByText('Open review').waitFor();
+      await pick('[data-redo]').click();
+      await canvas.getByText('Review now').waitFor();
+      await snapshot('editing');
+      await page.reload();
+      await canvas.getByText('Review now').waitFor();
+      await pick('[data-save]').click();
+      await pick('[data-versions] option').nth(2).waitFor({state:'attached'});
+      const saved=(await designs.list(projectId,null,thread)).design;
+      assert.equal(saved.approvedAt,null); assert.equal(saved.version,3);assert.equal(saved.parent,versions[1].id);
+      assert.match(saved.html,/Review now/);assert.doesNotMatch(saved.html,/onclick|script|data-picked/);
+      await pick('[data-links]').click();
+      await pick('[data-map-design]').click();
+      await pick('[data-wf-design]').waitFor();
+      assert.equal(await pick('[data-wf-design]').inputValue(),saved.id);
+      await pick('dialog [data-dismiss]').click();
+      const make=()=>workflows.submit({...plan,id:randomUUID(),designId:saved.id}).flow;
+      const first=make(),second=make();
+      workflows.submit({projectId,id:first.id,rev:first.rev,step:'approval',action:'return',target:'design',reason:'Change the title'});
+      await page.goto('http://localhost/aios/studio?project='+projectId+'&flow='+first.id+'&step=design');
+      await pick('[data-act=designer]').click();
+      await pick('[data-current] iframe').waitFor();
+      await storyPane();
+      assert.equal(await pick('[data-request]').inputValue(),'Change the title');
+      await pick('[data-generate]').click();
+      await pick('[data-request]').fill('Keep the follow-up draft');
+      await pick('[data-versions] option').nth(3).waitFor({state:'attached'});
+      assert.equal(await pick('[data-request]').inputValue(),'Keep the follow-up draft');
+      await pick('[data-links]').click();
+      assert.equal(await pick('[data-submit-flow]').count(),1);
+      await pick('[data-submit-flow="'+first.id+'"]').click();
+      await pick('[data-node=approval][data-state=decision]').waitFor();
+      assert.equal(workflows.load(projectId,first.id).flow.design.version,4);
+      assert.equal(workflows.load(projectId,second.id).flow.design.version,3);
+      assert.equal(designLaunches.length,1);
       assert(!leak);
     }
+    await page.goto('http://localhost/aios/studio');
     await pick('[data-tab-studio=agents]').click();
     await pick('[data-new=pi]').waitFor(); assert(await pick('[data-new=agy]').isDisabled());
     await pick('.st-agent summary').first().click(); await snapshot('agents');
@@ -318,10 +390,11 @@ try {
     if (versions[1]) {
       await pick('#workspace-add').click();
       await pick('[data-open-design]').click();
+      await pick('[data-open-review]').filter({hasText:'Hand off'}).click();
       await pick('[data-develop]').waitFor();
       assert.equal(await pick('[data-versions]').inputValue(),versions[1].id);
       assert.equal(designLaunches.length,1);
     }
-    await page.close(); db.close(); console.log(`Agent Studio ${width}: workflows, rework, versioned routes, Pi consent, same-ID retry, anchored review and handoff passed`);
+    await page.close(); db.close(); console.log(`Designer sessions and Studio ${width} · workflows, versions, rework, review, Pi consent, same-ID retry and handoff passed`);
   }
 } finally { await browser.close(); await rm(cacheDir,{recursive:true,force:true}); }

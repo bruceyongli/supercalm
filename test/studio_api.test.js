@@ -49,6 +49,18 @@ try {
   assert.equal((await request('studio/designs?project=p_missing')).status,400);
   assert.equal((await request('studio/designs',{id:randomUUID(),projectId,action:'create',engine:'spark',brief:'Sample'},false)).status,400);
   assert.equal((await request('studio/designs',{id:randomUUID(),projectId,action:'approve'})).status,404);
+  const thread=randomUUID();
+  const opening={action:'open',id:thread,projectId};
+  assert.equal((await request('studio/designs',opening,false)).status,400);
+  const opened=await request('studio/designs',opening);
+  assert.equal(opened.data.session.id,'d_'+thread);
+  assert.deepEqual((await request('studio/designs',opening)).data.session,opened.data.session);
+  assert.equal((await request('studio/designs?thread='+thread)).data.design,null);
+  assert.equal((await request('studio/designs?thread='+thread+'&project=wrong')).status,404);
+  const home=(await request('phone/home')).data;
+  assert.equal(home.sessions.length,0);assert.equal(home.designerSessions[0].id,'d_'+thread);
+  assert.equal((await request('projects/'+projectId+'/sessions')).data.sessions[0].id,'d_'+thread);
+  assert.equal(store.listSessions().length,0);
   const task='Check the event-stream restart.';
   const req={id:randomUUID(),device:'local',projectId,tools:['claude','codex','pi'],task};
   assert.equal((await request('studio/runs',req)).status,400);

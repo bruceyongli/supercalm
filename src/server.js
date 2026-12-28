@@ -213,6 +213,7 @@ function broadcast(type, data = {}) {
 bus.on('changed', () => broadcast('changed'));
 bus.on('event', (e) => broadcast('event', e));
 bus.on('session-status', (e) => broadcast('session-status', e));
+bus.on('designer-status', (e) => broadcast('designer-status', e));
 
 // ---------------------------------------------------------------------------
 // state snapshot
