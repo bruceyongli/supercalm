@@ -1,12 +1,7 @@
 /* Agent Studio. The map and inspector share the space left by the fixed shell. */
-.studio.show-workflows { max-width:none; padding:20px clamp(14px,2vw,36px) 18px; --wf-bg:#101619; --wf-surface:#14191d; --wf-border:#2b343a; }
-.studio.show-workflows > header { margin-bottom:12px; }
+.studio.show-workflows { --wf-bg:#101619; --wf-surface:#14191d; --wf-border:#2b343a; }
 .studio.show-workflows > .st-target > [data-device-info] { display:none; }
 .studio.show-workflows > .st-target { float:left; position:relative; z-index:1; }
-.studio.show-workflows > .st-target label { flex:0 0 auto; }
-.studio.show-workflows > .st-target select { width:clamp(103px,10vw,176px); }
-.studio.show-workflows > .st-target label:nth-child(2) select { width:98px; }
-.studio.show-workflows .st-tabs { gap:clamp(13px,1.6vw,24px); margin-inline:clamp(0px,1vw,20px); }
 .studio [data-workflows] { color:#e8edee; font-size:14px; }
 [data-workflows] svg:not([width]) { width:17px; height:17px; flex:none; }
 [data-workflows] button,[data-workflows] a { gap:7px; }
@@ -162,8 +157,6 @@
   .studio .wf-header { gap:9px; }
 }
 @container studio (max-width:910px) {
-  .studio > .st-target label { flex:1 1 200px; }
-  .studio > .st-target { align-items:center; }
   .studio .wf-board { grid-template-columns:1fr; height:auto; grid-template-rows:auto auto auto; }
   .wf-board .wf-stage { height:clamp(380px,50dvh,520px); }
   .wf-board .wf-inspector { grid-area:2/1; border-left:none; border-top:1px solid var(--wf-border); }
@@ -175,13 +168,9 @@
 }
 @container studio (max-width:760px) {
   .studio.show-workflows > .st-target { float:none; }
-  .studio.show-workflows > .st-target label { flex:1 1 160px; max-width:none; }
-  .studio.show-workflows > .st-target label:nth-child(n) select { width:100%; }
   .studio .wf-header { padding:0; margin-top:12px; }
   .studio .wf-header select { max-width:none; }
   .studio .wf-header button { padding-inline:10px; }
-  .studio.show-workflows .st-tabs,.studio .st-tabs { white-space:nowrap; overflow-x:auto; scrollbar-width:none; margin-inline:0; gap:12px; }
-  .studio .st-tabs button { font-size:12.5px; flex:none; }
   .wf-board .wf-legend { left:10px; top:8px; font-size:10.5px; gap:10px; }
   .wf-board .wf-legend span { gap:4px; }
   .wf-board .wf-legend span:before { width:5px; height:5px; }

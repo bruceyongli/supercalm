@@ -36,7 +36,7 @@ export function jumpOrder(sessions, pins) {
   return [...sessions].sort((a, b) => rank(a) - rank(b) || sessionRecencyTimestamp(b) - sessionRecencyTimestamp(a));
 }
 
-const prompts = [
+export const taskPrompts = [
   ['Find root cause', 'Reproduce the issue and trace it to the first failing step. Report the evidence, root cause and smallest safe fix. Do not edit files yet.'],
   ['Implement', 'Implement the requested change in this workspace. Preserve unrelated edits, add a focused regression test, run it and summarize the diff. Do not publish or deploy.'],
   ['Review code', 'Review the changes visible in this workspace without editing. List concrete defects by impact with file and line references, and flag missing tests. If no diff is available, ask for the revision to review.'],
@@ -45,7 +45,7 @@ const prompts = [
 ];
 
 // Plain text works across native CLIs without hijacking their own /commands or user-defined snippets.
-export function bindPrompts(select, field, choices = prompts) {
+export function bindPrompts(select, field, choices = taskPrompts) {
   for (const [index, [name]] of choices.entries()) select.add(new Option(name, String(index)));
   select.onchange = () => {
     if (!select.value) return;

@@ -8,7 +8,7 @@ import { workerAuthorized } from './execution_worker.js';
 import { assertStorageSessionAvailable, assertStorageLaunchAvailable } from './storage_maintenance.js';
 import { helperEnabled } from './project_helpers.js';
 import { deviceInventory, localInventory } from './studio_capabilities.js';
-import { createRun, listRuns, getRunBase, recoverTask } from './studio_runs.js';
+import { createRun, listRuns, getRunBase, recoverTask, parallelCodingTools } from './studio_runs.js';
 import { designerProfiles } from './designer_profiles.js';
 import { agentSetup } from './agent_setup.js';
 import { connectCodingAgent } from './agent_runtime.js';
@@ -53,10 +53,9 @@ if (EXECUTION_NODE === 'local') {
     const mismatch = !!pinned && device !== pinned;
     const parallel = !mismatch && (!project.execution_node || project.execution_node === EXECUTION_NODE || !!project.launch_node);
     return { ...data, projectId: project.id, wiki: helperEnabled(project.id, 'wiki'), pinned, parallel,
-      agents: data.agents.map(agent => ({ ...agent, supported: !mismatch && (target.local || ['codex','claude','pi'].includes(agent.id)) })) };
+      agents: data.agents.map(agent => ({ ...agent, parallel:parallelCodingTools.includes(agent.id),
+        supported: !mismatch && (target.local || ['codex','claude','pi'].includes(agent.id)) })) };
   }));
-  route('GET', '/api/studio/runs', handle(() => ({ runs: listRuns() })));
-  route('GET', '/api/studio/runs/:id/draft', handle((_req, { id }) => recoverTask(id)));
   const profiles=designerProfiles(db);
   const setup=req=>agentSetup({profiles,authorize:()=>authorizeDeviceSetup(req),
     device:id=>{
@@ -91,7 +90,9 @@ if (EXECUTION_NODE === 'local') {
     return request;
   }
   route('POST', '/api/studio/designs', handle(async req => designs.submit(await studioRequest(req,4900000))));
-  route('POST', '/api/studio/runs', handle(async req => ({run:await createRun(await studioRequest(req, 100000))})));
+  route('GET', '/api/studio/runs', handle(() => ({ runs: listRuns(designs) })));
+  route('GET', '/api/studio/runs/:id/draft', handle((_req, { id }) => recoverTask(id)));
+  route('POST', '/api/studio/runs', handle(async req => ({run:await createRun(await studioRequest(req, 100000), designs)})));
 }
 route('GET', '/api/session/:id/changes', handle(async (_req, { id }) => {
   assertExecutionAvailable(id); assertStorageSessionAvailable(id);

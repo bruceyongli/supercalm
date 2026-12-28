@@ -221,7 +221,10 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
         if(d.design?.id!==focusDesign)throw Error('Reopen this version in its original project.');
         d.versions.unshift({...d.design,title:d.design.brief.slice(0,80)});
       }
-      editWorkflow(root,{catalog:catalog(),sessions:sessions(),versions:d.versions,runs:r.runs.filter(x=>x.projectId===projectId),
+      // A canvas enters a workflow as one selected design version. Only
+      // coding runs can be imported directly as a set of worktree steps.
+      editWorkflow(root,{catalog:catalog(),sessions:sessions(),versions:d.versions,
+        runs:r.runs.filter(x=>x.projectId===projectId && x.lanes.every(l=>l.tool!=='designer')),
         focusDesign,focusRun,save});
     } catch(e){if(valid(token))setError(e);}
   }

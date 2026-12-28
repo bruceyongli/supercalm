@@ -242,5 +242,21 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
     if (!s?.project_id || getProject(s.project_id)?.lifecycle !== 'persistent') return null;
     return forSession.get(sessionId,s.project_id) || null;
   }
-  return {list, submit, reference};
+  // Run reservations call this immediately before opening the canvases. Check
+  // the whole group first so a removed profile cannot start a partial batch.
+  function checkBatch(engines) {
+    if (queue.length + engines.length > 12) throw invalid('The design queue is full. Wait for a canvas to finish.',409);
+    for (const engine of engines) profiles.resolve(engine);
+  }
+  function runSession(sid,projectId) {
+    const p=getProject(projectId);
+    if (p?.lifecycle!=='persistent' || !sid.startsWith('d_')) return null;
+    try {
+      const t=threads.read(sid.slice(2),projectId);
+      // Keep the original participant and model even if the next revision
+      // of the same canvas is handed to a different designer.
+      return {...threads.entry(t,p),launchEngine:t.launchEngine};
+    } catch (e) { if (e.status===404) return null; throw e; }
+  }
+  return {list, submit, reference, checkBatch, runSession};
 }

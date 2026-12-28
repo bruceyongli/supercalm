@@ -18,6 +18,16 @@ To compare alternatives, select a designer, check **Ask all designers** and ente
 
 Remove a designer from Add agent to hide it from the launcher and future runs. Saved designs, approvals and the shared runtime stay in place. Re-add it to resume work with the same profile or choose another designer explicitly.
 
+## Running one task with multiple agents
+
+In **Agent Studio → Parallel runs**, choose at least two agents under **Coding**, **Design**, or both. Each group has a Select all button. The initial selection is empty. Unavailable agents remain visible with a reason. Use **Add agent** to connect a designer or install a supported CLI without losing the task.
+
+Designers share one brief of up to 3,000 characters and one design model. Each gets an independent Canvas session. The controller queues the designs and generates them one at a time. A design-only run needs a project and works without an online coding device or a Git commit.
+
+Coding agents start on separate branches from the same commit on the selected device. Codex and Claude Code use Ask. Pi needs explicit full-tool consent. Antigravity does not support this launch mode. In a mixed run the coding agents and designers receive the same task and work independently. To implement a specific design, open its canvas, approve a version and use Hand off.
+
+Use **Recent runs** to open each canvas or coding session. If a launch response is lost, retry the same request to check the original sessions. Only runs consisting entirely of coding sessions can be imported as branch steps in Workflows.
+
 ## Setup and maintenance
 
 Find and Add ask the Spark helper to match catalog entries and plan supported operations. The helper receives the search text or selected catalog entries. It receives no project files or CLI login data. The server validates the plan against the exact selection and known operations. If the helper is unavailable or its plan fails validation, the dialog reports use of the built-in catalog. Only Add can provision tools. No model-generated commands are executed.

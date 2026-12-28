@@ -769,6 +769,11 @@ export function getLaunchOptions({ refresh = false } = {}) {
     .catch(() => refresh ? null : stateCache).finally(() => { launchOptionsPromise = null; });
   return launchOptionsPromise;
 }
+export function updateLaunchDesigners(next) {
+  if (stateCache) stateCache.designers=next;
+  launchOptionsAt=0;
+  window.dispatchEvent(new CustomEvent('aios:designers-changed',{detail:next}));
+}
 export async function openLaunch(opts = {}) {
   document.body.classList.remove('dk-drawer'); // launched from the phone drawer: close it so the modal isn't buried under it
   document.getElementById('dk-launch')?.remove();
@@ -983,9 +988,8 @@ export async function openLaunch(opts = {}) {
     onChange(next){
       if(!m.isConnected)return;
       if(JSON.stringify(designers)===JSON.stringify(next))return;
-      stateCache.designers=next;launchOptionsAt=0;
       drawAgents(next);
-      window.dispatchEvent(new CustomEvent('aios:designers-changed',{detail:next}));
+      updateLaunchDesigners(next);
     },
     onChoose(id,multiple){
       if(!m.isConnected)return;

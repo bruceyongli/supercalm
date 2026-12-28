@@ -21,7 +21,7 @@
 #nl-canvas small { width:100%; line-height:1.45; font:12px/1.45 system-ui }
 #nl-canvas small:empty { display:none }
 #nl-canvas input,.agent-setup input { accent-color:#80dfcb }
-#dk-launch .agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw - 26px)); max-width:none; max-height:91dvh; padding:20px; box-sizing:border-box; border:1px solid #34414c; border-radius:18px; background:#11171e; color:#e6edf4; box-shadow:0 24px 100px #0008; font:14px/1.5 system-ui,sans-serif; overscroll-behavior:contain }
+dialog.agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw - 26px)); max-width:none; max-height:91dvh; padding:20px; box-sizing:border-box; border:1px solid #34414c; border-radius:18px; background:#11171e; color:#e6edf4; box-shadow:0 24px 100px #0008; font:14px/1.5 system-ui,sans-serif; overscroll-behavior:contain }
 .agent-setup::backdrop { background:#02060bc9; backdrop-filter:blur(4px) }
 .agent-setup :is(button,select,input) { font:inherit; color:inherit; border:1px solid #303d49; background:#0c1118; border-radius:8px; padding:8px 12px; min-width:0; box-sizing:border-box }
 .agent-setup :is(select,button,input[type=checkbox]) { cursor:pointer }
@@ -69,7 +69,7 @@
   #dk-launch:has([data-role=designer].on) .dk-launch-foot button { padding-inline:8px }
   #dk-launch:has([data-role=designer].on) #nl-gate { order:-1; flex:1 0 100%; max-width:100% }
   #dk-launch:has([data-role=designer].on) #nl-gate:empty { display:none }
-  #dk-launch .agent-setup { padding:14px }
+  dialog.agent-setup { padding:14px }
   .agent-setup .as-roles { gap:10px }
   .agent-setup .as-roles button { font-size:12px }
   .agent-setup .as-card>label { padding:12px 10px; gap:9px }

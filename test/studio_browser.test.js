@@ -38,7 +38,8 @@ try {
   for(const width of [1440,1024,820,390]) {
     const page=await browser.newPage({viewport:{width,height:930},hasTouch:width<900});
     page.setDefaultTimeout(6000);
-    const errors=[], launches=[], posts=[], sends=[];
+    const errors=[], launches=[], posts=[], sends=[], visualPosts=[], visualRuns=[];
+    let unavailable=false;
     let changed=false;
     let versions=[];
     const actions=[],designLaunches=[],opened=[];
@@ -127,11 +128,20 @@ try {
       }
       if(p==='api/phone/home')return json({sessions:[...sessions,actors.at(-1)],designerSessions:designerSessions(db),counts:{}});
       if(p==='api/launch-options')return json({projects:[{id:projectId,name:'AIOS',path:'/fixture'}],executionDevices:[{id:device,label:'Development Mac',online:true,default:true}],tools,designers:profiles.added()});
-      if(p==='api/studio/capabilities')return json({device,projectId,parallel:true,wiki:true,checkedAt:now,agents:tools.map((t,i)=>({id:t.id,state:i===3?'missing':'installed',version:['0.180.0','2.1.0','1.11.0',null][i],skills:i===0?['accessibility','browser-check']:[],flags:['--model','--resume'],supported:true}))});
+      if(p==='api/studio/capabilities')return json({device,projectId,parallel:!unavailable,wiki:true,checkedAt:now,agents:tools.map((t,i)=>({id:t.id,parallel:t.id!=='agy',state:i===3?'missing':'installed',version:['0.180.0','2.1.0','1.11.0',null][i],skills:i===0?['accessibility','browser-check']:[],flags:['--model','--resume'],supported:true}))});
       if(p==='api/studio/runs') {
-        if(req.method()==='GET')return json({runs:[run]});
-        const body=req.postDataJSON(); posts.push(body);
+        if(req.method()==='GET')return json({runs:[...visualRuns,run]});
+        const body=req.postDataJSON();
         assert.equal(req.headers()['x-aios-studio'],'1');
+        if(body.designModel){
+          visualPosts.push(body);
+          const lanes=body.tools.map(id=>({tool:'designer',agentId:id,designModel:body.designModel,
+            sessionId:'d_'+randomUUID(),status:'working',summary:'Queued'}));
+          const record={id:body.id,title:body.task,device:'local',projectId,createdAt:Date.now(),base:'',lanes};
+          visualRuns.unshift(record);
+          return json({run:record});
+        }
+        posts.push(body);
         if(posts.length===1)return route.abort();
         return json({run:{...run,id:body.id,title:body.task}});
       }
@@ -573,6 +583,22 @@ try {
     await page.goto('http://localhost/aios/studio');
     await pick('[data-tab-studio=agents]').click();
     await pick('[data-new=pi]').waitFor(); assert(await pick('[data-new=agy]').isDisabled());
+    // Header, tabs, selectors and page edges stay put even at the former
+    // maximum width and when a short tab no longer needs a scrollbar.
+    for (const size of width===1440 ? [1920,1440] : [width]) {
+      await page.setViewportSize({width:size,height:930});
+      let reference;
+      for (const name of ['flow','agents','runs','flow','agents']) {
+        await pick('[data-tab-studio='+name+']').click();
+        const layout=await page.evaluate(()=>['.studio>header','.st-tabs','[data-tab-studio=runs]','[data-project]','[data-device]'].map(selector=>{
+          const {x,y,width,height}=document.querySelector(selector).getBoundingClientRect();
+          return [x,y,width,height].map(Math.round);
+        }));
+        if(!reference)reference=layout;
+        assert.deepEqual(layout,reference,size+' '+name+' moved the Studio controls');
+        if(size===1920)assert(layout[0][2]>1536,'use the available wide layout');
+      }
+    }
     assert.equal(await pick('[data-designer-id]').count(),3);
     assert.deepEqual(await pick('[data-agent-setup] h2').allTextContents(),['Design','Coding']);
     await pick('[data-designer-id=impeccable]').click();
@@ -591,12 +617,62 @@ try {
     assert.equal(launches[0].autonomy,'full'); assert.equal(launches[0].tool,'pi');
     await pick('#nl-cancel').click();
     await pick('[data-tab-studio=runs]').click(); await pick('[data-lane=s_codex]').waitFor();
+    assert.equal(await pick('[data-choice]').count(),7);
+    assert.equal(await pick('[data-choice]:checked').count(),0);
+    assert(await pick('[data-choice][value=agy]').isDisabled());
     await pick('[data-task]').fill('Keep the draft across a network outage. Verify reconnect and compare the results.');
+    await pick('[data-run-add]').click();
+    await pick('dialog.agent-setup .as-card').first().waitFor();
+    assert.equal(await pick('#dk-launch').count(),0);
+    await pick('dialog.agent-setup [data-id=opendesign] [data-remove]').click();
+    await pick('dialog.agent-setup [data-id=opendesign] [data-remove]').click();
+    await pick('dialog.agent-setup input[value=opendesign]').check();
+    assert(await pick('[data-choice][value=opendesign]').isDisabled());
+    await pick('dialog.agent-setup [data-add]').click();
+    await pick('dialog.agent-setup [data-add]').filter({hasText:'Back to parallel run'}).click();
+    await pick('dialog.agent-setup').waitFor({state:'detached'});
+    assert(await pick('[data-choice][value=opendesign]').isEnabled());
+    assert.match(await pick('[data-task]').inputValue(),/Keep the draft/);
+    assert.equal(posts.length,0);
+    await pick('[data-choice][value=codex]').check();
+    await pick('[data-choice][value=claude]').check();
     await pick('[data-choice][value=pi]').check(); assert(await pick('[data-start]').isDisabled());
     await pick('[data-pi-check] input').check(); await snapshot('runs');
     await pick('[data-start]').click(); await page.getByText('Retry same request',{exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('[data-outcome]').textContent.includes('Run recorded'));
     assert.equal(posts.length,2); assert.deepEqual(posts[0],posts[1]); assert.equal(posts[1].piFull,true);
+    await pick('[data-group=coding] [data-select-group]').click();
+    assert.equal(await pick('[data-choice]:checked').count(),0);
+    assert(await pick('[data-pi-check]').isHidden());
+    if(width===1024){
+      unavailable=true;
+      await pick('[data-refresh]').click();
+      await pick('[data-load]').filter({hasText:'Parallel coding'}).waitFor();
+      assert(await pick('[data-choice][value=codex]').isDisabled());
+    }
+    await pick('[data-group=design] [data-select-group]').click();
+    await pick('[data-run-model]').selectOption('astra');
+    await pick('[data-task]').fill('x'.repeat(3001));
+    assert(await pick('[data-start]').isDisabled());
+    await pick('[data-task]').fill('Design an interactive weekly focus chart. Show the full week and let me open a day to review its sessions.');
+    assert(await pick('[data-start]').isEnabled());
+    if(width!==1024){
+      await pick('[data-choice][value=codex]').check();
+      assert.equal(await pick('[data-start]').innerText(),'Start 4 agents');
+      await pick('[data-choice][value=codex]').uncheck();
+    }
+    await snapshot('design-run');
+    await pick('[data-start]').click();
+    await pick('[data-lane^=d_]').first().waitFor();
+    assert.equal(visualPosts.length,1);
+    assert.equal(visualPosts[0].device,undefined);
+    assert.deepEqual(visualPosts[0].tools,designers.map(d=>d.id));
+    assert.equal(visualPosts[0].designModel,'astra');
+    assert.equal(await pick('[data-lane^=d_] a').count(),3);
+    assert.equal(await pick('[data-lane^=d_] a').first().innerText(),'Open canvas');
+    assert.equal(await pick('.st-run:has([data-lane^=d_]) [data-map-run]').count(),0,'canvases cannot import as branch steps');
+    assert(await pick('.st-run:has([data-lane=s_codex]) [data-map-run]').count()>0);
+    await pick('[data-lane=s_codex]').first().evaluate(el=>el.closest('details').open=true);
     await pick('[data-lane=s_codex] a').first().click(); await pick('#reply').fill('保留这个草稿');
     const open=async action=>{await pick('#workspace-add').click(); await pick(`[data-studio-action=${action}]`).click();};
     await open('changes'); await pick('.st-line.add').first().click(); await pick('[data-note]').fill('Keep the original buffer if reconnect fails.');

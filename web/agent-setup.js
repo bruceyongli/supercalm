@@ -40,10 +40,10 @@ export function openAgentSetup({host,device,deviceLabel,onChange,onChoose}){
     const count=selected.size;
     const add=q('[data-add]');
     add.disabled=busy||(!count&&!ready.length);
-    add.textContent=busy?'Working…':count?'Add '+count+(count===1?' agent':' agents'):
+    add.textContent=busy?'Working…':count?'Add '+count+(count===1?' agent':' agents'):!onChoose && ready.length?'Back to parallel run':
       allDesignersReady()?'Use all '+ready.length+' designers':ready.length>1?'Back to New session':ready.length?'Use '+ready[0].label:'Add';
     q('[data-back]').textContent=ready.length?'Done':'Back';
-    q('[data-back]').hidden=ready.length>1 && !count && !allDesignersReady();
+    q('[data-back]').hidden=!count && (onChoose ? ready.length>1 && !allDesignersReady() : !!ready.length);
     q('[data-all]').hidden=!available().length;
     q('[data-all]').textContent=available().length===count?'Clear selection':'Select all';
   }
@@ -60,7 +60,7 @@ export function openAgentSetup({host,device,deviceLabel,onChange,onChoose}){
         </label>
         ${error?`<div class="as-error">${esc(error)}</div>`:''}
         ${!saved?'':`<div class="as-config">
-          <button data-use>Use</button>
+          ${onChoose?'<button data-use>Use</button>':''}
           ${role==='designer'?`<label>Model<select aria-label="Default model for ${esc(a.label)}">
             <option value="spark">Spark</option><option value="astra" ${saved.model==='astra'?'selected':''}>Astra 6.3 · medium</option>
           </select></label><button data-remove>${confirmId===a.id?'Confirm removal':'Remove'}</button>`:`<span>CLI ${esc(saved.version)} · ${saved.installed?'Installed':'Verified'}</span>`}
@@ -148,6 +148,7 @@ export function openAgentSetup({host,device,deviceLabel,onChange,onChoose}){
   };
   q('[data-add]').onclick=()=>{
     if(!selected.size && ready.length){
+      if(!onChoose)return close();
       if(allDesignersReady())return use(ready[0].id,true);
       return ready.length===1?use(ready[0].id):close();
     }
@@ -161,7 +162,7 @@ export function openAgentSetup({host,device,deviceLabel,onChange,onChoose}){
       selected=new Set(ids.filter(id=>!ready.some(a=>a.id===id)));
       if(selected.size)notice(ready.length+' ready. Retry the marked agents.',true);
       else notice((result.planned?'':'Used the built-in setup. ')+(result.installedRuntime?'Installed Hermes ACP. ':'')+ready.length+(ready.length===1?' agent is':' agents are')+
-        (role==='designer'?' ready. Keep the defaults or choose a model above.':' verified. Choose model and effort in New session.'));
+        (role==='designer'?' ready. Keep the defaults or choose a model above.':onChoose?' verified. Choose model and effort in New session.':' verified. Select the agents for your run.'));
     });
   };
   dialog.showModal();

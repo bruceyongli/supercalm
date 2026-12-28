@@ -41,6 +41,8 @@ try {
   const caps=await request(`studio/capabilities?project=${projectId}&device=local`);
   assert.equal(caps.status,200); assert.equal(caps.data.projectId,projectId);
   assert.deepEqual(caps.data.agents.filter(a=>a.state==='installed').map(a=>a.id).sort(),['claude','codex','pi']);
+  assert.deepEqual(caps.data.agents.filter(a=>a.parallel).map(a=>a.id).sort(),['claude','codex','pi']);
+  assert.equal(caps.data.agents.find(a=>a.id==='agy').parallel,false);
   assert.equal((await request('studio/capabilities?device=unregistered&project=p_studio')).status,400);
   const designs = await request('studio/designs?project=' + projectId);
   assert.equal(designs.status,200);
@@ -72,6 +74,12 @@ try {
   assert.equal((await request('projects/'+projectId+'/sessions')).data.sessions[0].id,'d_'+thread);
   assert.equal(store.listSessions().length,0);
   const task='Check the event-stream restart.';
+  const batch={id:randomUUID(),projectId,tools:['opendesign','impeccable'],designModel:'spark',task};
+  assert.equal((await request('studio/runs',batch,false)).status,400);
+  assert.equal((await request('studio/runs',batch)).status,409,'only added designers can participate');
+  assert.equal((await request('studio/runs',{...batch,tools:['claude','opendesign'],device:'local'})).status,409);
+  assert.equal((await request('studio/runs')).data.runs.length,0);
+  assert.equal(store.listSessions().length,0,'invalid design selection does not launch a CLI');
   const req={id:randomUUID(),device:'local',projectId,tools:['claude','codex','pi'],task};
   assert.equal((await request('studio/runs',req)).status,400);
   req.piFull=true;
