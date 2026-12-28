@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +25,18 @@ try {
   const store=await import('../src/store.js');
   const {writeManifest}=await import('../src/launch_contract.js');
   const {renderedFileMeta}=await import('../src/file_render.js');
+  const {reportForExport}=await import('../src/report_zip.js');
+  const pages=[];
+  const report={kind:'report',ts:1,reportKey:'saved',body:'Correct report'};
+  const resolvePage=async options=>{
+    assert(!options.full);
+    pages.push(options.cursor);
+    return {events:[options.cursor?report:{...report,reportKey:'different'}],meta:{cursor:'older'}};
+  };
+  assert.equal(await reportForExport(resolvePage,'1','saved'),report.body);
+  assert.deepEqual(pages,[null,'older']);
+  assert.equal(await reportForExport(resolvePage,'2','saved'),null);
+  assert.equal(await reportForExport(async()=>({events:[report,report]}),'1','saved'),null);
   for (const id of ['p_a','p_b']) {
     const path=join(dir,id);
     await mkdir(path);
@@ -61,6 +74,7 @@ try {
   message('s_other',old);
   message('s_from',[`[Report](${old})`,join(current,'private.md'),join(second,'escape.md'),
     join(second,'unshared.md')+'.backup','/invented/session-artifacts/s_owner/demo/page.html'].join('\n'));
+  for(let i=0;i<505;i++)message('s_from','Newer message');
   assert.equal(await (await file(owner,'/old/notes.md','&raw=1')).text(),'project');
   assert.equal((await file(owner,actual)).status,200);
   assert.equal((await file(owner,join(second,'demo/page.html'))).status,200);
@@ -86,6 +100,36 @@ try {
   await writeFile(transcript,JSON.stringify({type:'assistant',message:{content:[{type:'text',text:`[Report](${actual})`}]}})+'\n');
   store.updateSession('s_from',{claude_transcript:transcript});
   assert.equal((await file('s_from',actual)).status,200);
+  // Older handoffs used lists and content receipts instead of literal file writes.
+  message(owner,join(first,'demo/{one.json,two.json}')+'.');
+  for (const name of ['one.json','two.json','three.json']) {
+    const path=join(first,'demo',name);
+    await writeFile(join(current,'demo',name),'{}');
+    message('s_from',path);
+    assert.equal((await file('s_from',path)).status,name==='three.json'?403:200);
+  }
+  const uuid='12345678-1234-1234-1234-123456789abc';
+  const digest=createHash('sha256').update('{"ok":true}').digest('hex');
+  await mkdir(process.env.AIOS_CODEX_SESSIONS_DIR);
+  const receipt=join(process.env.AIOS_CODEX_SESSIONS_DIR,'rollout-sample-'+uuid+'.jsonl');
+  const writeReceipt=exit_code=>writeFile(receipt,JSON.stringify({type:'event_msg',payload:{type:'item_completed',
+    item:{type:'CommandExecution',status:'completed',exit_code,aggregated_output:JSON.stringify({result_sha256:digest})}}})+'\n');
+  store.updateSession(owner,{codex_uuid:uuid});
+  const path=join(first,'demo/result.json');
+  const output=join(current,'demo/result.json');
+  await writeFile(output,'{"ok":true}');
+  message('s_from',path);
+  await writeReceipt(0);
+  assert.equal((await file('s_from',path)).status,403);
+  message('s_other',path+' SHA'+digest);
+  assert.equal((await file('s_from',path)).status,403);
+  store.addMessage('s_from','in','reply',path+' SHA'+digest);
+  await writeReceipt(1);
+  assert.equal((await file('s_from',path)).status,403);
+  await writeReceipt(0);
+  assert.equal((await file('s_from',path)).status,200);
+  await writeFile(output,'{"ok":false}');
+  assert.equal((await file('s_from',path)).status,403);
   store.updateSession(owner,{project_id:'p_b'});
   assert.equal((await file('s_from',actual)).status,403);
   console.log('Shared artifact evidence, two moves, old render links, assets, downloads and denials passed');

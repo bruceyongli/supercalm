@@ -3,7 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { stat, open, writeFile, readdir, mkdir, readFile, realpath } from 'node:fs/promises';
 import { downloadBreadcrumbs } from '../web/file-reference.js';
-import { artifactReference, assistantText, canReference, normalizeSessionFileRequest, relocatedPath } from './artifact_locations.js';
+import { artifactReference, assistantText, canReference, listedSibling, normalizeSessionFileRequest, relocatedPath } from './artifact_locations.js';
 import { withSessionArchiveLock } from './archive_lock.js';
 import { remoteSession, EXECUTION_NODE } from './execution_identity.js';
 import { nodeForSession, executionRequest, assertExecutionAvailable } from './execution_routing.js';
@@ -703,8 +703,9 @@ export async function reportedArtifact(s, path) {
   const ref = artifactReference(path);
   if (!ref?.shareable || !s || s.execution_dormant || remoteSession(s) || s.id === ref.owner) return false;
   const matches = reportedPath(path);
-  if (boundReportMentions(s, matches) || store.recentMessagesFor(s.id, 500)
-    .some(m => m.direction === 'out' && matches(m.text))) return true;
+  if (boundReportMentions(s, matches)) return true;
+  const messages = store.db.prepare("SELECT text FROM messages WHERE session_id=? AND direction='out' AND instr(text,?)>0");
+  for (const {text} of messages.iterate(s.id,ref.owner)) if (matches(text)) return true;
   const key = 'report\0' + s.id + '\0' + (s.codex_uuid || s.claude_transcript) + '\0' + path;
   if (sessionFileGrants.get(key) > Date.now()) return true;
   for (const file of await sessionTranscriptFiles(s)) {
@@ -719,6 +720,50 @@ export async function reportedArtifact(s, path) {
         }
       }
     } catch { /* unreadable history cannot grant a link */ }
+    finally { lines.close(); stream.destroy(); }
+  }
+  return false;
+}
+
+// Legacy scripts sometimes assembled the path at run time. Only recognize a
+// small JSON output when an exact old-path handoff and a successful command
+// in the owner's own native history independently attest to the same bytes.
+// Do not issue a path grant here. Recheck the digest on each access.
+async function verifiedMigrationReceipt(s, target, aliases) {
+  if (!s.codex_uuid || !s.execution_transfer || !aliases.length || !target || !target.endsWith('.json')) return false;
+  const stem = basename(target,'.json');
+  if (!/^[\w-]{1,100}$/.test(stem)) return false;
+  const info = await stat(target).catch(()=>null);
+  if (!info?.isFile() || info.size > 1024*1024) return false;
+  const bytes = await readFile(target).catch(()=>null);
+  if (!bytes) return false;
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  const rows = store.db.prepare(`SELECT m.text FROM sessions s JOIN messages m ON m.session_id=s.id
+    WHERE s.project_id=? AND s.id<>? AND instr(m.text,?)>0`);
+  const digest = new RegExp('^\\s+SHA(?:256)?[ :=]*'+sha+'\\b','i');
+  let handedOff=false;
+  for (const {text} of rows.iterate(s.project_id,s.id,sha)) {
+    handedOff=aliases.some(path=>{
+      const pos=text.indexOf(path);
+      return pos>=0 && (!pos || /[\s(\x60"'<=\[]/.test(text[pos-1])) && digest.test(text.slice(pos+path.length));
+    });
+    if (handedOff) break;
+  }
+  if (!handedOff) return false;
+  for (const file of await sessionTranscriptFiles(s)) {
+    const stream = createReadStream(file,{encoding:'utf8'});
+    const lines = createInterface({input:stream,crlfDelay:Infinity});
+    try {
+      for await (const line of lines) {
+        if (!line.includes(sha)) continue;
+        try {
+          const {type,payload} = JSON.parse(line);
+          const item = payload?.item;
+          if (type==='event_msg' && payload.type==='item_completed' && item?.type==='CommandExecution' &&
+              item.status==='completed' && item.exit_code===0 && JSON.parse(item.aggregated_output)?.[stem+'_sha256']===sha) return true;
+        } catch { /* Only structured command receipts count. */ }
+      }
+    } catch { /* no evidence */ }
     finally { lines.close(); stream.destroy(); }
   }
   return false;
@@ -847,11 +892,11 @@ export async function resolveSessionFile(s, rawRequested, { shared = false } = {
     if (!pathInside(artifacts,requested) || target && target !== expectedStoragePath(requested)) return null;
     const name = relative(artifacts,requested);
     const aliases = locations.filter(m => m.artifacts).map(m => join(m.artifacts,name));
-    const matches = [requested,...aliases].map(reportedPath);
+    const matches = [requested,...aliases].flatMap(path=>[reportedPath(path),listedSibling(path)]);
     const relativeMention = name && artifactMention(name);
     const mention = text => matches.some(test => test(text)) || relativeMention && relativeMention(text);
     if ((target || shared) && !await sessionMentionsFile(s, evidenceRequested, target || requested, mention)
-        && !aliases.some(a => hasApprovedRenderedEntry(s.id,a))) return null;
+        && !aliases.some(a => hasApprovedRenderedEntry(s.id,a)) && !await verifiedMigrationReceipt(s,target,aliases)) return null;
     return {target:target || requested,displayPath:requested,scope:'session-artifact',
       ...(requested!==evidenceRequested && {relocatedFrom:evidenceRequested})};
   }

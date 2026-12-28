@@ -18,6 +18,24 @@ const safeName = name => name && !/[\\:\x00-\x1f]/.test(name) && Buffer.byteLeng
   name.split('/').every(part => part && !part.startsWith('.') && !/[. ]$/.test(part));
 const tooLarge = () => { throw Object.assign(Error('Report is too large to export as one ZIP.'), { status: 413 }); };
 
+// The requested report may be just one round behind the most recent one.
+// Never materialize a multi-GB transcript to locate it. Keep the native
+// cursor binding and exact report identity used by the displayed Story.
+export async function reportForExport(readPage, ts, key, cancelled=()=>false) {
+  let cursor=null;
+  const seen=new Set();
+  while(!cancelled()){
+    const page=await readPage({rounds:20,cursor});
+    const matches=(page.events || []).filter(e=>e.kind==='report' &&
+      String(e.ts)===ts && (e.reportKey || '')===key);
+    if(matches.length) return matches.length===1 ? matches[0].body || matches[0].text : null;
+    cursor=page.meta?.cursor;
+    if(!cursor || seen.has(cursor))break;
+    seen.add(cursor);
+  }
+  return null;
+}
+
 // Store entries with data descriptors. Stream media with backpressure, retaining
 // only names and offsets for the central directory. Limits keep us within ZIP32.
 async function* zip(entries) {

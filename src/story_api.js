@@ -12,7 +12,7 @@ import { piStoryFile, piStory } from './pi_adapter.js';
 import { readStoryPage, readStoryImage, statStoryFile as stat } from './story_reader.js';
 import { snapshot, resolveSessionFile } from './sessions.js';
 import { renderedTypes } from './file_render.js';
-import { sendReportZip } from './report_zip.js';
+import { reportForExport, sendReportZip } from './report_zip.js';
 import { continuationCodexSessions, localResume } from './storage_continuation.js';
 import { pickRolloutByUuid, codexRolloutFiles } from './codex_rollouts.js';
 import { bindCodexLaunchTranscript } from './codex_transcript_binding.js';
@@ -353,11 +353,8 @@ route('GET', '/api/session/:id/report.zip', async (req, res, { id }, url) => {
   const ts = url.searchParams.get('ts'), key = url.searchParams.get('key') || '';
   if (!session || !ts) return json(res, 404, { error: 'Report not found' });
   try {
-    const find = page => (page.events || []).filter(e => e.kind === 'report' &&
-      String(e.ts) === ts && (e.reportKey || '') === key);
-    let matches = find(await storyFor(id));
-    if (!matches.length) matches = find(await storyFor(id, { full: true }));
-    const story = matches.length === 1 && (matches[0].body || matches[0].text);
+    const story = await reportForExport(options=>storyFor(id,options), ts, key, ()=>res.destroyed);
+    if (res.destroyed) return;
     if (!story) return json(res, 404, { error: 'Report not found. Refresh Story and retry.' });
     await sendReportZip(res, { session, story, resolveFile: resolveSessionFile, types: renderedTypes });
   } catch (error) {

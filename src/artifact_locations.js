@@ -33,6 +33,24 @@ export function canReference(from, owner) {
   return !!from?.project_id && from.project_id === owner?.project_id && !from.execution_dormant && !owner.execution_dormant;
 }
 
+// Some release reports spell sibling files as /root/{one.json,two.json}.
+// Match literal leaf names only. No shell evaluation, globbing or ranges.
+export function listedSibling(path) {
+  const slash = path.lastIndexOf('/');
+  const prefix = path.slice(0,slash+1)+'{', leaf = path.slice(slash+1);
+  return text => {
+    if (typeof text !== 'string' || !text.includes(leaf)) return false;
+    let at = text.indexOf(prefix);
+    while (at >= 0) {
+      const group = text.slice(at+prefix.length,at+prefix.length+1024)
+        .match(/^([\w.-]+(?:,[\w.-]+)+)\}(?=$|[\s\\"'\x60)\]}>?,;:#]|\.(?:\s|$))/);
+      if ((!at || /[\s(\x60"'<=\[]/.test(text[at-1])) && group?.[1].split(',').includes(leaf)) return true;
+      at = text.indexOf(prefix,at+1);
+    }
+    return false;
+  };
+}
+
 // Keep only source identities across hops. Never reuse a previous device's
 // destination, or an alias belonging to a different session.
 export function previousLocations(spec, target, artifactTarget) {
