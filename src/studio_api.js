@@ -10,6 +10,7 @@ import { helperEnabled } from './project_helpers.js';
 import { deviceInventory, localInventory } from './studio_capabilities.js';
 import { createRun, listRuns, getRunBase, recoverTask } from './studio_runs.js';
 import { studioDesigns } from './studio_designs.js';
+import { studioWorkflows } from './studio_workflows.js';
 import { sessionChanges } from './studio_changes.js';
 
 const invalid = message => migrationError(message, 'studio-request', 400);
@@ -18,7 +19,7 @@ const handle = fn => async (req, res, params, url) => {
     if (EXECUTION_NODE !== 'local' && !await workerAuthorized(req)) throw migrationError('Controller authentication required.', 'execution-auth', 403);
     json(res, 200, await fn(req, params, url));
   } catch (error) {
-    const publicCodes = ['studio-request','studio-design','review-unavailable','invalid-studio-run','studio-run-conflict','agent-unavailable','execution-auth','execution-device-offline'];
+    const publicCodes = ['studio-request','studio-design','studio-workflow','review-unavailable','invalid-studio-run','studio-run-conflict','agent-unavailable','execution-auth','execution-device-offline'];
     const known = publicCodes.includes(error.code);
     json(res, error.status || 503, { code: known ? error.code : 'studio-unavailable',
       error: known ? error.message : 'Cannot verify the project or device. Check its connection, repository and storage, then retry.' });
@@ -42,8 +43,12 @@ if (EXECUTION_NODE === 'local') {
   route('GET', '/api/studio/runs', handle(() => ({ runs: listRuns() })));
   route('GET', '/api/studio/runs/:id/draft', handle((_req, { id }) => recoverTask(id)));
   const designs = studioDesigns({db, getProject, getSession});
+  const flows = studioWorkflows({db, getProject, getSession, designs});
   route('GET', '/api/studio/design-session', handle((_req, _params, url) =>
-    ({design:designs.reference(url.searchParams.get('session'))})));
+    ({design:designs.reference(url.searchParams.get('session')),flow:flows.reference(url.searchParams.get('session'))})));
+  route('GET', '/api/studio/workflows', handle((_req, _params, url) =>
+    flows.load(url.searchParams.get('project'), url.searchParams.get('id'))));
+  route('POST', '/api/studio/workflows', handle(async req => flows.submit(await studioRequest(req, 300000))));
   route('GET', '/api/studio/designs', handle((_req, _params, url) =>
     designs.list(url.searchParams.get('project'), url.searchParams.get('id'))));
   async function studioRequest(req, limit) {

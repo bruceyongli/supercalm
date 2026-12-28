@@ -20,9 +20,13 @@ export function patchLines(patch) {
 
 // Only operator requests and agent-authored reports/checks are eligible for an editable brief. No
 // terminal tail, tool stdout, attachments, ambient prompts, login URLs or automatic instructions.
+export function reportPreview(value, max = 16000) {
+  return String(value || '').slice(0, max).replace(/-----BEGIN [^-\n]*PRIVATE KEY[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi, '[redacted]')
+    .split('\n').filter(line => !/(?:password|credential|\bsecret|token\b|api[-_ ]?key|authorization|cookie|\bbearer\b|gh[pousr]_|sk-[\w-]{12}|https?:\/\/\S+[?@]|\.env\b|[A-Za-z0-9+/]{64,})/i.test(line))
+    .join('\n').trim();
+}
 function excerpt(value, max = 700) {
-  return String(value || '').slice(0, 6000).replace(/-----BEGIN [^-\n]*PRIVATE KEY[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi, '[redacted]')
-    .split('\n').filter(line => !/(?:password|credential|\bsecret|token\b|api[-_ ]?key|authorization|cookie|\bbearer\b|gh[pousr]_|sk-[\w-]{12}|https?:\/\/\S+[?@]|\.env\b|\/Users\/|\/home\/|[A-Za-z0-9+/]{64,})/i.test(line))
+  return reportPreview(value,6000).split('\n').filter(line => !/(?:\/Users\/|\/home\/)/i.test(line))
     .join('\n').trim().slice(0, max);
 }
 export function makeBrief(session, story, changes) {

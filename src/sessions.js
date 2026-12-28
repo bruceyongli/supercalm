@@ -3781,20 +3781,23 @@ route('POST', '/api/session', async (req, res) => {
   if (b.studioProject && (!project || project.lifecycle !== 'persistent' || b.studioProject !== project.id)) {
     return json(res, 409, { error: 'The selected project is no longer available.' });
   }
-  let linkDesign;
-  if (b.studioDesign != null) {
+  let linkDesign, flowClaim;
+  if (b.studioDesign != null || b.studioFlow != null) {
     if (EXECUTION_NODE !== 'local' || !b.studioProject || req.headers['x-aios-studio'] !== '1' ||
         ['cross-site','same-site'].includes(req.headers['sec-fetch-site'])) {
-      return json(res, 400, {error:'Open the design handoff in Agent Studio.'});
+      return json(res, 400, {error:'Open the handoff in Agent Studio.'});
     }
+  }
+  if (b.studioDesign != null) {
     const {prepareDesignHandoff} = await import('./studio_designs.js');
     try { linkDesign = prepareDesignHandoff(store.db, project.id, b.studioDesign); }
     catch { return json(res, 409, {error:'Choose an approved design in this project.'}); }
   }
   function launched(s) {
-    if (!linkDesign) return json(res, 202, decorate(s));
-    const designLinked = linkDesign(s);
-    return json(res, 202, {...decorate(s), designLinked});
+    if (!linkDesign && !flowClaim) return json(res, 202, decorate(s));
+    const designLinked = linkDesign?.(s);
+    const workflowLinked = flowClaim?.finish(s);
+    return json(res, 202, {...decorate(s), designLinked, workflowLinked});
   }
   if (!project && b.path) {
     let prepared;
@@ -3846,6 +3849,10 @@ route('POST', '/api/session', async (req, res) => {
       const { requireTools } = await import('./studio_capabilities.js');
       await requireTools(device, ['pi']);
     }
+    if (b.studioFlow != null) {
+      const {claimWorkflowLaunch}=await import('./studio_workflows.js');
+      flowClaim=claimWorkflowLaunch(store.db,project.id,b,settings);
+    }
     if (device !== EXECUTION_NODE) {
       const { queueExecutionLaunch } = await import('./execution_nodes.js');
       const s = await queueExecutionLaunch(device, { project, tool, task: b.task ? String(b.task) : null,
@@ -3858,7 +3865,7 @@ route('POST', '/api/session', async (req, res) => {
   } catch (e) {
     if (createdTemporaryProject) await cleanupTemporaryProject(createdTemporaryProject.id).catch(() => {});
     json(res, e.status || (e.code === 'disk-space-critical' ? 507 : 400), { error: String(e.message || e), ...(e.code ? { code: e.code } : {}) });
-  }
+  } finally { flowClaim?.cancel(); }
 });
 
 // Manual re-auth recovery (for logins Supercalm can't see, e.g. on the proxy dashboard or a terminal):

@@ -11,3 +11,15 @@ export function navigate(href, opts) {
   if (handler) return handler(href, opts);
   location.href = href;
 }
+
+// One user-requested draft. No message text in URLs or persistent routing state.
+let workflowDraft;
+export function openWorkflowDraft(id, text) {
+  workflowDraft = {id,text};
+  navigate('session?' + new URLSearchParams({id,inspectWork:'workflow'}));
+}
+export function takeWorkflowDraft(id) {
+  const pending = workflowDraft;
+  workflowDraft = null;
+  return pending?.id === id ? pending.text : '';
+}

@@ -100,6 +100,25 @@ try {
   assert.equal((await request('studio/design-session?session='+rows[0].id)).data.design,null);
   for(let i=0;i<150 && store.getSession(hand.data.id).status==='starting';i++) await new Promise(r=>setTimeout(r,100));
   assert.equal(store.getSession(hand.data.id).autonomy,'ask');
+  const flowId=randomUUID();
+  const newWorkflow={action:'create',id:flowId,projectId,title:'Review design delivery',designId,steps:[
+    {kind:'agent',tool:'codex',name:'Build',needs:['approval'],task:'Build the approved version.'},
+    {kind:'agent',tool:'claude',name:'Verify',needs:['n0'],task:'Check the result.'}
+  ]};
+  assert.equal((await request('studio/workflows',newWorkflow,false)).status,400);
+  assert.equal((await request('studio/workflows',newWorkflow)).data.flow.steps[2].state,'ready');
+  const fromFlow={...handoff,studioFlow:{id:flowId,step:'n0',rev:1}};
+  assert.equal((await request('session',{...fromFlow,studioDesign:null})).status,409);
+  assert.equal((await request('session',{...fromFlow,tool:'claude',studioFlow:{...fromFlow.studioFlow,step:'n1'}})).status,409);
+  const built=await request('session',fromFlow);
+  assert.equal(built.status,202);assert.equal(built.data.workflowLinked,true);assert.equal(built.data.designLinked,true);
+  assert.equal((await request('session',fromFlow)).status,409);
+  assert.equal((await request('studio/design-session?session='+built.data.id)).data.flow.id,flowId);
+  const mapped=await request('studio/workflows?project='+projectId+'&id='+flowId);
+  assert.equal(mapped.data.flow.steps[2].sid,built.data.id);
+  assert.equal(mapped.data.flow.steps[3].state,'locked');
+  assert.equal(store.listSessions().length,5);
+  for(let i=0;i<150 && store.getSession(built.data.id).status==='starting';i++) await new Promise(r=>setTimeout(r,100));
   console.log('studio_api: 3 isolated checkouts, one base, explicit permissions, scoped diff, replay and no real agents passed');
 } finally { db?.close(); await rm(dir,{force:true,recursive:true}); }
 process.exit(0);

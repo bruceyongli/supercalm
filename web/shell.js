@@ -930,6 +930,21 @@ export async function openLaunch(opts = {}) {
       q('#nl-task').value = handoff;
       q('#nl-example').hidden = true;
     }
+    if (opts.workflow) {
+      for (const [key, selector] of [['model','#nl-model'],['effort','#nl-effort']]) {
+        const value = opts.workflow[key];
+        if (!value) continue;
+        const input = q(selector);
+        if (![...input.options].some(o => o.value === value)) {
+          q('#nl-gate').textContent = 'This step’s configuration is unavailable on the selected device.';
+          q('#nl-go').disabled = true;
+          break;
+        }
+        input.value = value;
+        input.disabled = true;
+        if (key === 'model') fillEfforts({reset:true});
+      }
+    }
   }
   q('#nl-device').addEventListener('change', () => { q('#nl-pi-full').checked = false; });
   q('#nl-project').addEventListener('change', () => { q('#nl-pi-full').checked = false; });
@@ -974,6 +989,9 @@ export async function openLaunch(opts = {}) {
     if (!devices.some(d => d.online && d.id === q('#nl-device').value)) {
       q('#nl-gate').textContent = 'Choose an available device.'; q('#nl-device').focus(); return;
     }
+    if (opts.workflow?.effort && q('#nl-effort').value !== opts.workflow.effort) {
+      q('#nl-gate').textContent = 'Choose a model with ' + opts.workflow.effort + ' effort for this step.'; return;
+    }
     const path = isNew ? q('#nl-path').value.trim() : q('#nl-project').selectedOptions[0]?.dataset.path;
     if (!task || !path) { q('#nl-gate').textContent = !task ? 'a task is required' : 'a path is required for a new project'; return; }
     q('#nl-gate').textContent = '';
@@ -986,6 +1004,10 @@ export async function openLaunch(opts = {}) {
         if (!body.device || opts.tool && (body.device !== opts.device || body.tool !== opts.tool) || isNew || q('#nl-project').value !== opts.projectId) throw Error('Launch target changed. Reopen the session launcher.');
         body.studioProject = opts.projectId;
         if (handoff && opts.designId) body.studioDesign = opts.designId;
+        if (handoff && opts.workflow) {
+          const {id,step,rev} = opts.workflow;
+          body.studioFlow = {id,step,rev};
+        }
         delete body.path;
       }
       if (body.tool === 'pi') {
@@ -1002,9 +1024,10 @@ export async function openLaunch(opts = {}) {
       if (isNew && q('#nl-name').value.trim()) body.name = q('#nl-name').value.trim();
       if (isNew && q('#nl-kb').checked) body.kb = true;
       const headers = { 'content-type': 'application/json' };
-      if (body.studioDesign) headers['x-aios-studio'] = '1';
+      if (body.studioDesign || body.studioFlow) headers['x-aios-studio'] = '1';
       const r = await api('api/session', { method: 'POST', headers, body: JSON.stringify(body) });
       if (r?.id && body.studioDesign && !r.designLinked) toast('Session started. Its design link could not be saved.');
+      if (r?.id && body.studioFlow && !r.workflowLinked) toast('Session started. Link the existing session from the workflow.');
       if (!r?.id) throw new Error(r?.error || 'launch failed');
       if (isNew) {
         launchOptionsAt = 0;

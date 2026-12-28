@@ -56,7 +56,7 @@ function download(design) {
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 }
 
-export function mountDesigner(root, {signal, project, selected, launch, onParallel}) {
+export function mountDesigner(root, {signal, project, selected, launch, onParallel, onWorkflow}) {
   const q = sel => root.querySelector(sel);
   const drafts = new Map();
   const versionURL = () => 'studio?' + new URLSearchParams({project:currentProject,design:id});
@@ -133,6 +133,7 @@ export function mountDesigner(root, {signal, project, selected, launch, onParall
               <div class="ds-sessions">${d.sessions.map(s=>`<a href="session?id=${encodeURIComponent(s.id)}" title="${esc(when(s.createdAt))}">
                 <span>${esc(s.tool)} · ${esc(s.id)}</span><small>${esc(s.status)} ↗</small></a>`).join('')}</div>` : ''}
             <h3>Coding agents</h3><div data-code-tools></div>
+            <button data-map-design>Create workflow</button>
             <button data-parallel>Parallel runs</button>
           </section>
           <details class="ds-check" ${d.reviews.length?'open':''}><summary>Visual review${d.reviews.length?' · '+d.reviews.length:''}</summary>
@@ -167,10 +168,11 @@ export function mountDesigner(root, {signal, project, selected, launch, onParall
     if (work) monitor(data.job);
     else if (data.job?.state === 'failed') fail({message:data.job.error});
     const url = new URL(versionURL(),document.baseURI);
-    if (!d) url.searchParams.delete('design');
+    if (!d) { url.searchParams.delete('design'); url.searchParams.set('tab','design'); }
     if (location.pathname === url.pathname && !root.hidden) history.replaceState(history.state,'',url);
     if (!d) return;
     q('[data-parallel]').onclick = onParallel;
+    q('[data-map-design]').onclick = () => onWorkflow(d.id);
     q('[data-open-review]').onclick = () => {
       const review = q('.ds-description');
       review.open = true;
@@ -294,7 +296,7 @@ export function mountDesigner(root, {signal, project, selected, launch, onParall
     };
     timer = setTimeout(poll,1500);
   }
-  async function load(version) {
+  async function load(version,feedback) {
     const token = ++epoch;
     clearTimeout(timer);
     pending = null;
@@ -311,6 +313,10 @@ export function mountDesigner(root, {signal, project, selected, launch, onParall
       if (choice === undefined && result.versions.length) result = await get(result.versions[0].id);
       if (!alive(token) || result.projectId !== currentProject) return;
       data = result;
+      if (feedback && version && result.design?.id===version) {
+        const key=currentProject+'/'+version;
+        if (!(drafts.get(key)||'').includes(feedback)) drafts.set(key,[drafts.get(key),feedback].filter(Boolean).join('\n\n'));
+      }
       render();
     } catch (e) {
       if (!alive(token)) return;

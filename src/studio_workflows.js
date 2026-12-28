@@ -1,0 +1,256 @@
+// A workflow owns its decisions and the exact outputs handed downstream.
+// Sessions keep their own lifecycle. Waiting, dismissal and exit never imply acceptance.
+import { applyMigrations } from './migrations.js';
+import { migrationError } from './execution_identity.js';
+import { questionProjection } from './codex_question.js';
+import { providerIssue } from '../web/provider-issue.js';
+
+const bad = (message, status=409) => migrationError(message,'studio-workflow',status);
+const uuid = id => typeof id==='string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id);
+function field(value, max, optional=false) {
+  if (optional && value == null) return '';
+  if (typeof value!=='string' || (!optional && !value.trim()) || value.includes('\0') || value.length>max)
+    throw bad('Check the required fields and their length.',400);
+  return value.trim();
+}
+function sessionInfo(s) {
+  const {id,title,status,category,stage,tool,model,effort,execution_node,branch,last_activity,started_at,revision,status_reason} = s;
+  const q = questionProjection(s);
+  return {id,title,status,category,stage,tool,model,effort,execution_node,branch,last_activity,started_at,revision,status_reason,
+    provider_issue:providerIssue(s.provider_issue), pending_input:q.pending_input,
+    question:String(q.question || s.question || '').slice(0,1200), summary:String(s.summary || '').slice(0,1200)};
+}
+function sessionState(s) {
+  if (!s || s.status==='error' || s.provider_issue?.phase==='blocked') return 'blocked';
+  if (s.pending_input || (s.status==='waiting' && (['decision','action'].includes(s.category) || ['awaiting_approval','blocked'].includes(s.stage)))) return 'question';
+  if (['starting','working'].includes(s.status) || s.provider_issue?.phase==='retrying') return 'running';
+  if (s.status==='exited') return 'stopped';
+  return 'waiting';
+}
+function ancestors(steps, step) {
+  const ids = new Set(step.needs);
+  for (let i=steps.length-1;i>=0;i--) if (ids.has(steps[i].id)) for (const prev of steps[i].needs) ids.add(prev);
+  return ids;
+}
+const controllers = new WeakMap();
+export function claimWorkflowLaunch(db, projectId, body, settings) {
+  const service = controllers.get(db);
+  if (!service) throw bad('Workflow service unavailable.',503);
+  return service.claim(projectId,body,settings);
+}
+
+export function studioWorkflows({db,getSession,getProject,designs}) {
+  applyMigrations(db,[{id:'studio.workflows.v1',description:'Project workflow steps and review history',up(db) {
+    db.exec(`CREATE TABLE studio_workflows (
+      id TEXT PRIMARY KEY, projectId TEXT NOT NULL, title TEXT NOT NULL, rev INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL, data TEXT NOT NULL
+    );
+    CREATE INDEX studio_workflow_project ON studio_workflows(projectId,updatedAt DESC);
+    CREATE TABLE studio_workflow_sessions (
+      flow TEXT NOT NULL REFERENCES studio_workflows(id), step TEXT NOT NULL, sid TEXT NOT NULL,
+      PRIMARY KEY(flow,step), UNIQUE(flow,sid)
+    );
+    CREATE INDEX studio_workflow_lookup ON studio_workflow_sessions(sid);`);
+  }}]);
+  const find=db.prepare('SELECT * FROM studio_workflows WHERE id=? AND projectId=?');
+  const list=db.prepare('SELECT id,title,updatedAt FROM studio_workflows WHERE projectId=? ORDER BY updatedAt DESC,rowid DESC');
+  const recent=db.prepare(`SELECT f.id,f.projectId,f.title,l.step FROM studio_workflow_sessions l
+    JOIN studio_workflows f ON f.id=l.flow WHERE sid=? AND f.projectId=? ORDER BY f.updatedAt DESC LIMIT 1`);
+  const pin=db.prepare('INSERT INTO studio_workflow_sessions VALUES (?,?,?)');
+  const unpin=db.prepare('DELETE FROM studio_workflow_sessions WHERE flow=?');
+  const design=db.prepare('SELECT id,root,parent,version,approvedAt,createdAt,brief,design FROM studio_designs WHERE projectId=? AND id=?');
+  const saving=new Set();
+  const project = id => {
+    if (typeof id!=='string' || getProject(id)?.lifecycle!=='persistent') throw bad('Choose a registered project.',404);
+  };
+  function read(projectId,id) {
+    const row=uuid(id) && find.get(id,projectId);
+    if (!row) throw bad('Workflow unavailable in this project.',404);
+    const {data,...head}=row;
+    return {...head,...JSON.parse(data)};
+  }
+  function owned(projectId,sid) {
+    const s=typeof sid==='string' && getSession(sid);
+    return s && s.project_id===projectId ? sessionInfo(s) : null;
+  }
+  function version(projectId,id) {
+    const row=uuid(id) && design.get(projectId,id);
+    if (!row) throw bad('Design unavailable in this project.');
+    const {design:raw,...v}=row, {checks,engine,model}=JSON.parse(raw);
+    return {...v,checks,engine,model};
+  }
+  function view(flow) {
+    const v=flow.designId ? version(flow.projectId,flow.designId) : null;
+    const done=new Set();
+    const steps=flow.steps.map(s=>{
+      const waiting=s.needs.filter(id=>!done.has(id));
+      const session=s.sid ? owned(flow.projectId,s.sid) : null;
+      let state;
+      if (waiting.length) state='locked';
+      else if (s.completedAt) state='done';
+      else if (s.kind==='human') state='decision';
+      else if (s.kind==='design') state='rework';
+      else if (!s.sid) state='ready';
+      else {
+        state=sessionState(session);
+        if (s.feedback && ['waiting','stopped'].includes(state)) state='rework';
+      }
+      if (state==='done') done.add(s.id);
+      return {...s,session,waiting,state,upstream:[...ancestors(flow.steps,s)]};
+    });
+    return {...flow,steps,design:v};
+  }
+  function load(projectId,id) {
+    project(projectId);
+    const items=list.all(projectId);
+    const selected=id || items[0]?.id;
+    return {projectId,items,flow:selected ? view(read(projectId,selected)) : null};
+  }
+  function store(f) {
+    const {id,projectId,title,rev,steps,designId,history,createdAt}=f;
+    const now=Date.now(), data=JSON.stringify({steps,designId,history:history.slice(-150),createdAt});
+    if (!rev) db.prepare('INSERT INTO studio_workflows VALUES (?,?,?,1,?,?)').run(id,projectId,title,now,data);
+    else if (!db.prepare('UPDATE studio_workflows SET rev=rev+1,updatedAt=?,data=? WHERE id=? AND projectId=? AND rev=?')
+      .run(now,data,id,projectId,rev).changes) throw bad('Workflow changed. Refresh it first.');
+    unpin.run(id);
+    for (const s of steps) if (s.sid) pin.run(id,s.id,s.sid);
+  }
+  function attach(f,s,sid) {
+    const session=owned(f.projectId,sid);
+    if (s.kind!=='agent' || !session || session.tool!==s.tool || f.steps.some(item=>item.sid===sid))
+      throw bad('Choose a different session with the same tool in this project.');
+    if ((s.model && session.model!==s.model) || (s.effort && session.effort!==s.effort))
+      throw bad('The session configuration does not match this step.');
+    s.sid=sid;
+  }
+  function create({id,projectId,title,designId,steps}) {
+    if (!uuid(id) || !Array.isArray(steps) || !steps.length || steps.length>20) throw bad('Choose 1–20 steps and a workflow ID.',400);
+    if (find.get(id,projectId)) throw bad('This workflow already exists. Refresh to open it.');
+    const now=Date.now();
+    const f={id,projectId,title:field(title,100),designId:designId || null,steps:[],createdAt:now,history:[]};
+    if (designId) {
+      const v=version(projectId,designId);
+      f.steps.push({id:'design',name:'Design',kind:'design',needs:[],completedAt:v.createdAt,output:'Prototype v'+v.version},
+        {id:'approval',name:'Design review',kind:'human',needs:['design'],checks:v.checks,task:'Confirm this version before implementation.',
+          ...(v.approvedAt ? {completedAt:v.approvedAt,output:'Approved v'+v.version} : {})});
+    }
+    for (const [i,step] of steps.entries()) {
+      const {name,kind,tool,needs,task,checks,model,effort,sid}=step || {};
+      if (!['agent','human'].includes(kind) || !Array.isArray(needs) || new Set(needs).size!==needs.length ||
+        needs.some(n=>n==='design' || !f.steps.some(s=>s.id===n)) || (designId && !needs.length))
+        throw bad('Choose earlier steps as inputs. Design workflows require design approval.',400);
+      const s={id:'n'+i,name:field(name,50),kind,needs,task:field(task,3000),checks:field(checks,1200,true)};
+      if (kind==='agent') {
+        if (!['codex','claude','pi','agy'].includes(tool)) throw bad('Unknown tool.',400);
+        Object.assign(s,{tool,model:field(model,128,true),effort:field(effort,30,true)});
+      }
+      if (sid) {
+        if (needs.length) throw bad('Link a session only after its inputs are ready.');
+        attach(f,s,sid);
+      }
+      f.steps.push(s);
+    }
+    f.history.push({type:'created',at:now});
+    return f;
+  }
+  function current({projectId,id,rev,step}) {
+    const f=read(projectId,id);
+    if (f.rev!==rev || saving.has(id)) throw bad('Workflow changed or a launch is in progress. Refresh first.');
+    const s=f.steps.find(n=>n.id===step);
+    if (!s) throw bad('Unknown workflow step.',400);
+    const node=view(f).steps.find(n=>n.id===step);
+    if (node.waiting.length) throw bad('Waiting for upstream handoffs.');
+    return {f,s,node};
+  }
+  function update(req) {
+    const {action,target,output,reason,sid,designId}=req;
+    const {f,s,node}=current(req);
+    const at=Date.now(), record={type:action,step:s.id,at};
+    if (action==='approve' && node.state==='decision') {
+      if (s.id==='approval') {
+        if (f.designId!==designId) throw bad('Check the design version before approval.');
+        const d=designs.submit({projectId:f.projectId,id:designId,action:'approve'}).design;
+        s.output='Approved v'+d.version;
+      } else s.output=field(output,2000,true) || 'Approved';
+      s.completedAt=at;
+      record.output=s.output;
+    } else if (action==='link' && node.state==='ready') {
+      attach(f,s,sid); record.sid=sid;
+    } else if (action==='unlink' && s.sid && s.sid===sid && ['blocked','stopped','rework','waiting'].includes(node.state)) {
+      if (node.session?.revision!==req.sessionRevision) throw bad('Session changed. Check its latest status first.');
+      record.sid=s.sid;
+      delete s.sid;
+    } else if (action==='deliver' && s.kind==='agent' && ['waiting','rework','stopped'].includes(node.state)) {
+      if (!node.session || node.session.id!==sid || node.session.revision!==req.sessionRevision)
+        throw bad('Session changed. Check the latest report first.');
+      s.output=field(output,3000);
+      s.completedAt=at;
+      record.output=s.output;
+      delete s.feedback;
+    } else if (action==='return' && node.state!=='done') {
+      const prev=f.steps.find(n=>n.id===target);
+      if (!prev?.completedAt || prev.kind==='human' || !node.upstream.includes(target)) throw bad('Choose a delivered upstream step.');
+      record.target=target;
+      record.reason=field(reason,1800);
+      const reset=new Set([target]);
+      for (const item of f.steps) {
+        if (item.needs.some(id=>reset.has(id))) reset.add(item.id);
+        if (!reset.has(item.id)) continue;
+        delete item.completedAt;
+        delete item.output;
+        if (item.kind==='agent' && item.sid) item.feedback=item===prev ? record.reason : 'Input changed. Check the new handoff before resubmitting.';
+      }
+      prev.feedback=record.reason;
+      record.affected=[...reset];
+    } else if (action==='replace' && s.kind==='design' && node.state==='rework') {
+      const v=version(f.projectId,designId);
+      if (v.parent!==f.designId) throw bad('Choose a direct revision of this design.');
+      f.designId=v.id;
+      s.completedAt=at; s.output='Prototype v'+v.version;
+      delete s.feedback;
+      f.steps.find(n=>n.id==='approval').checks=v.checks;
+      record.output=s.output;
+    } else throw bad('This action is not available for the current step.');
+    f.history.push(record);
+    return f;
+  }
+  function write(fn) {
+    db.exec('BEGIN IMMEDIATE');
+    try { const f=fn(); store(f); db.exec('COMMIT'); return f.id; }
+    catch (e) { db.exec('ROLLBACK'); throw e; }
+  }
+  function submit(req) {
+    project(req?.projectId);
+    const id=write(()=>req.action==='create' ? create(req) : update(req));
+    return load(req.projectId,id);
+  }
+  function claim(projectId,body,settings) {
+    project(projectId);
+    const {f,s,node}=current({...body.studioFlow,projectId});
+    if (node.state!=='ready' || s.tool!==body.tool || (f.designId || null)!==(body.studioDesign || null) ||
+      (s.model && settings.model!==s.model) || (s.effort && settings.effort!==s.effort))
+      throw bad('Check the step, tool, model and required inputs before launch.');
+    saving.add(f.id);
+    return {
+      finish(session) {
+        try {
+          write(()=>{
+            attach(f,s,session.id);
+            f.history.push({step:s.id,type:'launch',at:Date.now(),sid:s.sid});
+            return f;
+          });
+          return true;
+        } catch { return false; }
+        finally { saving.delete(f.id); }
+      },
+      cancel() { saving.delete(f.id); }
+    };
+  }
+  function reference(id) {
+    const s=typeof id==='string' && getSession(id);
+    return s?.project_id ? recent.get(id,s.project_id) || null : null;
+  }
+  const controller={load,submit,claim,reference};
+  controllers.set(db,controller);
+  return controller;
+}

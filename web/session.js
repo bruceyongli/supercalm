@@ -5,7 +5,7 @@ import { $, api, createPreview, mediaPager, escapeHtml, wireMic, registerSW, isI
 import { initAgentPanel } from './agents/host.js';
 import { getHome, getLaunchOptions, mountShell, openLaunch, pinLabel, togglePin, subscribeSessionEvents, upsertSession } from './shell.js';
 import { bindPrompts } from './workspace-actions.js';
-import { navigate } from './navigation.js';
+import { navigate, takeWorkflowDraft } from './navigation.js';
 import { stopAllPlayback as stopStoryVoice } from './tts-player.js'; // stop report narration on leave/switch (module-singleton audio)
 import { isStaleSessionPatch, mergeSessionPatch } from './session-state.js';
 import { createSessionRequestScope, isSessionAbort } from './session-request-scope.js';
@@ -83,6 +83,7 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
                   <button type="button" data-open-resources role="menuitem">${glyph('pulse')}Resources and helpers</button>
                   <button type="button" data-open-details role="menuitem">${glyph('shield')}Session details</button>
                   <button type="button" data-open-design role="menuitem" hidden>${glyph('draft')}<span></span></button>
+                  <button type="button" data-open-flow role="menuitem" hidden>${glyph('handoff')}Open workflow</button>
                   <details><summary>Session views</summary><span id="workspace-more-views"></span></details>
                 </span>
               </span>
@@ -1137,7 +1138,13 @@ if (workspaceAdd && workspaceMenu) {
     if (checkedDesign) return;
     checkedDesign = true;
     try {
-      const {design} = await api('api/studio/design-session?' + new URLSearchParams({session:id}), {signal:_sig});
+      const {design,flow} = await api('api/studio/design-session?' + new URLSearchParams({session:id}), {signal:_sig});
+      if (!_sig.aborted && flow?.id) {
+        const link = workspaceMenu.querySelector('[data-open-flow]');
+        link.hidden=false;
+        link.title=flow.title;
+        link.onclick=()=>navigate('studio?' + new URLSearchParams({project:flow.projectId,flow:flow.id,step:flow.step}));
+      }
       if (_sig.aborted || !design?.projectId || !design.id) return;
       designLink.querySelector('span').textContent = 'Open approved design v' + design.version;
       designLink.onclick = () => {
@@ -4295,6 +4302,14 @@ try {
   const saved = localStorage.getItem(DRAFT_KEY);
   if (saved && !reply.value) { reply.value = saved; autoExpandReply(); }
 } catch {}
+if (params.get('inspectWork') === 'workflow') {
+  const note = takeWorkflowDraft(id);
+  if (note) {
+    setComposer([reply.value, note].filter(Boolean).join('\n\n'));
+    persistDraft();
+    revealDraft();
+  }
+}
 addEventListener('pagehide', persistDraft, { signal: _sig });
 
 // Rebind only this session's draft. Reuse the original upload receipt, never

@@ -3,6 +3,7 @@ import { api, escapeHtml as esc, fmtAgo } from '../common.js';
 import { getHome, getLaunchOptions, openLaunch, refreshHome, subscribeHome } from '../shell.js';
 import { sessionIndicator } from '../session-indicator.js';
 import { mountDesigner } from '../studio-designer.js';
+import { mountWorkflows } from '../studio-workflows.js';
 import { bindPrompts } from '../workspace-actions.js';
 
 let lifetime;
@@ -19,10 +20,10 @@ export function init(host, params = {}) {
   const alive = () => !ctrl.signal.aborted && lifetime === ctrl;
   host.innerHTML = `<section class="studio st-ui">
     <header class="st-heading"><h1>Agent Studio</h1>
-    <nav class="st-tabs" aria-label="Agent Studio"><button data-tab-studio="design">Designer</button><button data-tab-studio="agents">Capabilities</button><button data-tab-studio="runs">Parallel runs</button></nav><button type="button" data-refresh>Refresh</button></header>
+    <nav class="st-tabs" aria-label="Agent Studio"><button data-tab-studio="flow">Workflows</button><button data-tab-studio="design">Designer</button><button data-tab-studio="agents">Capabilities</button><button data-tab-studio="runs">Parallel runs</button></nav><button type="button" data-refresh>Refresh</button></header>
     <div class="st-target"><label>Project <select data-project></select></label><label><span data-device-label>Run on</span><select data-device></select></label><span data-device-info role="status"></span></div>
     <div data-load role="status">Loading projects…</div>
-    <div data-design hidden></div><div data-agents hidden></div>
+    <div data-workflows hidden></div><div data-design hidden></div><div data-agents hidden></div>
     <section data-runs hidden>
       <div class="st-brief">
         <div class="st-brief-head"><h2>One task, separate branches</h2><select aria-label="Insert task template" data-template><option value="">Insert template…</option></select></div>
@@ -55,9 +56,21 @@ export function init(host, params = {}) {
   const chosen = () => [...root.querySelectorAll('[data-choice]:checked')].map(b => b.value);
   const parallel = () => !q('[data-runs]').hidden;
   const locked = () => busy || !!attempt;
+  const workflows = mountWorkflows(q('[data-workflows]'), {
+    signal:ctrl.signal, params, project:()=>project.value,device:()=>device.value,launch:openLaunch,
+    sessions:()=>getHome().sessions.filter(s=>s.project_id===project.value),
+    catalog:()=>tools.map(t=>({...t,available:inventory?.agents.some(a=>a.id===t.id && a.supported && a.state==='installed'),
+      reason:inventory?'':q('[data-load]').textContent})),
+    showDesign:(id,feedback)=>tab('design',id,feedback),
+  });
+  async function mapWork(designId,runId) {
+    await tab('flow');
+    if(alive()) await workflows.create(designId,runId);
+  }
   const designer = mountDesigner(q('[data-design]'), {
     signal:ctrl.signal, selected:params.design, project:() => project.value,
     onParallel:() => tab('runs'),
+    onWorkflow:id=>mapWork(id),
     launch:(tool, handoff, designId) => openLaunch({projectId:project.value, device:device.value, tool, handoff, designId, signal:ctrl.signal}),
   });
   function syncDesigner() {
@@ -115,9 +128,10 @@ export function init(host, params = {}) {
     q('[data-agents]').replaceChildren(); q('[data-choices]').replaceChildren();
     q('[data-device-info]').textContent = ''; update();
     if (!project.value || !devices.some(d => d.id === device.value && d.online)) {
-      q('[data-load]').textContent = project.value ? 'Select an online device.' : 'Register a project in Projects to see its agents.'; return;
+      q('[data-load]').textContent = project.value ? 'Select an online device.' : 'Register a project in Projects to see its agents.'; workflows.inspect(); return;
     }
     q('[data-load]').textContent = 'Checking installed tools…';
+    workflows.inspect();
     try {
       const data = await api('api/studio/capabilities?' + new URLSearchParams({device:device.value, project:project.value}), {signal:ctrl.signal});
       if (!alive() || epoch !== token) return;
@@ -126,9 +140,11 @@ export function init(host, params = {}) {
       q('[data-device-info]').textContent = 'Checked ' + new Date(data.checkedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
       showAgents(); syncDesigner();
     } catch (error) { if (alive() && epoch === token) q('[data-load]').textContent = error.message || 'Device unavailable. Retry refresh.'; }
+    finally { if (alive() && epoch===token) workflows.inspect(); }
   }
   function live() {
     const index = new Map(getHome().sessions.map(s => [s.id, s]));
+    workflows.live(index);
     for (const lane of root.querySelectorAll('[data-lane]')) {
       const row = index.get(lane.dataset.lane);
       if (!row || row.tool !== lane.dataset.tool) continue;
@@ -143,6 +159,7 @@ export function init(host, params = {}) {
     q('[data-history-note]').textContent = `${related.length} in this project`;
     box.innerHTML = related.map((r, i) => `<details class="st-run" ${r.id === selected || !selected && !i ? 'open' : ''}>
       <summary><strong>${esc(r.title)}</strong><span>${esc(r.device)} / ${esc(fmtAgo(r.createdAt))} ago</span></summary>
+      <button data-map-run="${esc(r.id)}">Create workflow</button>
       <div class="st-base">Base <code title="${esc(r.base)}">${short(r.base)}</code>
         ${r.lanes.some(l => l.error) ? `<button data-recover="${esc(r.id)}">Recover task as draft</button>` : ''}</div>
       <div class="st-lanes">${r.lanes.map(l => {
@@ -152,6 +169,7 @@ export function init(host, params = {}) {
         ${l.error ? `<span class="st-warn">${esc(l.error)}</span>` : ''}
         ${l.sessionId ? `<nav><a href="${link(l.sessionId)}">Session</a><a href="${link(l.sessionId,'changes')}">Changes</a><a href="${link(l.sessionId,'handoff')}">Hand off</a></nav>` : ''}</div>`;
       }).join('')}</div></details>`).join('') || '<p class="st-muted">No parallel runs for this project yet.</p>';
+    for (const button of box.querySelectorAll('[data-map-run]')) button.onclick = ()=>mapWork(null,button.dataset.mapRun);
     for (const button of box.querySelectorAll('[data-recover]')) button.onclick = async () => {
       if (locked() || task.value.trim()) { outcome.textContent = 'Finish or clear your current task first.'; return; }
       const id = button.dataset.recover;
@@ -225,20 +243,24 @@ export function init(host, params = {}) {
       update();
     }
   };
-  function tab(name) {
+  function tab(name,designId,feedback) {
     q('[data-runs]').hidden = name !== 'runs'; q('[data-agents]').hidden = name !== 'agents';
+    q('[data-workflows]').hidden = name !== 'flow';
+    root.classList.toggle('show-workflows',name==='flow');
+    if(name!=='flow') workflows.stop();
     q('[data-design]').hidden = name !== 'design';
-    q('[data-load]').hidden = name === 'design';
+    q('[data-load]').hidden = name === 'design' || name==='flow';
     q('[data-device-label]').textContent = name === 'design' ? 'Code on' : 'Run on';
-    if (name === 'design' && projects.length) designer.load();
+    if (name === 'design' && projects.length) designer.load(designId,feedback);
     for (const b of root.querySelectorAll('[data-tab-studio]')) b.setAttribute('aria-pressed', String(b.dataset.tabStudio === name));
     if (parallel() && projects.length) void historyLoad();
+    if(name==='flow' && projects.length) return workflows.start();
   }
   bindPrompts(q('[data-template]'), task);
   for (const b of root.querySelectorAll('[data-tab-studio]')) b.onclick = () => tab(b.dataset.tabStudio);
   task.oninput = () => { if (!pendingId) outcome.textContent = ''; update(); };
   q('[data-choices]').onchange = pi.onchange = update;
-  project.onchange = () => { pickDevice(); historyView(); designer.load(); void inspect(); };
+  project.onchange = () => { pickDevice(); historyView(); designer.load(); workflows.start(); void inspect(); };
   device.onchange = () => void inspect();
   async function load() {
     const token = ++epoch;
@@ -249,20 +271,26 @@ export function init(host, params = {}) {
     if (!alive() || token !== epoch) return;
     if (!options) { q('[data-load]').hidden = false; q('[data-load]').textContent = 'Cannot load launch options. Try Refresh.'; return; }
     projects = options.projects || []; devices = (options.executionDevices || []).filter(d => d.launchable !== false); tools = options.tools || [];
-    const oldProject = project.value || params.project, oldDevice = device.value;
+    let oldProject = project.value || params.project;
+    if (!oldProject && !q('[data-workflows]').hidden) {
+      try { oldProject=projects.find(p=>p.id===localStorage.getItem('studio.workflow.project'))?.id; }catch{}
+    }
+    const oldDevice = device.value;
     project.innerHTML = projects.map(p => option(p.id,p.name,p.id === oldProject)).join('');
     device.innerHTML = devices.map(d => option(d.id,d.label + (d.online ? '' : ' (offline)'),false,!d.online)).join('');
     if (oldProject && !projects.some(p => p.id === oldProject)) project.selectedIndex = -1;
     if (oldDevice) device.value = devices.some(d => d.id === oldDevice && d.online) ? oldDevice : '';
     else pickDevice();
     designer.load();
+    workflows.start();
     if (parallel()) void historyLoad();
     if (alive() && token === epoch) await inspect();
   }
   q('[data-refresh]').onclick = load;
   const unsubscribe = subscribeHome(live);
   ctrl.signal.addEventListener('abort', unsubscribe, {once:true});
-  tab(params.tab === 'runs' || params.run || pendingId ? 'runs' : params.tab === 'agents' ? 'agents' : 'design');
+  tab(params.flow ? 'flow' : params.tab === 'runs' || params.run || pendingId ? 'runs' : params.tab === 'agents' ? 'agents' :
+    params.design || params.tab==='design' ? 'design' : 'flow');
   void load();
 }
 export function teardown() { lifetime?.abort(); lifetime = null; }

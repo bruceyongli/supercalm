@@ -5,6 +5,11 @@ import { join, extname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { setImmediate as tick } from 'node:timers/promises';
+import { studioWorkflows } from '../src/studio_workflows.js';
+import { studioDesigns } from '../src/studio_designs.js';
 import { createWebAssets } from '../src/web_assets.js';
 import { makeBrief, patchLines } from '../web/studio-review.js';
 const webDir=fileURLToPath(new URL('../web/',import.meta.url)), cacheDir=await mkdtemp(join(tmpdir(),'studio-ui-'));
@@ -34,6 +39,24 @@ try {
     let changed=false;
     let versions=[], job=null;
     const actions=[],designLaunches=[];
+    const db=new DatabaseSync(':memory:');
+    const getProject=id=>id===projectId?{id,lifecycle:'persistent',path:'/fixture'}:null;
+    const actors=sessions.map(s=>({...s,revision:3,category:'review',status:'waiting'}));
+    actors.push({...actors[0],id:'s_inspect',title:'Compare both designs'});
+    const getSession=id=>actors.find(s=>s.id===id);
+    const designs=studioDesigns({db,getProject,getSession,host:async()=>({level:'healthy'}),hermes:async()=>true,
+      generate:async()=>({engine:'hermes',model:'Local Qwen',checks:'All steps visible on mobile.',css:'body{padding:20px}',
+        html:'<section data-screen="brief"><h2>Weekly focus</h2><button data-go="details">Review draft</button></section><section data-screen="details"><button data-go="brief">Return</button></section>'})});
+    const designId=randomUUID();
+    designs.submit({projectId,id:designId,action:'create',brief:'Weekly focus · Interactive chart',engine:'hermes'});
+    await tick();
+    const workflows=studioWorkflows({db,getSession,getProject,designs});
+    const plan={id:randomUUID(),projectId,designId,action:'create',title:'Agent Studio · Design handoff',steps:[
+      {kind:'agent',tool:'codex',name:'Build A',task:'Build the chart',needs:['approval']},
+      {kind:'agent',tool:'claude',name:'Build B',task:'Build the chart',needs:['approval']},
+      {kind:'agent',tool:'codex',name:'Compare',task:'Verify delivery',needs:['n0','n1']},
+      {kind:'human',name:'Sign off',task:'Check mobile evidence',needs:['n2']}]};
+    workflows.submit(plan);
     const drawings = new Map();
     const sample = {css:'body{padding:16px}section{display:none!important}section.active[data-screen=review]{display:grid!important}', html:'<section data-screen="first"><a href="/bad">url</a><img src="/bad"><button data-go="review" onclick="top.location=1">Open review</button></section><section data-screen="review"><button data-go="first">Go back</button><script>document.body.remove()</script></section>', checks:'No overflow'};
     let leak=false;
@@ -46,6 +69,14 @@ try {
       if(url.origin!=='http://localhost'||!url.pathname.startsWith('/aios/'))return route.abort();
       const p=url.pathname.slice(6),json=data=>route.fulfill({json:data});
       if (p==='bad'||url.pathname==='/bad') leak=true;
+      if (p==='api/studio/workflows') {
+        try{
+          if(req.method()==='GET')return json(workflows.load(projectId,url.searchParams.get('id')));
+          assert.equal(req.headers()['x-aios-studio'],'1');
+          return json(workflows.submit(req.postDataJSON()));
+        }catch(error){return route.fulfill({status:error.status||400,json:{error:error.message}});}
+      }
+      if(p==='api/studio/designs' && url.searchParams.get('id')===designId) return json(await designs.list(projectId,designId));
       if (p==='api/studio/designs') {
         if (req.method()==='GET') {
           const design=drawings.get(url.searchParams.get('id')) || null;
@@ -71,7 +102,7 @@ try {
         }
         return json({id,action,target:body.target,state:'working',startedAt:now});
       }
-      if(p==='api/phone/home')return json({sessions,counts:{}});
+      if(p==='api/phone/home')return json({sessions:[...sessions,actors.at(-1)],counts:{}});
       if(p==='api/launch-options')return json({projects:[{id:projectId,name:'AIOS',path:'/fixture'}],executionDevices:[{id:device,label:'Development Mac',online:true,default:true}],tools});
       if(p==='api/studio/capabilities')return json({device,projectId,parallel:true,wiki:true,checkedAt:now,agents:tools.map((t,i)=>({id:t.id,state:i===3?'missing':'installed',version:['0.180.0','2.1.0','1.11.0',null][i],skills:i===0?['accessibility','browser-check']:[],flags:['--model','--resume'],supported:true}))});
       if(p==='api/studio/runs') {
@@ -81,7 +112,7 @@ try {
         if(posts.length===1)return route.abort();
         return json({run:{...run,id:body.id,title:body.task}});
       }
-      if(p==='api/studio/design-session') return json({design:versions[1] ? {projectId,id:versions[1].id,version:1} : null});
+      if(p==='api/studio/design-session') return json({flow:workflows.reference(url.searchParams.get('session')),design:versions[1] ? {projectId,id:versions[1].id,version:1} : null});
       if(p==='api/session' && req.postDataJSON().studioDesign) {
         assert.equal(req.headers()['x-aios-studio'],'1');
         designLaunches.push(req.postDataJSON());
@@ -90,6 +121,7 @@ try {
       if(p==='api/session') {launches.push(req.postDataJSON());return json({error:'Captured in fixture.'});}
       if(p==='api/session/s_codex')return json({...sessions[0],project:{id:projectId,name:'AIOS'},autonomy:'ask',effort:'high',composer_history:[{text:'historical request'}]});
       if(p.endsWith('/changes'))return json(changed?{...changes,head:'e'.repeat(40)}:changes);
+      if(p==='api/session/s_inspect/story')return json({sessionId:'s_inspect',events:[{kind:'report',body:'See /Users/test/review.png\nREWORK n0: Please fix the contrast.'}]});
       if(p.endsWith('/story'))return json(story);
       if(p.endsWith('/agents'))return json({agents:[]});
       if(/\/(type|input|key|answers)$/.test(p))sends.push(p);
@@ -108,6 +140,87 @@ try {
       if(process.env.AIOS_TEST_SCREENSHOTS && [1440,390].includes(width))await page.screenshot({path:join(process.env.AIOS_TEST_SCREENSHOTS,`${name}-${width}.png`),animations:'disabled'});
     };
     await page.goto('http://localhost/aios/studio');
+    await pick('[data-node=approval]').waitFor();
+    assert.equal(await pick('[data-node]').count(),6);
+    assert.equal(await pick('.wf-line').count(),6);
+    assert.equal(await pick('[data-node=approval]').getAttribute('aria-pressed'),'true');
+    const flowShot=async name=>{
+      await page.waitForTimeout(150);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+      if(process.env.AIOS_TEST_SCREENSHOTS)await pick('#view').screenshot({path:join(process.env.AIOS_TEST_SCREENSHOTS,`${name}-${width}.png`),animations:'disabled'});
+    };
+    await flowShot('workflow');
+    if(width===1440 || width===390){
+      await pick('[data-act=preview]').click();
+      const prototype=page.frameLocator('[data-full-preview] iframe');
+      await prototype.getByText('Review draft').click();
+      await prototype.getByText('Return').click();
+      await page.keyboard.press('Escape');
+      await pick('[data-node=n2]').click();
+      assert.match(await pick('.wf-why').innerText(),/Build A.*Build B/);
+      assert.equal(await pick('[data-act=launch]').count(),0);
+      await pick('[data-queue]').click();await pick('.wf-events [data-jump=approval]').click();
+      await pick('[data-act=approve]').click();await pick('dialog button[type=submit]').click();
+      await pick('[data-act=launch]').waitFor();
+      assert.equal(await pick('[data-node=n0]').getAttribute('data-state'),'ready');
+      for(const [step,sid] of [['n0','s_codex'],['n1','s_claude']]){
+        await pick('[data-node='+step+']').click();
+        await pick('[data-act=link]').click();
+        await pick('dialog [data-sid]').selectOption(sid);
+        await pick('dialog button[type=submit]').click();
+        await pick('[data-node='+step+'][data-state=waiting]').waitFor();
+        await pick('[data-node='+step+']').click();
+        await pick('[data-act=deliver]').click();
+        await pick('dialog textarea').fill('Delivered '+step);
+        await pick('dialog button[type=submit]').click();
+        await pick('[data-node='+step+'][data-state=done]').waitFor();
+      }
+      await pick('[data-act=launch]').click();
+      assert.match(await pick('#nl-task').inputValue(),/Delivered n0[\s\S]*Delivered n1/);
+      await pick('#nl-cancel').click();
+      await pick('[data-act=link]').click();
+      await pick('dialog [data-sid]').selectOption('s_inspect');
+      await pick('dialog button[type=submit]').click();
+      await pick('[data-node=n2][data-state=waiting]').waitFor();
+      await pick('[data-suggestion] p').waitFor();
+      assert.match(await pick('[data-story] a').getAttribute('href'),/review.png/);
+      await pick('[data-act=return]').click();
+      assert.equal(await pick('dialog select').inputValue(),'n0');
+      assert.equal(await pick('dialog textarea').inputValue(),'Please fix the contrast.');
+      await pick('dialog button[type=submit]').click();
+      await pick('[data-node=n0][data-state=rework]').waitFor();
+      assert.equal(await pick('[data-node=n1]').getAttribute('data-state'),'done');
+      assert.equal(await pick('[data-node=n2]').getAttribute('data-state'),'locked');
+      await pick('[data-story] .wf-story').waitFor();
+      assert.doesNotMatch(await pick('[data-story]').innerText(),/example-only/);
+      await flowShot('rework');
+      if(width===1440){
+        await pick('[data-node=n0]').dblclick();
+        await pick('#reply').fill('Existing draft.');
+        await pick('#workspace-add').click();await pick('[data-open-flow]').click();
+        await pick('[data-act=draft]').click();
+        await page.waitForFunction(()=>document.querySelector('#reply')?.value.includes('Please fix the contrast.'));
+        assert.match(await pick('#reply').inputValue(),/^Existing draft\./);
+        assert.deepEqual(sends,[]);
+        await pick('#workspace-add').click();await pick('[data-open-flow]').click();
+        await pick('[data-node=n0][data-state=rework]').waitFor();
+      }
+      await pick('.wf-switch [data-mode=history]').click();
+      await pick('.wf-events button').filter({hasText:'Please fix the contrast.'}).click();
+      await pick('[data-scale=plus]').click();await pick('[data-scale=fit]').click();
+      await pick('[data-create]').click();
+      await pick('[data-wf-name]').fill('Same role, different settings');
+      await pick('[data-wf-template]').selectOption('series');
+      await pick('[data-row="0"] [data-prop=task]').fill('Compare screen candidates');
+      await pick('[data-copy]').first().click();
+      await pick('[data-row="1"] [data-prop=effort]').selectOption('low');
+      await flowShot('builder');
+      await pick('dialog button[type=submit]').click();
+      await pick('[data-node=n0][data-state=ready]').waitFor();
+      assert.match(await pick('[data-node=n1]').innerText(),/low/);
+      await pick('[data-node=n2]').click();assert.equal(await pick('.wf-input').count(),2);
+    }
+    await pick('[data-tab-studio=design]').click();
     await pick('[data-example]').click();
     await snapshot('designer');
     if(width===1440 || width===390) {
@@ -195,6 +308,6 @@ try {
       assert.equal(await pick('[data-versions]').inputValue(),versions[1].id);
       assert.equal(designLaunches.length,1);
     }
-    await page.close(); console.log(`Agent Studio ${width}: versioned routes, Pi consent, same-ID retry, anchored review and handoff passed`);
+    await page.close(); db.close(); console.log(`Agent Studio ${width}: workflows, rework, versioned routes, Pi consent, same-ID retry, anchored review and handoff passed`);
   }
 } finally { await browser.close(); await rm(cacheDir,{recursive:true,force:true}); }

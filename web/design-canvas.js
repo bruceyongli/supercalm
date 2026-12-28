@@ -17,6 +17,9 @@ function show(screen) {
   scrollTo(0, 0);
 }
 show(screens[0]);
+if (parent !== window) document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') parent.postMessage('studio:preview-close', '*');
+});
 document.addEventListener('click', e => {
   const button = e.target.closest('button[data-go]');
   if (!button) return;
