@@ -142,7 +142,7 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
     board.hidden=false;
     board.dataset.sample=String(isSample());
     q('[data-progress]').textContent=isSample()?'Preview only':flow.steps.filter(s=>s.state==='done').length+' / '+flow.steps.length+' complete';
-    const queue=active(flow), human=queue.filter(s=>['decision','question'].includes(s.state));
+    const queue=active(flow), human=queue.filter(s=>['decision','question','blocked','rework','stopped'].includes(s.state));
     const next=q('[data-queue]');
     next.hidden=!queue.length || isSample();
     next.innerHTML=human.length?`<b>${human.length}</b> Needs you ${icon('arrow')}`:`<b>${queue.length}</b> Next up ${icon('arrow')}`;

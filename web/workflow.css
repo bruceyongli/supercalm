@@ -43,8 +43,8 @@
 [data-workflows] [data-state="running"],.wf-legend .is-active { --wf-tint:#8fc4ee; }
 [data-workflows] :is([data-state="ready"],[data-state="waiting"]) { --wf-tint:#bbb2ec; }
 [data-workflows] :is([data-state="rework"],[data-state="blocked"],[data-state="stopped"]) { --wf-tint:#f39783; }
-.studio .wf-stop,.studio .wf-stop:hover:not(:disabled) { position:absolute; transform:translate(-50%,-50%); height:116px; padding:0; border:0; border-radius:16px; background:none; display:flex; justify-content:center; font-size:14px; }
-.wf-stop:focus-visible { outline:1px solid var(--wf-tint); }
+.studio .wf-stop,.studio .wf-stop:hover:not(:disabled) { position:absolute; transform:translate(-50%,-50%); height:144px; padding:0; border:0; border-radius:16px; background:none; display:flex; justify-content:center; font-size:14px; }
+.studio .wf-stop:focus-visible { outline:1px solid var(--wf-tint); outline-offset:0; }
 .wf-core { display:grid; place-items:center; width:38px; height:38px; background:#132025; border:2.5px solid var(--wf-tint); color:var(--wf-tint);
   border-radius:50%; box-shadow:0 0 0 4px var(--wf-bg); transition:transform .15s,box-shadow .2s; }
 .studio .wf-core svg { width:19px; height:19px; }
@@ -84,10 +84,10 @@
 .studio .wf-content .wf-why,.studio .wf-content>p { margin:12px 0 14px; }
 .studio .wf-return { color:#efb390; padding-bottom:12px; }
 .wf-detail section { border-top:1px solid var(--wf-border); padding-top:14px; margin:16px 0 0; }
-.studio .wf-thumb { position:relative; display:block; padding:0; width:100%; height:176px; overflow:hidden; border:1px solid #39474c; border-radius:8px; background:#0e1316; }
+.studio .wf-thumb { position:relative; display:block; padding:0; width:100%; height:216px; overflow:hidden; border:1px solid #39474c; border-radius:8px; background:#0e1316; }
 .studio .wf-thumb:hover { border-color:#80cab8; }
 .wf-thumb iframe { position:absolute; border:none; pointer-events:none; inset:0; width:200%; height:200%; transform-origin:0 0; transform:scale(.5); }
-.wf-thumb b { position:absolute; bottom:7px; right:7px; padding:4px 7px; color:#e2e8ed; background:#162028ec; border-radius:6px; display:flex; align-items:center; gap:6px; font-size:11px; }
+.wf-thumb b { position:absolute; bottom:4px; right:4px; padding:3px 6px; color:#e2e8ed; background:#162028ec; border-radius:6px; display:flex; align-items:center; gap:6px; font-size:11px; }
 .wf-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:12px 0; }
 .studio .wf-actions button,.studio .wf-actions a { padding:7px 11px; flex:auto; justify-content:center; font-size:13px; }
 .studio .wf-actions button.st-primary,.studio .wf-actions button[data-act="launch"] { flex-basis:100%; }

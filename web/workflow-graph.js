@@ -49,10 +49,12 @@ export function layout(steps,w,h) {
   }
   const portrait=w<620;
   const count=cols.length, lanes=Math.max(1,...cols.map(c=>c.length));
-  const dx=portrait?142:140;
+  // Give the first and last column their own half slot. With fixed gutters a
+  // five-column workflow scrolled even when all five labels fit on screen.
+  const dx=portrait?142:124;
   const width=Math.max(w,dx*(portrait?lanes:count));
   const height=Math.max(h,portrait ? count*91+10 : lanes*174+96);
-  const gap=portrait?Math.min(115,(height-10)/count):Math.min(240,(width-144)/Math.max(1,count-1));
+  const gap=portrait?Math.min(115,(height-10)/count):Math.min(240,width/count);
   const span=portrait?Math.min(width/lanes,196):Math.min(200,(height-96)/lanes);
   for (const [i,col] of cols.entries()) for (const [j,s] of col.entries()) {
     const a=(i-(count-1)/2)*gap, b=(j-(col.length-1)/2)*span;
@@ -106,15 +108,18 @@ export function mapMarkup(flow,selected,L) {
       const {x,y}=positions.get(s.id);
       const symbol=['stopped','blocked','question'].includes(s.state)?'question':
         s.state==='locked'?s.kind:s.state==='decision'?'human':s.state==='waiting'?'check':s.state;
+      const compact=L.portrait && L.span<180;
       const info=owner(s,flow.design);
+      const shortOwner=compact && s.tool==='claude'?info.replace('Claude Code','Claude'):info;
       const wait=s.state==='locked' && s.waiting.map(k=>byId(k).name).join(' + ');
       const detail=wait?'Waiting for '+wait:s.feedback || s.output || s.task || '';
       const text=wait && s.waiting.length>1 ? 'Needs '+s.waiting.length+' inputs' :
-        wait && wait.length<=13?'After '+wait:
+        wait && s.waiting[0]==='approval'?'After approval':
+        wait && wait.length<=(compact?8:13)?'After '+wait:
         s.id==='design' && s.state==='done' ? s.output : status(s);
       const title=[s.name,info,s.session?.model || s.model,status(s),s.session?.id].filter(Boolean).join(' · ')+(detail?'\n'+detail.slice(0,360):'');
-      return `<button class="wf-stop" data-node="${s.id}" data-state="${s.state}" aria-pressed="${s.id===selected}" style="left:${x}px;top:${y}px;width:${Math.min(178,Math.max(130,(L.portrait?L.span:L.gap)-6))}px" title="${esc(title)}">
-        <span class="wf-top"><small>${esc(info)}</small><b>${esc(s.name)}</b></span>
+      return `<button class="wf-stop" data-node="${s.id}" data-state="${s.state}" aria-pressed="${s.id===selected}" style="left:${x}px;top:${y}px;width:${Math.min(178,(L.portrait?L.span:L.gap)-6)}px" title="${esc(title)}">
+        <span class="wf-top"><small>${esc(shortOwner)}</small><b>${esc(s.name)}</b></span>
         <span class="wf-core">${icon(symbol)}</span>
         <span class="wf-bottom">${esc(text)}</span></button>`;
     }).join('');

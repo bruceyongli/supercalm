@@ -150,6 +150,19 @@ try {
       if(process.env.AIOS_TEST_SCREENSHOTS)await pick('#view').screenshot({path:join(process.env.AIOS_TEST_SCREENSHOTS,`${name}-${width}.png`),animations:'disabled'});
     };
     await flowShot('workflow');
+    if(width===1440){
+      for(const w of [1280,980,356,1440]){
+        await page.setViewportSize({width:w,height:930});
+        await page.waitForFunction(()=>{
+          const view=document.querySelector('.wf-scroll');
+          return view.scrollWidth<=view.clientWidth+1 && [...view.querySelectorAll('[data-node]')].every(node=>{
+            const box=node.getBoundingClientRect(), bounds=view.getBoundingClientRect();
+            return box.left>=bounds.left && box.right<=bounds.right;
+          });
+        });
+        if(process.env.AIOS_TEST_SCREENSHOTS)await pick('#view').screenshot({path:join(process.env.AIOS_TEST_SCREENSHOTS,`fit-${w}.png`),animations:'disabled'});
+      }
+    }
     if(width===1440 || width===390){
       await pick('[data-act=preview]').click();
       const prototype=page.frameLocator('[data-full-preview] iframe');
@@ -189,6 +202,7 @@ try {
       assert.equal(await pick('dialog textarea').inputValue(),'Please fix the contrast.');
       await pick('dialog button[type=submit]').click();
       await pick('[data-node=n0][data-state=rework]').waitFor();
+      assert.match(await pick('[data-queue]').innerText(),/Needs you/);
       assert.equal(await pick('[data-node=n1]').getAttribute('data-state'),'done');
       assert.equal(await pick('[data-node=n2]').getAttribute('data-state'),'locked');
       await pick('[data-story] .wf-story').waitFor();
