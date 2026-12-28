@@ -3,6 +3,7 @@ import { assistantIntent, invalidAgentPrompt, unsupportedReceipt } from '../web/
 import { DB_PATH } from './config.js';
 import { createHistorySearch, projectLookup } from './voice_history.js';
 import { projectConversation } from './voice_gateway_context.js';
+import { voiceTopic, wantsDepth, wantsReplay, repeatsVoiceAnswer } from './voice_focus.js';
 import { briefingArtifacts, spokenReport } from './voice_artifacts.js';
 import { route, json, readJson, readBody } from './server.js';
 import { existsSync, readFileSync } from 'node:fs';
@@ -83,7 +84,7 @@ Reply with STRICT minified JSON ONLY, no fences: {"say":"...","action":"await|se
 
 const voiceSessions = new Map();
 const projectHistory = createHistorySearch(DB_PATH);
-const lastQuestion = vs => vs.history.findLast(row => row.role === 'user')?.content || '';
+const lastQuestion = vs => voiceTopic(vs.history);
 const controlReplay = createVoiceControlReplay();
 function replayControl(path, body, res) {
   const cached = controlReplay.get(path, body);
@@ -1224,8 +1225,14 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
     const reportPreview = body.opening ? sanitizeForSpeech(spokenReport(report)) : undefined;
     job.append('context', { sources, artifacts, reportPreview, threads: result?.threads, limited: result?.limited, incomplete: evidence.incomplete,
       unavailable: !!search && !result });
-    const canPropose = !!item.sessionId && !vs.acted && !body.opening && !body.draft && !body.edit && !isVoiceInformationQuestion(question);
-    const payload = projectConversation({ item, evidence, history: vs.history, canPropose, edit: body.edit, question, opening: body.opening, draft: body.draft, sources, artifacts });
+    const canPropose = !!item.sessionId && !vs.acted && !body.opening && !body.draft && !body.edit
+      && !isVoiceInformationQuestion(question) && !wantsDepth(question) && !wantsReplay(question);
+    let sections;
+    const payload = retry => projectConversation({ item, evidence, history: vs.history, canPropose, edit: body.edit, question,
+      opening: body.opening, draft: body.draft, sources, artifacts, retry, onSections: names => { sections = names; } });
+    const followup = !body.opening && !body.draft && !wantsReplay(question);
+    const previous = followup && wantsDepth(question)
+      ? vs.history.filter(t => t.role === 'assistant' && !t.draft).slice(-3) : [];
     let audioStarted = false, out;
     const relay = { signal: ctrl.signal, emit(name, data) {
       if (name === 'audio') audioStarted = true;
@@ -1234,14 +1241,21 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
     } };
     // Check the opening phrase before releasing its paired text/audio.
     // A generated receipt is never evidence that a review action ran.
-    let firstText = '', blocked = false;
+    let firstText = '', blocked = false, repeated = false;
     const screen = (name, data) => {
       if (body.opening || audioStarted) return relay.emit(name, data);
       if (blocked) return true;
       if (name === 'text') { firstText += data.delta || ''; return true; }
       if (name === 'audio') {
         const phrase = data.text || firstText;
-        if (unsupportedReceipt(phrase) || unsupportedReceipt(firstText) || ((body.draft || /^(?:draft for review|待确认草稿)\s*[:：]/i.test(firstText))
+        const proposed = /^(?:draft for review|待确认草稿)\s*[:：]/i.test(firstText || phrase);
+        if ((proposed && !canPropose && !body.draft) ||
+          previous.some(t => repeatsVoiceAnswer(firstText, t.content) || repeatsVoiceAnswer(phrase, t.content))) {
+          // No PCM or text has left the server. Drop the duplicate generation
+          // here, so there is no audible restart and no duplicate in Story.
+          throw Object.assign(Error('Omni did not answer the follow-up'), { code: 'VOICE_REPHRASE' });
+        }
+        if (unsupportedReceipt(phrase) || unsupportedReceipt(firstText) || ((body.draft || proposed)
           && invalidAgentPrompt(firstText || phrase))) blocked = true;
         if (blocked) return true;
         if (firstText) relay.emit('text', { delta: firstText });
@@ -1251,9 +1265,24 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
     try {
       // If the local reasoning server refuses admission, an opening or a
       // matched quote can still be read by Ming without a cloud model.
-      out = await relayOmniConversation({ ...payload, reply_reconnect: !body.opening && !body.draft && !sources.length }, { ...relay, emit: screen });
+      for (const retry of [false, true]) {
+        try {
+          out = await relayOmniConversation({ ...payload(retry), reply_reconnect: !retry && !body.opening && !body.draft && !sources.length }, { ...relay, emit: screen });
+          break;
+        } catch (err) {
+          if (!alive() || audioStarted || err.code !== 'VOICE_REPHRASE') throw err;
+          firstText = '';
+          if (retry) repeated = true;
+        }
+      }
       if (!alive()) return;
-      if (blocked) {
+      if (repeated) {
+        const line = /\p{Script=Han}/u.test(question) ? '我还没找到新的依据。你想深入了解哪一部分？'
+          : 'I couldn’t find another detail to add. Which part should we dig into?';
+        job.append('text', { delta: line });
+        out = await relayNativeSpeech(line, relay);
+        out.actualModel = 'Clarification';
+      } else if (blocked) {
         const line = /\p{Script=Han}/u.test(question) ? '没有执行操作。请说明要交给代理的任务。'
           : 'No action was taken. What would you like the agent to work on?';
         job.append('text', { delta: line });
@@ -1290,7 +1319,7 @@ async function runProjectConversation(vs, item, question, body, job, epoch) {
     const draft = !blocked && (!!body.draft || !!proposal);
     if (draft && invalidAgentPrompt(out.text)) throw Error('Describe the work for the agent before drafting.');
     if (!body.opening) vs.history.push({ role: 'user', content: question, draft });
-    vs.history.push({ role: 'assistant', content: out.text, draft });
+    vs.history.push({ role: 'assistant', content: out.text, draft, sections });
     trim(vs.history); touch(vs);
     if (draft) {
       vs.draftReady = true;
@@ -1361,6 +1390,13 @@ route('POST', '/api/voice/conversation/progress', async (req, res) => {
 route('POST', '/api/voice/conversation/cancel', async (req, res) => {
   const b = await readJson(req).catch(() => ({}));
   const vs = voiceSessions.get(b.voiceId), job = vs?.streamJobs?.get(b.requestId);
+  if (vs?.assistant && job && vs.streamAbort === job.controller && !job.closed && !job.draft && job.text.trim()) {
+    // Save only text already released to this conversation. A cancelled
+    // generation is context for "that", never a completed decision or draft.
+    if (!job.opening) vs.history.push({ role: 'user', content: job.question });
+    vs.history.push({ role: 'assistant', content: job.text, partial: true });
+    trim(vs.history);
+  }
   job?.cancel();
   if (vs?.assistant && job && vs.streamAbort === job.controller) {
     vs.streamAbort = null;

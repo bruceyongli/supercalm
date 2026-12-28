@@ -75,6 +75,7 @@ export function assistantIntent(input, pending = '') {
   const request = value.replace(/^(?:(?:can|could|would|will) (?:you|we) |(?:please|just) |(?:okay|yes|no|actually)[, ]+|(?:请|麻烦|能不能|能否|可以|你|帮我|替我))+/u, '');
   if (/^(?:(?:go|move|switch|skip|proceed) (?:on )?to (?:the )?next (?:item|topic|update|report|one)|(?:切换到|继续|看)下一(?:条|项|个))(?: please)?[?？]?$/.test(request)) return 'next';
   if (/^(?:不要|先不|别|不想|不用|不需要|don't|do not)|(?:不要|别|不需要)(?:发|转|给|让|告诉)/.test(request)) return '';
+  if (/^(?:tell me\b|explain\b|walk me through\b|give me (?:more |the )?details?\b|说一下|讲一下|讲讲|说说|具体讲|展开|解释)/iu.test(request)) return '';
   if (pending === 'send' && /^(?:revise|rewrite|change|make it|add|remove|include|also|and also|keep|改|加上|再加|补充|删掉|去掉|缩短|重写|还要|另外|也要)/.test(request)) return 'draft';
   if (/^(?:draft|prepare|write|create|send|tell|ask|forward|turn this into)\b.*\b(?:prompt|instructions?|agent|codex|claude|feedback|this|it|them|session)\b/.test(request)
     || /^(?:发给他|发给它|整理成指令|生成指令)$/.test(value)

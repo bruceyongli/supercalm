@@ -110,7 +110,7 @@ const spark = httpServer(async (req, res) => {
   if (!body.tts_only) {
     const context = body.history?.map(row => row.content).join('\n') || '';
     const zh = body.text.startsWith('为什么');
-    const first = conversationBehavior?.reply || (context.includes('graphite with a mint') ? 'We chose graphite for the Juniper panel.' : zh ? '现在中英文都允许自动识别。' : 'Chinese and English are now both allowed.');
+    const first = conversationBehavior?.replies?.shift() || conversationBehavior?.reply || (context.includes('graphite with a mint') ? 'We chose graphite for the Juniper panel.' : zh ? '现在中英文都允许自动识别。' : 'Chinese and English are now both allowed.');
     const second = conversationBehavior?.reply ? '' : context.includes('graphite with a mint') ? ' Mint is the accent color.' : zh ? '报告已经提前准备好，你也可以继续问计划里的细节。' : 'The briefing is prepared before Accept, and you can ask about its plan.';
     if (conversationBehavior) conversationBehavior.context = context;
     trace.push({ event: 'live-conversation', projectHistory: context.includes('graphite with a mint'), route: body.llm_route,
@@ -632,6 +632,22 @@ try {
     assert.ok(done, wire.slice(-200));
     return { ...JSON.parse(done.split('data: ')[1]), wire };
   };
+  const brief = '摄像头接入可行，但当前仅支持单张图片，必须采用智能截帧方案。';
+  const detail = '在本地检查画面变化和清晰度，只选择合适的一帧。';
+  conversationBehavior = { reply: brief, replies: [brief, brief, detail] };
+  await converse('initial-camera', '摄像头可以接入吗？');
+  const deeper = await converse('camera-detail', '你跟我说一下，就是这个具体。');
+  assert.equal(deeper.text, detail);
+  assert.equal(deeper.proposal, '');
+  assert.equal(deeper.wire.includes(brief), false, 'neither the duplicate text nor its audio reached the player');
+  assert.deepEqual(conversationBehavior.replies, [], 'only a duplicate gets a second generation');
+  conversationBehavior = { reply: detail };
+  const replay = await converse('camera-replay', '请再讲一遍。');
+  assert.equal(replay.text, detail);
+  const repeated = await converse('camera-again', '你帮我说一下这个具体细节是什么样的？');
+  assert.equal(repeated.model, 'Clarification');
+  assert.equal(repeated.wire.includes(detail), false);
+  assert.equal(repeated.actionKey, project.actionKey);
   for (const [i, reply] of ['Discarded.', 'Draft for review: Dismiss this report.', 'Dismiss this report.'].entries()) {
     conversationBehavior = { reply };
     const result = await converse('bad-reply-' + i, 'The release seems fine.', i === 2);

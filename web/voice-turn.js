@@ -176,6 +176,7 @@ const CONFIRMATION_AS_DRAFT = /^(?:yes|yeah|yep|okay|ok|sure|go ahead|send it|do
 
 export function isVoiceInformationQuestion(text) {
   const value = clean(text);
+  if (/^(?:(?:你|请|可以|能不能|再|麻烦|给我|帮我|跟我|和我|就|那|嗯|能|一下)[,，\s]*)*(?:说一下|讲一下|讲讲|说说|具体|详细|展开|解释|多讲|多说|还有呢|接着讲|继续讲)|^(?:(?:could|can|would) you |please )*(?:tell me (?:more|about)|walk me through|elaborate|expand on|go deeper|give me (?:more |the )?details?|what else|be more specific)\b/iu.test(value)) return true;
   if (POLITE_ACTION.test(value) || ZH_ACTION.test(value)) return false;
   const withoutPreface = value.replace(DISCOURSE_PREFIX, '').replace(/^(?:好的?|可以|行|是的|对的?|没错)[，,\s]+/u, '');
   return /[?？]$/.test(value) || ZH_INFO.test(value) || INFO_QUESTION.test(value) || META_QUESTION.test(value)
