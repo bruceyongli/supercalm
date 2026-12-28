@@ -42,6 +42,13 @@ try {
   assert.equal(caps.status,200); assert.equal(caps.data.projectId,projectId);
   assert.deepEqual(caps.data.agents.filter(a=>a.state==='installed').map(a=>a.id).sort(),['claude','codex','pi']);
   assert.equal((await request('studio/capabilities?device=unregistered&project=p_studio')).status,400);
+  const designs = await request('studio/designs?project=' + projectId);
+  assert.equal(designs.status,200);
+  assert.deepEqual(designs.data.versions,[]);
+  assert.equal(designs.data.engines.find(e=>e.id==='hermes').installed,false);
+  assert.equal((await request('studio/designs?project=p_missing')).status,400);
+  assert.equal((await request('studio/designs',{id:randomUUID(),projectId,action:'create',engine:'spark',brief:'Sample'},false)).status,400);
+  assert.equal((await request('studio/designs',{id:randomUUID(),projectId,action:'approve'})).status,404);
   const task='Check the event-stream restart.';
   const req={id:randomUUID(),device:'local',projectId,tools:['claude','codex','pi'],task};
   assert.equal((await request('studio/runs',req)).status,400);

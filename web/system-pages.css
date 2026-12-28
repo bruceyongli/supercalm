@@ -332,6 +332,3 @@ body:not(.session-page) #shell > #view.dk-view {
   --st-text:var(--text);--st-dim:var(--soft);--st-rule:var(--stroke);--st-active:var(--mint);
   --st-green:var(--mint);--st-surface:var(--surface);font-family:var(--sys-ui)
 }
-#view[data-route=studio] .st-ui button:not(.st-primary) {background:var(--control);border-color:#393f46}
-#view[data-route=studio] .st-ui button:not(:disabled):hover {background:#343b42;color:white}
-#view[data-route=studio] .st-ui button.st-primary {background:var(--mint);border-color:transparent;color:#122722}

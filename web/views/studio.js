@@ -2,6 +2,7 @@
 import { api, escapeHtml as esc, fmtAgo } from '../common.js';
 import { getHome, getLaunchOptions, openLaunch, refreshHome, subscribeHome } from '../shell.js';
 import { sessionIndicator } from '../session-indicator.js';
+import { mountDesigner } from '../studio-designer.js';
 import { bindPrompts } from '../workspace-actions.js';
 
 let lifetime;
@@ -17,11 +18,11 @@ export function init(host, params = {}) {
   const ctrl = lifetime = new AbortController();
   const alive = () => !ctrl.signal.aborted && lifetime === ctrl;
   host.innerHTML = `<section class="studio st-ui">
-    <div class="st-heading"><h1>Agent Studio</h1><button type="button" data-refresh>Refresh</button></div>
-    <nav class="st-tabs" aria-label="Agent Studio"><button data-tab-studio="agents">Capabilities</button><button data-tab-studio="runs">Parallel runs</button></nav>
-    <div class="st-target"><label>Project <select data-project></select></label><label>Run on <select data-device></select></label><span data-device-info role="status"></span></div>
+    <header class="st-heading"><h1>Agent Studio</h1>
+    <nav class="st-tabs" aria-label="Agent Studio"><button data-tab-studio="design">Designer</button><button data-tab-studio="agents">Capabilities</button><button data-tab-studio="runs">Parallel runs</button></nav><button type="button" data-refresh>Refresh</button></header>
+    <div class="st-target"><label>Project <select data-project></select></label><label><span data-device-label>Run on</span><select data-device></select></label><span data-device-info role="status"></span></div>
     <div data-load role="status">Loading projects…</div>
-    <div data-agents></div>
+    <div data-design hidden></div><div data-agents hidden></div>
     <section data-runs hidden>
       <div class="st-brief">
         <div class="st-brief-head"><h2>One task, separate branches</h2><select aria-label="Insert task template" data-template><option value="">Insert template…</option></select></div>
@@ -54,6 +55,16 @@ export function init(host, params = {}) {
   const chosen = () => [...root.querySelectorAll('[data-choice]:checked')].map(b => b.value);
   const parallel = () => !q('[data-runs]').hidden;
   const locked = () => busy || !!attempt;
+  const designer = mountDesigner(q('[data-design]'), {
+    signal:ctrl.signal, selected:params.design, project:() => project.value,
+    onParallel:() => tab('runs'),
+    launch:(tool, handoff) => openLaunch({projectId:project.value, device:device.value, tool, handoff, signal:ctrl.signal}),
+  });
+  function syncDesigner() {
+    const targets = inventory?.agents.filter(a => a.supported && a.state === 'installed' && ['codex','claude','pi'].includes(a.id))
+      .map(a => ({...tool(a.id),version:a.version})) || [];
+    designer.targets(targets);
+  }
   function update() {
     const ids = chosen(), n = ids.length;
     q('[data-pi-check]').hidden = !ids.includes('pi');
@@ -100,7 +111,7 @@ export function init(host, params = {}) {
   async function inspect() {
     if (locked()) return;
     const token = ++epoch;
-    inventory = null;
+    inventory = null; syncDesigner();
     q('[data-agents]').replaceChildren(); q('[data-choices]').replaceChildren();
     q('[data-device-info]').textContent = ''; update();
     if (!project.value || !devices.some(d => d.id === device.value && d.online)) {
@@ -113,7 +124,7 @@ export function init(host, params = {}) {
       if (data.device !== device.value || data.projectId !== project.value || !Array.isArray(data.agents)) throw Error('Could not verify the selected device.');
       inventory = data;
       q('[data-device-info]').textContent = 'Checked ' + new Date(data.checkedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-      showAgents();
+      showAgents(); syncDesigner();
     } catch (error) { if (alive() && epoch === token) q('[data-load]').textContent = error.message || 'Device unavailable. Retry refresh.'; }
   }
   function live() {
@@ -170,7 +181,7 @@ export function init(host, params = {}) {
           if (found) {
             selected = found.id;
             if (projects.some(p => p.id === found.projectId) && project.value !== found.projectId) {
-              project.value = found.projectId; pickDevice(); void inspect();
+              project.value = found.projectId; pickDevice(); designer.load(); void inspect();
             }
             outcome.textContent = `Previous request found in ${found.project}. Check its sessions below.`;
             remember('');
@@ -215,7 +226,11 @@ export function init(host, params = {}) {
     }
   };
   function tab(name) {
-    q('[data-runs]').hidden = name !== 'runs'; q('[data-agents]').hidden = name === 'runs';
+    q('[data-runs]').hidden = name !== 'runs'; q('[data-agents]').hidden = name !== 'agents';
+    q('[data-design]').hidden = name !== 'design';
+    q('[data-load]').hidden = name === 'design';
+    q('[data-device-label]').textContent = name === 'design' ? 'Code on' : 'Run on';
+    if (name === 'design' && projects.length) designer.load();
     for (const b of root.querySelectorAll('[data-tab-studio]')) b.setAttribute('aria-pressed', String(b.dataset.tabStudio === name));
     if (parallel() && projects.length) void historyLoad();
   }
@@ -223,7 +238,7 @@ export function init(host, params = {}) {
   for (const b of root.querySelectorAll('[data-tab-studio]')) b.onclick = () => tab(b.dataset.tabStudio);
   task.oninput = () => { if (!pendingId) outcome.textContent = ''; update(); };
   q('[data-choices]').onchange = pi.onchange = update;
-  project.onchange = () => { pickDevice(); historyView(); void inspect(); };
+  project.onchange = () => { pickDevice(); historyView(); designer.load(); void inspect(); };
   device.onchange = () => void inspect();
   async function load() {
     const token = ++epoch;
@@ -232,7 +247,7 @@ export function init(host, params = {}) {
     q('[data-agents]').replaceChildren(); q('[data-choices]').replaceChildren(); update();
     const options = await getLaunchOptions({ refresh: !!projects.length });
     if (!alive() || token !== epoch) return;
-    if (!options) { q('[data-load]').textContent = 'Cannot load launch options. Try Refresh.'; return; }
+    if (!options) { q('[data-load]').hidden = false; q('[data-load]').textContent = 'Cannot load launch options. Try Refresh.'; return; }
     projects = options.projects || []; devices = (options.executionDevices || []).filter(d => d.launchable !== false); tools = options.tools || [];
     const oldProject = project.value || params.project, oldDevice = device.value;
     project.innerHTML = projects.map(p => option(p.id,p.name,p.id === oldProject)).join('');
@@ -240,13 +255,14 @@ export function init(host, params = {}) {
     if (oldProject && !projects.some(p => p.id === oldProject)) project.selectedIndex = -1;
     if (oldDevice) device.value = devices.some(d => d.id === oldDevice && d.online) ? oldDevice : '';
     else pickDevice();
+    designer.load();
     if (parallel()) void historyLoad();
     if (alive() && token === epoch) await inspect();
   }
   q('[data-refresh]').onclick = load;
   const unsubscribe = subscribeHome(live);
   ctrl.signal.addEventListener('abort', unsubscribe, {once:true});
-  tab(params.tab === 'runs' ? 'runs' : 'agents');
+  tab(params.tab === 'runs' || params.run || pendingId ? 'runs' : params.tab === 'agents' ? 'agents' : 'design');
   void load();
 }
 export function teardown() { lifetime?.abort(); lifetime = null; }

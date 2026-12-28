@@ -28,16 +28,49 @@ assert.doesNotMatch(makeBrief(sessions[0],story,changes),/example-only/);
 const browser=await chromium.launch();
 try {
   for(const width of [1440,1024,820,390]) {
-    const page=await browser.newPage({viewport:{width,height:930},hasTouch:width<900,serviceWorkers:'block'});
+    const page=await browser.newPage({viewport:{width,height:930},hasTouch:width<900});
     page.setDefaultTimeout(6000);
     const errors=[], launches=[], posts=[], sends=[];
     let changed=false;
+    let versions=[], job=null;
+    const actions=[];
+    const drawings = new Map();
+    const sample = {css:'body{padding:16px}', html:'<section data-screen="first"><a href="/bad">url</a><img src="/bad"><button data-go="review" onclick="top.location=1">Open review</button></section><section data-screen="review"><button data-go="first">Go back</button><script>document.body.remove()</script></section>', checks:'No overflow'};
+    let leak=false;
     page.on('pageerror',e=>errors.push(e.message));
-    await page.addInitScript(()=>{window.EventSource=class{addEventListener(){} close(){}};});
+    // Playwright's serviceWorkers:block shim reads navigator.serviceWorker
+    // inside every frame, including opaque origins where that read throws.
+    await page.addInitScript(()=>{if (window===top) delete Navigator.prototype.serviceWorker; window.EventSource=class{addEventListener(){} close(){}};});
     await page.route('**/*',async route=>{
       const req=route.request(),url=new URL(req.url());
       if(url.origin!=='http://localhost'||!url.pathname.startsWith('/aios/'))return route.abort();
       const p=url.pathname.slice(6),json=data=>route.fulfill({json:data});
+      if (p==='bad'||url.pathname==='/bad') leak=true;
+      if (p==='api/studio/designs') {
+        if (req.method()==='GET') {
+          const design=drawings.get(url.searchParams.get('id')) || null;
+          const response={projectId,engines:[{id:'hermes',label:'Hermes ACP',installed:true}],model:'Local Qwen',versions,design,job};
+          job=null;
+          return json(response);
+        }
+        assert.equal(req.headers()['x-aios-studio'],'1');
+        const body=req.postDataJSON(); actions.push(body.action);
+        const {id,action}=body;
+        assert.equal(body.projectId,projectId);
+        if (action==='approve') {
+          const d=drawings.get(id); d.approvedAt=now;
+          return json({design:d});
+        }
+        const parent=drawings.get(body.target);
+        if (action==='review') {
+          assert(body.image.startsWith('data:image/jpeg;base64,'));
+          parent.reviews.push({id,createdAt:now,engine:body.engine,review:'Check heading spacing.'});
+        } else {
+          const d={...sample,projectId,version:versions.length+1,id,engine:body.engine,brief:parent?.brief||body.brief,feedback:body.feedback,createdAt:now,approvedAt:null,reviews:[],parent:parent?.id};
+          drawings.set(id,d); versions.unshift({...d,title:d.brief});
+        }
+        return json({id,action,target:body.target,state:'working',startedAt:now});
+      }
       if(p==='api/phone/home')return json({sessions,counts:{}});
       if(p==='api/launch-options')return json({projects:[{id:projectId,name:'AIOS',path:'/fixture'}],executionDevices:[{id:device,label:'Development Mac',online:true,default:true}],tools});
       if(p==='api/studio/capabilities')return json({device,projectId,parallel:true,wiki:true,checkedAt:now,agents:tools.map((t,i)=>({id:t.id,state:i===3?'missing':'installed',version:['0.180.0','2.1.0','1.11.0',null][i],skills:i===0?['accessibility','browser-check']:[],flags:['--model','--resume'],supported:true}))});
@@ -69,6 +102,45 @@ try {
       if(process.env.AIOS_TEST_SCREENSHOTS && [1440,390].includes(width))await page.screenshot({path:join(process.env.AIOS_TEST_SCREENSHOTS,`${name}-${width}.png`),animations:'disabled'});
     };
     await page.goto('http://localhost/aios/studio');
+    await pick('[data-example]').click();
+    await snapshot('designer');
+    if(width===1440 || width===390) {
+      await pick('[data-generate]').click();
+      await pick('[data-busy]').waitFor();
+      await pick('[data-open-review]').waitFor();
+      const canvas=page.frameLocator('[data-current] iframe');
+      await canvas.getByText('Open review').click(); await canvas.getByText('Go back').click();
+      assert.equal(await canvas.locator('script:not([nonce]),a,img,[onclick]').count(),0);
+      await pick('[data-width]').click(); await pick('[data-expand]').click();
+      await snapshot('canvas');
+      await pick('[data-expand]').click();
+      assert.equal(await pick('[data-develop]').count(),0);
+      await pick('[data-open-review]').click();
+      await pick('[data-approve]').click();
+      await pick('[data-developer]').selectOption('claude');
+      await pick('[data-develop]').click();
+      assert.match(await pick('#nl-task').inputValue(),/approved design v1/);
+      assert.equal(await pick('#nl-auto').inputValue(),'ask');
+      assert.equal(await pick('#nl-tool button.on').getAttribute('data-tool'),'claude');
+      await pick('#nl-cancel').click(); assert.equal(launches.length,0);
+      await pick('[data-request]').fill('Increase the spacing');
+      await pick('[data-generate]').click();
+      await pick('[data-compare]').click(); await pick('[data-other] iframe').waitFor();
+      assert.equal(await pick('[data-develop]').count(),0);
+      await snapshot('versions');
+      await pick('[data-versions]').selectOption(versions[1].id);
+      await pick('[data-develop]').waitFor();
+      if(width===1440){
+        const shot={name:'screen.png',mimeType:'image/png',buffer:await page.screenshot()};
+        await pick('.ds-check summary').click();
+        for(const file of ['reference','build'])await pick('[data-'+file+']').setInputFiles(shot);
+        await pick('[data-review]').click();
+        await page.getByText('Check heading spacing.').waitFor();
+        assert.deepEqual(actions,['create','approve','revise','review']);
+      }
+      assert(!leak);
+    }
+    await pick('[data-tab-studio=agents]').click();
     await pick('[data-new=pi]').waitFor(); assert(await pick('[data-new=agy]').isDisabled());
     await pick('.st-agent summary').first().click(); await snapshot('agents');
     await pick('[data-new=pi]').click(); await pick('#nl-task').waitFor();

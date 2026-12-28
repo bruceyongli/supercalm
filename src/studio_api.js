@@ -1,7 +1,7 @@
 // Shared controller/worker entry points. Session routes are proxied by execution_nodes to the
 // session's current owner. No request accepts a filesystem path, command line or Git revision.
 import { route, readBody, json } from './server.js';
-import { getProject, getSession } from './store.js';
+import { db, getProject, getSession } from './store.js';
 import { EXECUTION_NODE, migrationError, remoteSession } from './execution_identity.js';
 import { executionDeviceList, assertExecutionAvailable } from './execution_routing.js';
 import { workerAuthorized } from './execution_worker.js';
@@ -9,6 +9,7 @@ import { assertStorageSessionAvailable, assertStorageLaunchAvailable } from './s
 import { helperEnabled } from './project_helpers.js';
 import { deviceInventory, localInventory } from './studio_capabilities.js';
 import { createRun, listRuns, getRunBase, recoverTask } from './studio_runs.js';
+import { studioDesigns } from './studio_designs.js';
 import { sessionChanges } from './studio_changes.js';
 
 const invalid = message => migrationError(message, 'studio-request', 400);
@@ -17,7 +18,7 @@ const handle = fn => async (req, res, params, url) => {
     if (EXECUTION_NODE !== 'local' && !await workerAuthorized(req)) throw migrationError('Controller authentication required.', 'execution-auth', 403);
     json(res, 200, await fn(req, params, url));
   } catch (error) {
-    const publicCodes = ['studio-request','review-unavailable','invalid-studio-run','studio-run-conflict','agent-unavailable','execution-auth','execution-device-offline'];
+    const publicCodes = ['studio-request','studio-design','review-unavailable','invalid-studio-run','studio-run-conflict','agent-unavailable','execution-auth','execution-device-offline'];
     const known = publicCodes.includes(error.code);
     json(res, error.status || 503, { code: known ? error.code : 'studio-unavailable',
       error: known ? error.message : 'Cannot verify the project or device. Check its connection, repository and storage, then retry.' });
@@ -40,14 +41,19 @@ if (EXECUTION_NODE === 'local') {
   }));
   route('GET', '/api/studio/runs', handle(() => ({ runs: listRuns() })));
   route('GET', '/api/studio/runs/:id/draft', handle((_req, { id }) => recoverTask(id)));
-  route('POST', '/api/studio/runs', handle(async req => {
+  const designs = studioDesigns({db, getProject});
+  route('GET', '/api/studio/designs', handle((_req, _params, url) =>
+    designs.list(url.searchParams.get('project'), url.searchParams.get('id'))));
+  async function studioRequest(req, limit) {
     if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '') || req.headers['x-aios-studio'] !== '1' ||
-        ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) throw invalid('Start a run from Agent Studio.');
+        ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) throw invalid('Start a request from Agent Studio.');
     let request;
-    try { request = JSON.parse((await readBody(req, 100000)).toString('utf8')); } catch { throw invalid('Check the task and selected agents.'); }
+    try { request = JSON.parse((await readBody(req, limit)).toString('utf8')); } catch { throw invalid('Check the request and its size.'); }
     assertStorageLaunchAvailable();
-    return { run: await createRun(request) };
-  }));
+    return request;
+  }
+  route('POST', '/api/studio/designs', handle(async req => designs.submit(await studioRequest(req, 4900000))));
+  route('POST', '/api/studio/runs', handle(async req => ({run:await createRun(await studioRequest(req, 100000))})));
 }
 route('GET', '/api/session/:id/changes', handle(async (_req, { id }) => {
   assertExecutionAvailable(id); assertStorageSessionAvailable(id);
