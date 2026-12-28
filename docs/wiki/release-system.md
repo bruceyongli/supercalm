@@ -82,13 +82,25 @@ every push. **Plain `git push origin main --follow-tags` works from any headless
 report it as broken.** SSH is NOT on GitHub (only gitlab, the retired pre-scrub lineage — do not push it).
 
 ## 5. Multi-session deploy safety
-With per-session worktree isolation ([[design-decisions]], `src/worktrees.js`), an isolated agent session
-edits its own worktree+branch and **can't** deploy the canonical checkout: `bin/deploy` refuses from a
-linked worktree, isolated launches carry `AIOS_NO_DEPLOY=1`, and a `store.js` boot guard refuses to open
-the canonical 11 GB DB from a worktree. For Codex, isolated full autonomy also remains no-approval while
-using `workspace-write`; this is the filesystem boundary that blocks absolute-path writes into the
-canonical checkout. Integration to `main` is therefore the deliberate seam where parallel work converges
-— the subject of the autonomous pipeline.
+An isolated session edits its own checkout and branch. On the controller, isolated launches carry
+`AIOS_NO_DEPLOY=1` to prevent direct use of SuperCalm’s canonical `bin/deploy`. The same protection
+applies to hosts with the controller checkout, temporary projects and uncertain checkout ownership.
+Verified project checkouts on dedicated execution devices use the live package guard without adding
+that flag. Running processes retain their original environment. Both launch formats check the current
+project policy at command time. Worktree isolation alone does not sandbox filesystem access.
+
+Read `context.workflow` from `GET /api/session/:id/release-context` before reporting a release blocker.
+The flag alone says nothing about the readiness of another project's release.
+
+| Route | How to proceed |
+|---|---|
+| `self_integration` | Submit the verified SuperCalm commit through the integration pipeline. |
+| `reviewed_package` | From the approved package directory, run `<release_runner.node> <release_runner.script> --check npm run SCRIPT` for a read-only check. The authorized command without `--check` rechecks the source and live grant under the project lock. |
+| `repository` | No AIOS package automation is configured. Consult the project's own reviewed procedure and operator authorization. Identify any failed checks or missing inputs. |
+| `manual` or `incomplete` | Respect the declared release source and restrictions. Automation cannot proceed with a disabled or incomplete grant. |
+
+A successful check grants no future permission. An agent must never change the release contract or
+clear an isolation flag to get past a refused command.
 
 ## 6. 🟢 Autonomous integrate-&-deploy (BUILT — v0.3.152, off by default)
 **Any agent session ships its branch to `main` without a human doing the merge**, the human gate replaced

@@ -41,7 +41,7 @@ try {
   await writeFile(join(dir,'tmux'),'#!/bin/sh\ncase "$1" in new-session|pipe-pane|set-option|send-keys) exit 0;; esac\nexit 1\n',{mode:0o755});
   const wp=await port(),cp=await port();
   await writeFile(registry,JSON.stringify({version:1,nodes:[{id:'fixture',label:'SSD',host:'localhost',local:true,default:true,root:worker,token,localPort:wp,remotePort:wp,callbackPort:cp}]}));
-  await spawnServer(wp,{AIOS_EXECUTION_NODE:'fixture',AIOS_EXECUTION_ROOT:worker,AIOS_DATA:join(worker,'data'),
+  await spawnServer(wp,{HOME:worker,AIOS_EXECUTION_NODE:'fixture',AIOS_EXECUTION_ROOT:worker,AIOS_DATA:join(worker,'data'),
     AIOS_EXECUTION_NODES_FILE:join(worker,'no-nodes'),AIOS_WORKTREE_ROOT:join(worker,'worktrees'),CODEX_HOME:join(worker,'native/codex'),CLAUDE_CONFIG_DIR:join(worker,'native/claude')});
   await spawnServer(cp,{AIOS_EXECUTION_NODE:'local',AIOS_DATA:data,AIOS_EXECUTION_NODES_FILE:registry,AIOS_WORKTREE_ROOT:join(dir,'worktrees')});
   db=new DatabaseSync(join(data,'aios.db'));wd=new DatabaseSync(join(worker,'data/aios.db'),{readOnly:true});db.exec('PRAGMA busy_timeout=4000');
@@ -55,6 +55,23 @@ try {
   };
   // Unconfigured fresh launches use only the commit, never copy the dirty index or working tree.
   const coldSession=await json(cp,'/api/session',{project_id:pid,tool:'codex',task:'Cold fixture'}),first=await observe(coldSession.id);
+  const checkLaunch = async id => {
+    // A completed transfer can precede the queued worker pane creation.
+    const file = join(worker,'data/launch',id+'.sh');
+    let line = '';
+    for (let i = 0; i < 150 && !line.endsWith('\n'); i++) {
+      if (i) await wait(50);
+      line = await readFile(file,'utf8').catch(e => { if (e.code === 'ENOENT') return ''; throw e; });
+    }
+    const prefix = line.split(" 'codex'")[0];
+    assert.doesNotMatch(prefix, /AIOS_NO_DEPLOY=/, 'a dedicated project worker has no controller deployment switch');
+    assert.ok(prefix.includes('AIOS_RELEASE_CONTEXT_URL=') && prefix.includes('/api/session/'+id+'/release-context'));
+    assert.match(line, /context\.workflow/, 'release guidance is present in the launched task');
+    const policy = (await json(cp,'/api/session/'+id+'/release-context')).context;
+    assert.equal(policy.workflow.route,'repository');
+    assert.equal(policy.auto_release,false, 'omitting the controller switch does not grant a package release');
+  };
+  await checkLaunch(coldSession.id);
   assert.deepEqual(Object.keys(first.detail.parts),['git']);assert.equal(await readFile(join(first.detail.destination,'plan.md'),'utf8'),'committed\n');
   assert.equal(await git(first.detail.destination,'rev-parse','refs/heads/integration'),head);
   assert.equal(await git(first.detail.destination,'status','--porcelain'),'');
@@ -75,6 +92,7 @@ try {
   assert.equal(wd.prepare("SELECT count(*) n FROM messages WHERE session_id=? AND direction='in' AND text=?").get(sid,'Original request exactly once').n,1);
   const starts=await Promise.all(['one','two'].map(task=>json(cp,'/api/session',{project_id:pid,tool:'codex',task})));
   for(const r of [retry,...await Promise.all(starts.map(s=>observe(s.id)))]){
+    await checkLaunch(r.session_id);
     assert.equal(r.detail.spec.localLaunch,1);assert.deepEqual(r.detail.parts,{});
     assert.equal(await git(r.detail.destination,'rev-parse','--path-format=absolute','--git-common-dir'),home);
     assert.equal(await git(r.detail.destination,'rev-parse','HEAD'),head);assert.equal(await readFile(join(r.detail.destination,'plan.md'),'utf8'),'committed\n');

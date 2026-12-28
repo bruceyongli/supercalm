@@ -144,6 +144,7 @@ try {
   const target = (await import('../src/release_monitor.js')).getTarget('p_remote_release');
   assert.equal(target.source_dir, policy.source_dir, 'controller mutation reaches the owning worker');
   const releaseContext = (await request(url + '/release-context')).body.context;
+  assert.equal(releaseContext.workflow.route, 'reviewed_package');
   assert.equal(releaseContext.source_dir, policy.source_dir);
   assert.equal(releaseContext.environment_file, environmentFile);
   assert.equal(releaseContext.release_runner.node, process.execPath);
@@ -156,6 +157,7 @@ try {
   assert.equal((await request(url + '/release-context')).body.context.source_branch, policy.source_branch);
   assert.equal((await request(releaseUrl, { auto_release: false })).status, 200);
   assert.equal((await request(url + '/release-context')).body.context.auto_release, false, 'revocation reaches worker without restarting agent');
+  assert.equal((await request(url + '/release-context')).body.context.workflow.route, 'manual');
   assert.equal((await request(releaseUrl + '/check', {})).status, 400, 'check runs on owner, with no configured URL');
   assert.equal((await request('/api/project/p_offline_release/release')).status, 503, 'no stale success when owner is unavailable');
   assert.equal((await request('/api/project/p_offline_release/release', policy)).status, 503);

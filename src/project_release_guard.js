@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { gitOut } from './git.js';
 import { buildCopyEnvironment } from './build_copy_env.js';
+import { releaseWorkflow } from './release_contract.js';
 
 export function releaseScripts(value = []) {
   if (!Array.isArray(value) || value.length > 20) throw new Error('release_scripts must be a list of at most 20 {cwd, script} entries');
@@ -63,10 +64,13 @@ export async function isolatedReleaseBase(context) {
   return sha;
 }
 
+function requirePackageRelease(context) {
+  const workflow = releaseWorkflow(context);
+  if (workflow.route !== 'reviewed_package') fail(workflow.guidance);
+}
+
 export async function checkProjectRelease(context, { tool, args, cwd = process.cwd(), expectedSha = '' }) {
-  if (!context?.auto_release) fail('Automatic project release is not configured. Configure its source directory, branch and reviewed release scripts; no new coding session is needed.');
-  if (context.self_deploy) fail('AIOS itself must use the canonical bin/deploy integration workflow.');
-  if (!context.source_dir || !context.source_branch || !context.project_path) fail('The project release source contract is incomplete.');
+  requirePackageRelease(context);
   // No --prefix/-C/workspace/exec indirection or extra script arguments. The allowlist names an exact
   // package and script; environment variables remain available to that reviewed workflow.
   if (!['npm', 'pnpm', 'yarn', 'bun'].includes(tool) || args.length !== 2 || !['run', 'run-script'].includes(args[0])) fail('Use the configured package release command (run SCRIPT), not a direct vendor upload or command override.');
@@ -139,7 +143,7 @@ export async function fetchReleaseContext(sessionId, base, fetcher = fetch) {
 export async function runProjectRelease(context, { tool, executable, args, cwd, env = process.env, refreshContext = null }) {
   // Pin the requested commit before joining the queue. A preceding release
   // may be updating generated files, so check cleanliness after acquisition.
-  if (!context?.auto_release || context.self_deploy || !context.source_dir) fail('Automatic project release is not configured.');
+  requirePackageRelease(context);
   if (await git(context.source_dir, ['branch', '--show-current']) !== context.source_branch) fail('Release source is on the wrong branch; expected ' + context.source_branch);
   const expectedSha = env.AIOS_DEPLOY_CANDIDATE_SHA || await git(context.source_dir, ['rev-parse', '--verify', 'HEAD^{commit}']);
   return withProjectReleaseLock(context, async fd => {
@@ -159,6 +163,7 @@ export async function runProjectRelease(context, { tool, executable, args, cwd, 
     // reviewed release child receives the path; values stay in the project's own build loader.
     if (context.environment_file) childEnv.DEV_VARS = context.environment_file;
     delete childEnv.AIOS_NO_DEPLOY;
+    delete childEnv.AIOS_RELEASE_CONTEXT_URL;
     process.stderr.write(`Supercalm release: ${context.project_id} ${checked.sha.slice(0, 12)} — ${tool} ${args.join(' ')}\n`);
     return await new Promise((ok, no) => {
       const child = spawn(executable, args, { cwd: checked.cwd, env: childEnv, stdio: ['inherit', 'inherit', 'inherit', fd] });

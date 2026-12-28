@@ -80,7 +80,8 @@ import { assertSessionNotCleaning } from './session_cleanup_lock.js';
 import { wikiMcpToken } from './mcp.js';
 import { helperEnabled, getHelpers, setHelpers } from './project_helpers.js';
 import { isolatedReleaseBase } from './project_release_guard.js';
-import { deployContract, projectRepositoryPaths } from './release_monitor.js';
+import { deployContract, projectRepositoryPaths, selfDeployProject } from './release_monitor.js';
+import { requiresControllerGuard } from './release_contract.js';
 import { chatJson } from './llm.js';
 import { childSessionTitle, cleanSessionTitle, fallbackSessionTitle, titleContext } from './session_title.js';
 import { gitOut } from './git.js';
@@ -224,16 +225,18 @@ jobs for 24 hours. Save durable results under AIOS_SESSION_ARTIFACTS before the 
 Detached workers or open files protect a job from cleanup. Do not create repeated untracked build
 copies in the session temp root; use this job runner, and reuse one working copy where possible.
 
-For an operator-authorized project release, use that project's reviewed release workflow without
-asking again for routine confirmation. GET $AIOS_URL/api/session/$AIOS_SESSION_ID/release-context
-gives the current approved source directory, branch, package scripts, environment_file and release_runner.
-Use its explicit stable entry: <release_runner.node> <release_runner.script> npm run <reviewed-script>,
-from the declared package directory. This checks the live contract and supplies the project's DEV_VARS
-even if a login shell reordered PATH and bypassed the best-effort npm wrapper. It obtains command-only
-permission even when AIOS_NO_DEPLOY=1; never unset that flag globally or request a different session
-merely to evade it. Commit and verify the intended
-source first. Do not deploy from an old branch, bypass repository gates, or change the release contract
-without operator authority. /integrate is AIOS-self-only, not a generic project publisher.
+Before declaring a release blocked, GET $AIOS_URL/api/session/$AIOS_SESSION_ID/release-context
+and read context.workflow. AIOS_NO_DEPLOY protects direct deployment from isolated sessions.
+Its presence alone never establishes that the project cannot ship. Its absence grants no permission.
+For operator-authorized releases use the project's reviewed workflow without routine reconfirmation.
+Commit and verify the intended source first. Never publish from a stale branch.
+Use /integrate only for AIOS itself. For reviewed_package, from the declared package directory run
+<release_runner.node> <release_runner.script> --check npm run <reviewed-script> to verify without
+publishing. After verification use the same runner without --check. It revalidates the live contract
+and supplies DEV_VARS to that command only. For repository, check the project's own release process.
+Missing AIOS package automation alone does not forbid a repository workflow. Keep working on independent
+checks and name the actual failing prerequisite or denied command. Never unset isolation flags, change
+sessions to evade them, bypass a refusal or repository gate, or change release policy without authority.
 
 Before starting memory-heavy local models, video/dataset batches or parallel browser tests, check
 GET $AIOS_URL/api/product/resources. If it is still sampling, wait for the result. Under warning or
@@ -1531,7 +1534,8 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   const dir = cwd || project?.path || process.env.HOME;
   if (!existsSync(dir)) throw new Error('path does not exist on host: ' + dir);
   const pi = tool === 'pi' ? await preparePi(DATA_DIR, sid, dir, TOOL_PATH, { resume, model, effort, autonomy }) : null;
-  const checkout = !!local?.workspace || !!store.getSession(sid)?.execution_checkout;
+  const session = store.getSession(sid);
+  const checkout = !!local?.workspace || !!session?.execution_checkout;
   const isolated = checkout || !!cwd && cwd !== project?.path;
   const name = paneName || `aios-${slug(project?.name || 'adhoc')}-${tool}-${id().slice(0, 4)}`;
   const logFile = sessionLogFile(sid);
@@ -1553,7 +1557,7 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   // autonomy means genuinely full even in a worktree (operator directive 2026-08-11) — the old
   // isolated→workspace-write downgrade started an inner seatbelt that cannot coexist with any
   // outer profile and bricked every isolated codex session. Escape risk is handled by supervision
-  // + the AIOS_NO_DEPLOY interlock below.
+  // + the deployment controls below.
   const argvOpts = { effort, autonomy, model, fastMode, resume, resumeId, orchestration, viaProxy, pi, studio: isStudioSession(sid),
     nativeCwd: checkout ? dir : null, appendPrompt: CHILD_SESSION_HYGIENE };
   if (local?.since || local?.workspace) {
@@ -1605,7 +1609,9 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   // in workspace-write) died on every command, and claude broke on home-root config writes. Any
   // future confinement must go through the tool's OWN sandbox settings, never an exec wrapper.
   const nativeArgv = TOOLS[tool].argv(launchTask, argvOpts);
-  if (tool === 'codex' && (local?.since || local?.workspace)) {
+  // Codex resume and interactive launches have no task to prefix. Refresh the
+  // live release guidance there as well, including on migrated devices.
+  if (tool === 'codex' && (local?.since || local?.workspace || (isolated && (resume || !launchTask)))) {
     nativeArgv.push('-c', 'developer_instructions=' + JSON.stringify(argvOpts.appendPrompt));
   }
   const argv = tool === 'claude' ? adaptClaudeLaunch(nativeArgv, argvOpts) : nativeArgv;
@@ -1617,11 +1623,13 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   const envMap = typeof baseEnv === 'function' ? baseEnv({ model, effort, autonomy, fastMode, resume, viaProxy }) : baseEnv;
   const toolEnv = Object.entries({ ...envMap, ...continuationNativeEnv(sid, tool, privateNative) }).map(([k, v]) => `${k}=${shquote(String(v))}`).join(' ');
   const storageEnv = Object.entries(sessionStorageEnv(sid, local?.storage ? localRoot(sid) : undefined)).map(([k, v]) => `${k}=${shquote(String(v))}`).join(' ');
-  // Isolated (worktree) sessions get AIOS_NO_DEPLOY=1 so `bin/deploy` refuses (it must run only from the
-  // canonical main checkout). This — not a filesystem sandbox — is the isolation interlock: full-autonomy
-  // agents run unsandboxed by operator policy. Other projects' operator-authorized release contracts
-  // may grant child-command-only permission through the live command guard; never drop this flag globally.
-  const noDeploy = isolated ? 'AIOS_NO_DEPLOY=1 ' : '';
+  // Keep the self-deployer interlock wherever the canonical checkout is
+  // reachable. Every isolated project still uses the live package guard.
+  const noDeploy = isolated && requiresControllerGuard({
+    session, project, node: EXECUTION_NODE, selfDeploy: selfDeployProject(project),
+    controllerPresent: existsSync(join(homedir(), 'aios', 'bin', 'deploy')),
+  }) ? 'AIOS_NO_DEPLOY=1 ' : '';
+  const releaseContext = isolated ? `AIOS_RELEASE_CONTEXT_URL=${shquote(SELF_URL + '/api/session/' + sid + '/release-context')} ` : '';
   // Deploy-source contract (release_targets, set in the Projects UI): injected so both Claude's hook
   // and the cross-tool command wrappers can block a DIRECT deploy from the wrong tree/branch.
   const contract = deployContract(project?.id);
@@ -1629,9 +1637,9 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
     ? (contract.source_dir ? `AIOS_DEPLOY_SOURCE_DIR=${shquote(contract.source_dir)} ` : '') + (contract.source_branch ? `AIOS_DEPLOY_BRANCH=${shquote(contract.source_branch)} ` : '')
     : '';
   // Codex has no Claude-style PreToolUse hook, so put the best-effort deploy wrappers first for every
-  // tool. They are inert when neither AIOS_NO_DEPLOY nor a release contract is present.
+  // tool. Both pre-upgrade and current isolated sessions check permission at command time.
   const guardBin = join(ROOT, 'scripts', 'guard-bin');
-  const line = `export PATH=${shquote(guardBin)}:"${TOOL_PATH}:$PATH"; ${toolEnv ? toolEnv + ' ' : ''}${storageEnv} ${noDeploy}${deployEnv}AIOS_SESSION_ID=${sid} AIOS_URL=${SELF_URL} ${cmd}`;
+  const line = `export PATH=${shquote(guardBin)}:"${TOOL_PATH}:$PATH"; ${toolEnv ? toolEnv + ' ' : ''}${storageEnv} ${noDeploy}${releaseContext}${deployEnv}AIOS_SESSION_ID=${sid} AIOS_URL=${SELF_URL} ${cmd}`;
   // NEVER type the full launch line into the pane: a long task pushes it past the kernel's
   // canonical-mode line limit (MAX_CANON = 1024 on macOS) — the freshly-spawned shell hasn't
   // entered raw mode yet, so everything beyond 1KB is silently dropped and the truncated,

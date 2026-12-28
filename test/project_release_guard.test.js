@@ -33,8 +33,8 @@ await chmod(join(fakeBin, 'npm'), 0o755);
 const options = { tool: 'npm', args: ['run', 'deploy:frontend'], cwd: join(repo, 'web') };
 const guard = resolve('scripts/aios-command-guard.sh');
 const run = (args = options.args, extra = {}, direct = false, onWait = () => {}) => new Promise((ok, no) => {
-  const child = spawn(direct ? process.execPath : guard, direct ? [resolve('bin/project-release-guard.mjs'), 'npm', ...args] : args, { cwd: options.cwd, env: { ...process.env, PATH: fakeBin + ':' + process.env.PATH,
-    AIOS_SESSION_ID: context.session_id, AIOS_URL: base, AIOS_GUARDED_COMMAND: 'npm', AIOS_NO_DEPLOY: '1',
+  const child = spawn(direct ? process.execPath : guard, direct ? [resolve('bin/project-release-guard.mjs'), ...(direct === 'check' ? ['--check'] : []), 'npm', ...args] : args, { cwd: options.cwd, env: { ...process.env, PATH: fakeBin + ':' + process.env.PATH,
+    AIOS_SESSION_ID: context.session_id, AIOS_URL: base, AIOS_GUARDED_COMMAND: 'npm', AIOS_NO_DEPLOY: '1', AIOS_RELEASE_CONTEXT_URL: '',
     AIOS_DEPLOY_SOURCE_DIR: '/stale/launch/value', AIOS_DEPLOY_BRANCH: 'stale', AIOS_DEPLOY_CANDIDATE_SHA: sha, DEV_VARS: '', ...extra } });
   let stdout = '', stderr = '';
   child.stdout.on('data', b => stdout += b); child.stderr.on('data', b => { stderr += b; if (stderr.includes('waiting for the current publisher')) onWait(); });
@@ -76,6 +76,28 @@ try {
   assert.throws(() => releaseScripts([{ cwd: '.', script: 'deploy; rm' }]), /invalid/);
   await assert.rejects(fetchReleaseContext('s_release', 'https://example.com', () => { throw new Error('must not fetch'); }), /local AIOS/);
   assert.equal((await fetchReleaseContext('s_release', base)).project_id, 'p_release');
+
+  const worker = { AIOS_NO_DEPLOY: undefined, AIOS_RELEASE_CONTEXT_URL: base + '/api/session/s_release/release-context' };
+  liveContext = { ...context, lock_dir: join(fixture, 'check-only') };
+  const preflight = await run(options.args, { ...worker, TEST_RELEASE_EXIT: '9' }, 'check');
+  assert.equal(preflight.code, 0, preflight.stderr);
+  assert.deepEqual(JSON.parse(preflight.stdout), { ok: true, published: false, ...await checkProjectRelease(context, options) });
+  assert.equal((await run(['run', 'deploy:unsafe'], worker, 'check')).code, 126);
+  assert.equal((await run(options.args, { ...worker, AIOS_DEPLOY_CANDIDATE_SHA: '0'.repeat(40) }, 'check')).code, 126);
+  await assert.rejects(readFile(join(liveContext.lock_dir, 'p_release.lock')), { code: 'ENOENT' });
+  liveContext = context;
+  assert.equal((await run(options.args, worker)).code, 0, 'worker routes through the reviewed command');
+  assert.equal((await run(['run', 'deploy:unsafe'], worker)).code, 126);
+  liveContext = { ...context, auto_release: false };
+  assert.equal((await run(options.args, worker)).code, 126, 'revocation applies on a worker without the old flag');
+  liveContext = { session_id: context.session_id, project_id: context.project_id, auto_release: false };
+  for (const env of [worker, {}]) {
+    const denied = await run(options.args, env);
+    assert.equal(denied.code, 126);
+    assert.match(denied.stderr, /project’s own reviewed workflow/);
+    assert.equal(denied.stdout, '');
+  }
+  liveContext = context;
 
   let result = await run();
   assert.equal(result.code, 0, result.stderr);

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { fetchReleaseContext, runProjectRelease } from '../src/project_release_guard.js';
+import { checkProjectRelease, fetchReleaseContext, runProjectRelease } from '../src/project_release_guard.js';
 import { access, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { join, delimiter } from 'node:path';
@@ -21,16 +21,25 @@ async function nativePackageTool(tool) {
 }
 
 try {
-  const [tool, entry, ...rest] = process.argv.slice(2);
+  const check = process.argv[2] === '--check';
+  const [tool, entry, ...rest] = process.argv.slice(check ? 3 : 2);
   // Stable entry: node RUNNER npm run deploy:frontend. A login shell need not retain our PATH
   // wrapper. Keep the existing wrapper's explicit executable argument supported too.
   const direct = entry === 'run' || entry === 'run-script';
-  const executable = direct ? await nativePackageTool(tool) : entry;
   const args = direct ? [entry, ...rest] : rest;
   const refreshContext = () => fetchReleaseContext(process.env.AIOS_SESSION_ID, process.env.AIOS_URL);
   const context = await refreshContext();
-  const env = { ...process.env, PATH: (process.env.PATH || '').split(delimiter).filter(dir => !dir.replace(/\/$/, '').endsWith('/scripts/guard-bin')).join(delimiter) };
-  process.exitCode = await runProjectRelease(context, { tool, executable, args, cwd: process.cwd(), env, refreshContext });
+  if (check) {
+    // Observe only. No publisher lock, child command, env grant or persisted approval.
+    const result = await checkProjectRelease(context, { tool, args: [entry, ...rest],
+      expectedSha: process.env.AIOS_DEPLOY_CANDIDATE_SHA });
+    await nativePackageTool(tool);
+    console.log(JSON.stringify({ ok: true, published: false, ...result }));
+  } else {
+    const executable = direct ? await nativePackageTool(tool) : entry;
+    const env = { ...process.env, PATH: (process.env.PATH || '').split(delimiter).filter(dir => !dir.replace(/\/$/, '').endsWith('/scripts/guard-bin')).join(delimiter) };
+    process.exitCode = await runProjectRelease(context, { tool, executable, args, cwd: process.cwd(), env, refreshContext });
+  }
 } catch (error) {
   console.error('Supercalm release guard: ' + error.message);
   process.exitCode = 126;

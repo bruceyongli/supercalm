@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Best-effort deploy-source enforcement for agent shells, including Codex (which does not expose
 # Claude's PreToolUse hook). This script is reached through scripts/guard-bin/* wrappers placed first
-# on PATH at launch. It is intentionally inert unless AIOS_NO_DEPLOY or a project release contract is
-# present, and always delegates non-deploy commands byte-for-byte.
+# on PATH at launch. Isolated projects consult the current release policy,
+# including sessions started before the live context URL was introduced.
 set -u
 
 tool="${AIOS_GUARDED_COMMAND:-$(basename "$0")}"
@@ -65,18 +65,21 @@ fi
 
 deny() {
   printf 'Supercalm deploy guard blocked: %s\n' "$1" >&2
-  printf 'Deploy from the declared release checkout through its reviewed release path; isolated agent worktrees must integrate first.\n' >&2
+  printf 'Check the project release workflow at $AIOS_URL/api/session/$AIOS_SESSION_ID/release-context. Only SuperCalm itself uses /integrate.\n' >&2
   exit 126
 }
 
-if [ "${AIOS_NO_DEPLOY:-0}" = "1" ]; then
+if [ "${AIOS_NO_DEPLOY:-0}" = "1" ] || [ -n "${AIOS_RELEASE_CONTEXT_URL:-}" ]; then
   # The self-publisher flag must not permanently strand other projects. Consult the live, operator-owned
   # source/script contract so already-running sessions gain the same entry without restarting their CLI.
   # The helper checks the exact committed source and owns a per-project lease for the whole command.
   if [ -n "${AIOS_SESSION_ID:-}" ] && [ "$direct_vendor" -eq 0 ]; then
     PATH="$clean_path" exec node "$(dirname "$0")/../bin/project-release-guard.mjs" "$tool" "$real" "$@"
   fi
-  deny "this session is an isolated worktree; use its configured project release entry (AIOS itself uses canonical bin/deploy)"
+  if [ "$direct_vendor" -eq 1 ]; then
+    deny "direct vendor upload from an isolated worktree bypasses the reviewed release workflow"
+  fi
+  deny "missing session identity for this isolated worktree"
 fi
 
 source_dir="${AIOS_DEPLOY_SOURCE_DIR:-}"

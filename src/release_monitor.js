@@ -18,7 +18,7 @@ import { DATA_DIR, ROOT } from './config.js';
 import { applyMigrations, ensureColumn } from './migrations.js';
 import { releaseScripts } from './project_release_guard.js';
 import { route, json, readJson } from './server.js';
-import { assertCompleteReleaseSource } from './release_contract.js';
+import { assertCompleteReleaseSource, releaseWorkflow } from './release_contract.js';
 import { EXECUTION_NODE, remoteSession } from './execution_identity.js';
 import { executionNode, nodeRequest } from './execution_transport.js';
 import { projectReleaseEnvironment } from './project_release_environment.js';
@@ -51,6 +51,7 @@ applyMigrations(db, [{
   },
 }]);
 const sameSource = (a, b) => { try { return realpathSync(a) === realpathSync(b); } catch { return a === b; } };
+export const selfDeployProject = project => sameSource(project?.path, ROOT);
 
 const CHECK_DEBOUNCE = Number(process.env.AIOS_RELEASE_DEBOUNCE || 2); // consecutive bad checks before alerting
 const FETCH_TIMEOUT_MS = Number(process.env.AIOS_RELEASE_TIMEOUT_MS || 12000);
@@ -104,7 +105,7 @@ export function setTarget(projectId, patch = {}) {
   if (next.live_url && !/^https?:\/\//i.test(next.live_url)) throw new Error('live_url must be http(s)://');
   assertCompleteReleaseSource(next.source_dir, next.source_branch);
   if (next.auto_release && (!next.source_dir || !next.release_scripts.length)) throw new Error('auto_release requires a complete source contract and reviewed release_scripts');
-  if (next.auto_release && sameSource(store.getProject(projectId)?.path, ROOT)) throw new Error('AIOS itself uses bin/deploy, not a project package release entry');
+  if (next.auto_release && selfDeployProject(store.getProject(projectId))) throw new Error('AIOS itself uses bin/deploy, not a project package release entry');
   _upsert.run(projectId, next.enabled, next.live_url, next.expect, next.forbid, next.source_dir, next.source_branch, next.interval_sec, now(), next.auto_release, JSON.stringify(next.release_scripts));
   return getTarget(projectId);
 }
@@ -216,17 +217,19 @@ route('GET', '/api/session/:id/release-context', (req, res, { id }) => {
   const project = session?.project_id ? store.getProject(session.project_id) : null;
   if (!session || !project) return json(res, 404, { error: 'no session project' });
   const target = getTarget(project.id);
-  json(res, 200, { ok: true, context: {
+  const context = {
     session_id: id, project_id: project.id, project_path: project.path,
-    project_repository_paths: projectRepositoryPaths(project.id),
-    self_deploy: sameSource(project.path, ROOT),
+    self_deploy: selfDeployProject(project),
     auto_release: !!target?.auto_release,
     source_dir: target?.source_dir || '', source_branch: target?.source_branch || '',
     environment_file: projectReleaseEnvironment(project.id),
     release_runner: { node: process.execPath, script: join(ROOT, 'bin', 'project-release-guard.mjs') },
     release_scripts: JSON.parse(target?.release_scripts || '[]'),
     lock_dir: join(DATA_DIR, 'project-release-locks'),
-  } });
+    project_repository_paths: projectRepositoryPaths(project.id),
+  };
+  // Put the decision ahead of potentially hundreds of registered paths.
+  json(res, 200, { ok: true, context: { workflow: releaseWorkflow(context), ...context } });
 });
 
 route('GET', '/api/project/:id/release', async (req, res, { id }) => {

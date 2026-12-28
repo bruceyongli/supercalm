@@ -39,6 +39,7 @@ function run(tool, args, { cwd = wrong, extra = {} } = {}) {
       AIOS_DEPLOY_SOURCE_DIR: source,
       AIOS_DEPLOY_BRANCH: 'release',
       AIOS_NO_DEPLOY: '0',
+      AIOS_RELEASE_CONTEXT_URL: '',
       ...extra,
     },
   });
@@ -72,5 +73,10 @@ execFileSync('git', ['-C', source, 'switch', '-q', 'release']);
 r = run('wrangler', ['deploy'], { cwd: source, extra: { AIOS_NO_DEPLOY: '1' } });
 assert.equal(r.status, 126, 'isolated session cannot deploy even from the release tree');
 assert.match(r.stderr, /isolated worktree/);
+
+r = run('wrangler', ['deploy'], { cwd: source, extra: { AIOS_RELEASE_CONTEXT_URL: 'http://localhost/api/session/s_fixture/release-context' } });
+assert.equal(r.status, 126, 'worker holds the same direct upload boundary without the controller flag');
+assert.match(r.stderr, /direct vendor upload/);
+assert.doesNotMatch(r.stderr, /must integrate first/);
 
 console.log('command_guard.test ok');
