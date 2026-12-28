@@ -24,7 +24,7 @@ export function designThreads({db, getProject, notify, invalid, validId}) {
   const rename = db.prepare('UPDATE designer_threads SET title=?,revision=revision+1 WHERE root=?');
   const history = db.prepare(`SELECT id,root,parent,version,feedback,createdAt,approvedAt,
     json_extract(design,'$.checks') AS checks,json_extract(design,'$.engine') AS engine,
-    json_extract(design,'$.manual') AS manual FROM studio_designs WHERE root=? AND projectId=? ORDER BY version DESC`);
+    json_extract(design,'$.manual') AS manual,json_extract(design,'$.hasReference') AS hasReference FROM studio_designs WHERE root=? AND projectId=? ORDER BY version DESC`);
   // A lost model turn is never replayed on boot. Preserve its text for explicit retry.
   for (const t of db.prepare('SELECT root,job FROM designer_threads WHERE job IS NOT NULL').all()) {
     const j = JSON.parse(t.job);

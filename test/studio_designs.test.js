@@ -139,5 +139,24 @@ waiting.shift()();await tick();
 assert.equal(waiting.length,0);
 assert.equal((await worker.list(null,null,queued.body.thread)).design.brief,'Second');
 assert.equal((await worker.list(null,null,stopped.body.thread)).design,null);
+// A single inspiration image is ephemeral multimodal input, never an A/B review or a stored attachment.
+let captured;
+const visual=studioDesigns({db,getProject,host:async()=>({level:'healthy'}),hermes:async()=>true,
+  generate:async args=>{captured=args;return {...spec,engine:args.engine};}});
+const ref={...create,id:randomUUID(),reference:review.image};
+assert.throws(()=>visual.submit({...ref,reference:'https://example.test/picture.jpg'}),/reference/);
+assert.throws(()=>visual.submit({...review,id:randomUUID(),reference:review.image}),/reference/);
+const pending=visual.submit(ref);
+assert.equal(pending.text,ref.brief);
+assert.equal(pending.hasReference,true);
+assert(!JSON.stringify(db.prepare('SELECT job FROM designer_threads WHERE root=?').get(ref.id)).includes('base64'));
+assert.throws(()=>visual.submit({...ref,reference:review.image+'AA'}),/already used/);
+await tick();
+assert.equal(captured.reference,ref.reference);
+assert.equal(captured.image,undefined);
+const generated=await visual.list(projectId,null,ref.id);
+assert.equal(generated.versions[0].hasReference,1);
+assert.equal(generated.design.reviews.length,0);
+assert(!JSON.stringify(generated).includes('base64'));
 db.close();
 console.log('Design versions, project boundaries, approval, recovery, review and cancellation passed');

@@ -140,11 +140,15 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
     const brief = prior?.brief || required(input.brief, 3000);
     const feedback = action === 'revise' || action==='edit' ? required(input.feedback, 1800) : '';
     const image = action === 'review' ? input.image : undefined;
-    if (action === 'review' && (typeof image !== 'string' || image.length > 4000000 ||
-      !/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+={0,2}$/.test(image))) {
-      throw invalid('Select two screenshots, up to 3 MB combined after resizing.');
+    const reference = input.reference;
+    const jpeg = value => typeof value === 'string' && value.length <= 4000000 &&
+      /^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+={0,2}$/.test(value);
+    if (action === 'review' && !jpeg(image)) throw invalid('Select two screenshots, up to 3 MB combined after resizing.');
+    if (reference !== undefined && (!['create','revise'].includes(action) || !jpeg(reference))) {
+      throw invalid('Choose a single reference image up to 3 MB after resizing.');
     }
     const parts=[projectId, action, engine, prior?.id, brief, feedback, image];
+    if (reference) parts.push(reference);
     if (action==='create' && thread) parts.push(thread);
     if (action==='edit') parts.push(input.html);
     const fingerprint = createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -169,6 +173,7 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
     }
     const ctrl = new AbortController();
     const job={id,action,target:prior?.id,startedAt:Date.now(),state:'working',queued:!!active,text:image ? '' : feedback || brief,engine};
+    if (reference) job.hasReference = true;
     threads.change(root,job);
     async function work() {
       const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(180000)]);
@@ -183,11 +188,11 @@ export function studioDesigns({db, getProject, getSession = () => null, generate
         if (['critical','warning'].includes(resources?.level)) throw invalid('Host under pressure. Retry after memory usage settles.',503);
         signal.throwIfAborted();
         const previous = prior && {html:prior.html, css:prior.css, checks:prior.checks};
-        const result = await generate({engine, brief, feedback, image, previous, signal});
+        const result = await generate({engine, brief, feedback, image, reference, previous, signal});
         signal.throwIfAborted();
         if (project(projectId).path !== p.path) throw invalid('The project changed while designing.');
         if (image) saveReview.run(id,target,Date.now(),JSON.stringify(result),fingerprint);
-        else save.run(id,projectId,root,prior?.id || null,root,brief,feedback,Date.now(),JSON.stringify(result),fingerprint);
+        else save.run(id,projectId,root,prior?.id || null,root,brief,feedback,Date.now(),JSON.stringify(reference ? {...result,hasReference:true} : result),fingerprint);
         threads.change(root);
       } catch (e) {
         const error = ctrl.signal.aborted ? 'Cancelled.' : signal.aborted ? 'The designer timed out. Try a smaller scope.' :

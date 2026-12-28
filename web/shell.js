@@ -921,6 +921,7 @@ export async function openLaunch(opts = {}) {
   else if (opts.newProject || opts.path) { q('#nl-project').value = '__new'; if (opts.path) q('#nl-path').value = opts.path; }
   syncNewProj();
   if (opts.designer) q('[data-tool=designer]')?.click();
+  if (opts.initialTask) q('#nl-task').value = opts.initialTask;
   if (q('#nl-project').value === '__new' && !q('#nl-path').value) setTimeout(() => q('#nl-path').focus(), 0);
   q('#nl-path')?.addEventListener('input', () => { const seg = q('#nl-path').value.split('/').filter(Boolean).pop() || ''; if (!q('#nl-name').value) q('#nl-name').placeholder = seg || 'auto from path'; });
   if (review) {

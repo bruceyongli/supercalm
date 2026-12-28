@@ -6,6 +6,7 @@ const paths = {
   download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   file: 'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h4',
   folder: 'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  canvas: 'M5 2v20M19 2v20M2 5h20M2 19h20',
   edit: 'M5 15 16 4l4 4L9 19l-5 1zM13 7l4 4',
   pulse: 'M1 12h5l3-8 4.5 16 3.3-11 2.2 3H23',
   plus: 'M5 12h14M12 5v14',
@@ -42,7 +43,7 @@ export function quotedPrompt(quote, draft) {
 
 // The quote is separate from the editable draft and scoped to one session in this tab.
 export function installQuote(root, id, input) {
-  const key = 'aios_quote_' + id;
+  const key = () => 'aios_quote_' + (typeof id === 'function' ? id() : id);
   const preview = root.querySelector('[data-quote-text]');
   let value;
   function set(next) {
@@ -51,25 +52,28 @@ export function installQuote(root, id, input) {
     preview.textContent = value ? value.author + ': ' + value.text : '';
     preview.setAttribute('aria-expanded', 'false');
     try {
-      if (value) sessionStorage.setItem(key, JSON.stringify(value));
-      else sessionStorage.removeItem(key);
+      if (value) sessionStorage.setItem(key(), JSON.stringify(value));
+      else sessionStorage.removeItem(key());
     } catch { /* In-memory drafts still work with storage disabled. */ }
   }
-  try { set(JSON.parse(sessionStorage.getItem(key))); } catch { set(null); }
+  function restore() {
+    try { set(JSON.parse(sessionStorage.getItem(key()))); } catch { set(null); }
+  }
+  restore();
   preview.onclick = () => preview.setAttribute('aria-expanded', String(preview.getAttribute('aria-expanded') !== 'true'));
   root.querySelector('[data-unquote]').onclick = () => { set(null); input.focus(); };
-  return { set, get: () => value, format: draft => quotedPrompt(value, draft) };
+  return { set, restore, get: () => value, format: draft => quotedPrompt(value, draft) };
 }
 
-export function installTemplates(root, select, fileInput, triggers, signal, closeSettings) {
+export function installTemplates(root, select, fileInput, triggers, signal, closeSettings, custom) {
   const close = () => {
     root.hidden = true;
     triggers.forEach(btn => btn.setAttribute('aria-expanded', 'false'));
   };
-  const icons = ['search', 'code', 'branch', 'check', 'handoff'];
+  const icons = custom ? custom.map(([, , icon]) => icon) : ['search', 'code', 'branch', 'check', 'handoff'];
   const options = Array.from(select.options).slice(1);
-  for (const option of [...options.filter(o => o.value !== '1'), ...options.filter(o => o.value === '1')]) {
-    if (option.value === '1') {
+  for (const option of custom ? options : [...options.filter(o => o.value !== '1'), ...options.filter(o => o.value === '1')]) {
+    if (!custom && option.value === '1') {
       const more = document.createElement('details');
       more.innerHTML = '<summary>More templates</summary>';
       root.append(more);
@@ -83,7 +87,7 @@ export function installTemplates(root, select, fileInput, triggers, signal, clos
       select.value = option.value;
       select.dispatchEvent(new Event('change', { bubbles: true }));
     };
-    (option.value === '1' ? root.lastElementChild : root).append(button);
+    (!custom && option.value === '1' ? root.lastElementChild : root).append(button);
   }
   root.querySelector('[data-choose-files]').onclick = () => { close(); fileInput.click(); };
   triggers.forEach(btn => {

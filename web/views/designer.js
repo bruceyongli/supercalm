@@ -1,14 +1,21 @@
-import { api, escapeHtml as esc, setSessionBrowserIdentity, wireMic } from '../common.js';
-import { glyph, installDivider } from '../workspace-ui.js';
-import { installSessionViewportSync } from '../session-viewport.js';
+import { api, escapeHtml as esc, setSessionBrowserIdentity } from '../common.js';
+import { glyph, installDivider, quotedPrompt } from '../workspace-ui.js';
+import { workspaceTabs, storyPanelMarkup, storyFindMarkup, composerMarkup, mountComposer } from '../session-composer.js';
+import { initStoryView, setStoryActive } from '../story-view.js';
+import { download } from '../design-transfer.js';
+import { mountDesignReference } from '../design-reference.js';
 import { upsertSession, openLaunch, togglePin, pinLabel, subscribeHome, toast } from '../shell.js';
 import { studioDialog, option } from '../workflow-editor.js';
 import { mountCanvas } from '../design-editor.js';
 import { designReview, workflowURL } from '../design-review.js';
 
 const example='Design a weekly focus dashboard. Let me choose a day, inspect its sessions, then return to the week.';
-const when=ts=>new Date(ts).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
-const tabs=[['story','Story','story'],['canvas','Canvas','edit'],['split','Split','split']];
+const provider = id => ({hermes:'Hermes', spark:'Spark'})[id] || 'Designer';
+const prompts = [
+  ['Design a screen','Design a screen for …\nPeople should be able to …','edit'],
+  ['Add an interaction','When I select …, show …\nLet me return using …','branch'],
+  ['Adapt for mobile','Adapt the layout for a phone. Keep the primary action easy to reach and preserve the existing content.','device'],
+];
 const markup=`<div id="session-shell" class="session-shell embedded designer">
   <header>
     <button data-rail-toggle aria-controls="dk-side" aria-label="Show sidebar">${glyph('pulse')}</button>
@@ -17,28 +24,16 @@ const markup=`<div id="session-shell" class="session-shell embedded designer">
     </span>
     <span id="s-badge"><small>Designer</small></span>
     <div id="session-toolbar" class="session-toolbar">
-      <div class="workspace-tabs" role="group" aria-label="Session workspace">${tabs.map(([key,label,icon])=>
-        `<button data-pane="${key}" title="${label}" aria-label="${label}">${glyph(icon)}<span>${label}</span></button>`).join('')}</div>
+      ${workspaceTabs({key:'canvas',label:'Canvas',description:'View and edit the design'})}
+      <div class="view-actions">${storyFindMarkup}</div>
       <button id="session-more" title="Session actions" aria-label="Session actions">•••</button>
     </div>
   </header>
   <main class="session-main">
-    <section class="design-story" aria-label="Story">
-      <div class="design-log" role="log"></div>
-      <div class="design-status" role="status" hidden></div>
-      <form id="message-box" class="long-draft">
-        <textarea id="reply" data-request rows="1" aria-label="Design brief" placeholder="Describe your design…" disabled></textarea>
-        <div id="dictation-preview" hidden></div>
-        <select data-engine aria-label="Designer engine"></select>
-        <div class="composer-actions">
-          <span id="mic-status" role="status"></span>
-          <button type="button" id="mic" aria-label="Dictate"></button>
-          <button id="send" data-generate type="submit" disabled aria-label="Send" title="Send">${glyph('down')}</button>
-        </div>
-      </form>
-    </section>
-    <div id="workspace-divider" role="separator" aria-label="Resize Story and Canvas" aria-orientation="vertical" aria-valuemin="32" aria-valuemax="68" aria-valuenow="37" tabindex="0"></div>
-    <section class="design-canvas" aria-label="Design canvas"></section>
+    ${storyPanelMarkup}
+    <div id="workspace-divider" role="separator" aria-label="Resize Story and Canvas" aria-orientation="vertical" aria-valuemin="32" aria-valuemax="68" aria-valuenow="40" tabindex="0"></div>
+    <section class="design-canvas main-view-panel" aria-label="Design canvas"></section>
+    ${composerMarkup}
   </main>
   <div class="st-ui design-dialogs"></div>
 </div>`;
@@ -52,37 +47,60 @@ export function init(host, params) {
   const id=params.id,thread=id.slice(2);
   host.innerHTML=markup;
   const root=host.firstElementChild,q=s=>root.querySelector(s);
-  const log=q('.design-log'), stage=q('.design-canvas'),dialogs=q('.design-dialogs');
-  const input=q('#reply'),engine=q('[data-engine]'),form=q('#message-box'),status=q('.design-status');
-  let data,canvas,canvasCtrl,token=0,timer,refresh,submitting=false,dirty=false,dictating=false;
-  let layout,compact,initial=true,activeVersion=params.version,restoreScroll;
-  let followLatest=true,logWidth,logHeight;
+  const panel=q('#story-panel'), stage=q('.design-canvas'),dialogs=q('.design-dialogs');
+  const input=q('#reply'), form=q('#message-box'), status=q('#composer-notice');
+  const settings=q('#s-settings');
+  settings.innerHTML=`<label class="setting">Run with<select data-engine data-set="engine"></select></label>
+    <small data-model></small>`;
+  const engine=q('[data-engine]');
+  let data,canvas,canvasCtrl,token=0,timer,refresh,submitting=false,dirty=false;
+  let layout,compact,initial=true,activeVersion=params.version,reference,selecting=false;
   const busy=()=>data?.job?.state==='working';
   const fail=e=>{if(!signal.aborted)toast(e.message || 'Could not finish this action.');};
   const draftKey=()=>id+'.design.draft.'+(data?.design?.id || 'new')+'.'+(params.flow || '');
-  function draft(value) {
-    try{
-      if(value===undefined)return sessionStorage.getItem(draftKey()) || '';
-      if(value)sessionStorage.setItem(draftKey(),value);else sessionStorage.removeItem(draftKey());
-    }catch{return '';}
+  const revealDraft=()=>{if(layout==='canvas')setPane(compact?'story':'split');};
+  const composer=mountComposer({
+    shell:root,id,signal,sendInput,updateSendState:updateComposer,revealDraft,
+    draftStore:sessionStorage,draftKey,quoteKey:draftKey,prompts,
+    fork:detail=>openLaunch({projectId:data.projectId,designer:true,signal,initialTask:quotedPrompt(detail,'')}),
+    hint:()=>provider(engine.value),
+    stt:()=>data?'&project='+encodeURIComponent(data.projectId):'',
+    commands:()=>[
+      {name:'canvas',hint:'open design',run:()=>setPane('canvas')},
+      ...(busy()?[{name:'stop',hint:'cancel request',run:cancel}]:[]),
+    ],
+  });
+  reference=mountDesignReference({root,signal,draftKey,revealDraft,fail,updateComposer});
+  const paintStory=initStoryView({sessionId:id,panel,signal,source:{
+    icon:'sketch',cancel,decorate,empty,filters:[['artifact','Design versions'],['fail','Failures']],
+    open(version){
+      if(layout==='story')setPane(compact?'canvas':'split');
+      if(version!==activeVersion)void load(version);
+    },
+    async save(version){
+      try {
+        const d=version===activeVersion ? data.design : (await request(version)).design;
+        if(!signal.aborted && d?.id===version)download(d);
+      }catch(e){fail(e);}
+    },
+  }});
+  function cancel(){
+    if(busy() && !submitting)submit({action:'cancel',id:data.job.id}).catch(fail);
   }
   function setPane(mode) {
     if(mode==='split' && compact)mode='story';
-    if(mode==='canvas' && !q('.design-story').hidden && data){
-      rememberPosition();
-      restoreScroll=log.scrollTop;
-    }
+    const show=mode!=='canvas';
+    if(!show)setStoryActive(false);
     layout=mode;
     root.classList.toggle('story-split',mode==='split');
-    q('.design-story').hidden=mode==='canvas';
+    root.classList.toggle('story-mode',show);
+    form.hidden=panel.hidden=!show;
     stage.hidden=mode==='story';
     if(stage.hidden)canvas?.pause();
-    if(mode!=='canvas'){
-      updateComposer();
-      measureMessages();
-      if(!followLatest && restoreScroll!=null)log.scrollTop=restoreScroll;
-      restoreScroll=null;
-    }
+    if(show){
+      composer.autoExpandReply();
+      setStoryActive(true);
+    }else composer.setComposerSettingsOpen(false);
     for(const b of root.querySelectorAll('[data-pane]')){
       b.setAttribute('aria-pressed',String(b.dataset.pane===mode));
       b.hidden=compact && b.dataset.pane==='split';
@@ -95,46 +113,44 @@ export function init(host, params) {
     setPane(!compact?'split':data?.design || params.version?'canvas':'story');
   }
   for(const b of root.querySelectorAll('[data-pane]'))b.onclick=()=>setPane(b.dataset.pane);
+  q('#story-find').onclick=()=>window.dispatchEvent(new CustomEvent('aios:story-find',{detail:{sessionId:id}}));
+  document.addEventListener('keydown',e=>{
+    if(panel.hidden || e.isComposing || e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase()!=='f'
+       || document.querySelector('dialog[open],#dk-launch,.dk-drawer'))return;
+    e.preventDefault();
+    const field=q('.story-find:not([hidden]) input');
+    if(field)field.select();else q('#story-find').click();
+  },{signal});
   size();
   const observer=new ResizeObserver(size);
   observer.observe(root);
-  installDivider(q('#workspace-divider'),q('.session-main'),root,signal,37);
-  installSessionViewportSync({shell:root,input,signal});
+  installDivider(q('#workspace-divider'),q('.session-main'),root,signal,40);
   function updateComposer(){
-    input.disabled=!data || submitting;
-    q('#send').disabled=!data || submitting || busy() || dirty || dictating || !input.value.trim() || !engine.value;
+    input.disabled=!data;
+    const blocked=!data || submitting || selecting || busy() || dirty || form.dataset.dictating || !engine.value || reference?.pending();
+    q('#send').disabled=!!blocked || !input.value.trim();
     engine.disabled=submitting || busy();
-    input.style.height='auto';
-    input.style.height=Math.max(34,Math.min(180,input.scrollHeight))+'px';
-    q('#send').title=dirty?'Save your edits before requesting a revision':'Send';
-    status.hidden=!dirty;
-    status.textContent=dirty?'Canvas edits saved in this tab. Save a version to send more changes.':'';
+    const message=dirty?'Save the canvas as a version before sending another request.':'';
+    q('#send').title=message || 'Send';
+    status.hidden=!message;
+    if(status.textContent!==message)status.textContent=message;
   }
-  input.oninput=()=>{draft(input.value);updateComposer();};
-  input.onkeydown=e=>{
-    if(e.key==='Enter' && !e.shiftKey && !e.isComposing && e.keyCode!==229) {
-      e.preventDefault();
-      if(!q('#send').disabled)form.requestSubmit();
-    }
-  };
-  const mic=wireMic(q('#mic'),input,q('#mic-status'),{signal,
-    stt:()=>data?'&project='+encodeURIComponent(data.projectId):'',
-    inline:(phase,preview)=>{
-      dictating=['starting','recording','busy'].includes(phase);
-      if(dictating)form.dataset.dictating=phase;else delete form.dataset.dictating;
-      const el=q('#dictation-preview');
-      if(preview) {
-        el.innerHTML=esc(preview.before)+'<span>'+esc(preview.spoken)+'</span>'+esc(preview.after);
-        el.hidden=false;el.scrollTop=el.scrollHeight;
-      } else if(!dictating)el.hidden=true;
-      updateComposer();
-    }});
+  function showEngine(){
+    const toggle=q('#composer-settings-toggle');
+    toggle.innerHTML=glyph('tools')+'<span>'+esc(provider(engine.value))+'</span>'+glyph('down');
+    toggle.title=provider(engine.value)+' · Run settings';
+    toggle.setAttribute('aria-label',toggle.title);
+    q('[data-model]').textContent=(engine.value==='hermes'?'ACP · Spark · ':'Model · ')+data.model;
+    settings.setAttribute('aria-busy','false');
+    updateComposer();
+  }
+  engine.onchange=showEngine;
   const request=(version,scope=signal)=>api('api/studio/designs?'+new URLSearchParams({thread,...(version?{id:version}:{})}),{signal:scope});
   const post=body=>api('api/studio/designs',{signal,method:'POST',headers:{'content-type':'application/json','x-aios-studio':'1'},
     body:JSON.stringify({id:crypto.randomUUID(),thread,projectId:data.projectId,target:data.design?.id,...body})});
 
   function dialog(mode) {
-    if(!data?.design || dialogs.querySelector('dialog[open]'))return;
+    if(!data?.design || selecting || dialogs.querySelector('dialog[open]'))return;
     if(mode==='review' && (busy() || dirty || submitting))return fail(Error('Finish the current changes before reviewing.'));
     canvas?.pause();
     designReview(dialogs,{data,signal,mode,submit,engine:engine.value,dirty});
@@ -181,88 +197,71 @@ export function init(host, params) {
     setSessionBrowserIdentity({...s,project:{name:s.project},toolColor:'#79deca'});
     upsertSession(s);
   }
-  function story(){
+  function fill(text){
+    input.value=[input.value,text].filter(Boolean).join('\n\n');
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    input.focus();
+  }
+  function empty(el){
+    el.innerHTML=`<div class="design-intro"><h2>What are we designing?</h2>
+      <p>Describe the screen and how it should work.</p>
+      <button data-example>Try a weekly dashboard ${glyph('external')}</button></div>`;
+    el.querySelector('button').onclick=()=>input.value.trim()?input.focus():fill(example);
+  }
+  function decorate(el,ev){
+    if(ev.flow){
+      const flow=ev.flow;
+      const link=document.createElement('a');
+      link.className='design-return';
+      link.href=workflowURL(flow);
+      link.textContent=flow.title+' ↗';
+      el.append(link);
+      if(ev.canUseFeedback){
+        const button=document.createElement('button');
+        button.dataset.useFeedback='';
+        button.textContent='Use feedback';
+        button.onclick=()=>input.value.includes(flow.feedback)?input.focus():fill(flow.feedback);
+        el.append(button);
+      }
+    }
+    if(ev.retry){
+      const button=document.createElement('button');
+      button.dataset.retry='';
+      button.textContent='Restore request';
+      button.onclick=async()=>{
+        const {target,text}=ev.retry;
+        if(target && target!==activeVersion)await load(target);
+        if(!signal.aborted && (activeVersion || null)===(target || null))fill(text);
+      };
+      el.append(button);
+    }
+  }
+  function story(latest=false){
     const {design:d,versions,job}=data;
-    const message=text=>`<div class="design-user"><p>${esc(text)}</p><button data-more hidden>Show more</button></div>`;
-    const checkpoints=text=>text.split('\n').filter(Boolean);
-    const items=versions.slice().reverse().map(v=>{
-      const selected=v.id===d.id;
-      const lines=checkpoints(v.checks || '');
-      const from=versions.find(item=>item.id===v.parent);
-      return `<article data-turn="${esc(v.id)}">
-        ${message(v.feedback || d.brief)}
-        <div class="design-answer">
-          <small>${v.manual?'Canvas edit':'Designer'} <time>${esc(when(v.createdAt))}</time></small>
-          <button data-version="${esc(v.id)}" aria-current="${selected}">${glyph('edit')}<b>Prototype v${v.version}</b>${from && from.version!==v.version-1?' from v'+from.version:''}
-            ${v.approvedAt?' · Approved':''}${glyph('external')}</button>
-          ${lines.length?`<details ${selected?'open':''}><summary>Acceptance checks</summary>
-            <ul>${lines.map(line=>`<li>${esc(line)}</li>`).join('')}</ul></details>`:''}
-          ${selected?`<button data-story-review>${v.approvedAt?'Hand off…':'Review version'}</button>`:''}
-        </div>
-      </article>`;
+    const turns=[];
+    const byId=new Map(versions.map(v=>[v.id,v]));
+    const requestTurn=(v,text,ts)=>({
+      kind:'you',inputMessageId:v.id,body:text,ts,delivery:v.queued?'queued':'read',
+      resend:!v.hasReference && v!==job,chips:v.hasReference?['Reference image']:[],
     });
-    const source=data.flows?.find(f=>f.id===params.flow);
-    log.innerHTML=`<div class="design-dialogue">${items.join('')}
-      ${!d && !job?`<div class="design-intro">${glyph('edit')}<h2>What are we designing?</h2>
-        <p>Describe a screen and what happens when someone uses it.</p>
-        <button data-example>Try a weekly dashboard ${glyph('external')}</button></div>`:''}
-      ${source?`<div class="design-return"><a href="${esc(workflowURL(source))}">${glyph('branch')} ${esc(source.title)} ↗</a>
-        ${source.feedback?`<p>${esc(source.feedback)}</p>${source.designId===d?.id?'<button data-use-feedback>Use feedback</button>':''}`:''}</div>`:''}
-      ${job?`<article data-job>${job.text?message(job.text):''}
-        ${busy()?`<div class="design-busy"><span data-busy>${job.queued?'Queued':job.action==='review'?'Comparing screenshots':'Designing'}…</span><button data-cancel>Cancel</button></div>`:
-          `<p class="design-error">${esc(job.error)}</p>${job.text?'<button data-retry>Restore request</button>':''}`}</article>`:''}
-    </div>`;
-    const fill=text=>{input.value=[input.value,text].filter(Boolean).join('\n\n');input.oninput();input.focus();};
-    if(q('[data-example]'))q('[data-example]').onclick=()=>{
-      if(!input.value.trim())fill(example);
-      else input.focus();
-    };
-    if(q('[data-use-feedback]')){
-      const b=q('[data-use-feedback]');
-      if(initial && !input.value){input.value=source.feedback;draft(input.value);}
-      b.hidden=input.value.includes(source.feedback);
-      b.onclick=()=>{fill(source.feedback);b.hidden=true;};
+    for(const v of versions.slice().reverse()){
+      if(!v.manual)turns.push(requestTurn(v,v.feedback || d.brief,v.createdAt));
+      const parent=byId.get(v.parent)?.version;
+      const type=[v.id===d.id?'On canvas':'HTML',parent && parent!==v.version-1?'From v'+parent:'',
+        v.approvedAt?'Approved':''].filter(Boolean).join(' · ');
+      const checks=(v.checks || '').split('\n').map(line=>line.trim()).filter(Boolean);
+      const body=v.manual?v.feedback:checks.map(t=>checks.length===1?t:'- '+t.replace(/^[-*•]\s*/, '')).join('\n');
+      turns.push({kind:v.manual?'sys':'note',toolId:v.id,ts:v.createdAt,author:v.manual?'You':provider(v.engine),body,
+        artifact:{id:v.id,name:'Prototype v'+v.version,type,icon:'sketch',current:v.id===d.id}});
     }
-    if(q('[data-retry]'))q('[data-retry]').onclick=async()=>{
-      if(job.target && job.target!==d?.id)await load(job.target);
-      if(!signal.aborted && (data.design?.id || null)===(job.target || null))fill(job.text);
-    };
-    if(q('[data-cancel]'))q('[data-cancel]').onclick=()=>submit({action:'cancel',id:job.id}).catch(fail);
-    for(const b of log.querySelectorAll('[data-more]'))b.onclick=()=>{
-      b.textContent=b.parentNode.classList.toggle('open')?'Show less':'Show more';
-    };
-    for(const b of log.querySelectorAll('[data-version]'))b.onclick=()=>{
-      if(compact || layout==='story')setPane(compact?'canvas':'split');
-      if(d.id!==b.dataset.version)void load(b.dataset.version);
-    };
-    if(q('[data-story-review]'))q('[data-story-review]').onclick=()=>dialog('review');
-    followLatest=true;
-    measureMessages();
-    if(d && versions[0].id!==d.id && !job && !source && log.clientHeight){
-      q('[aria-current=true][data-version]')?.scrollIntoView({block:'nearest'});
-      rememberPosition();
-    }
+    const flow=data.flows?.find(f=>f.id===params.flow);
+    if(flow)turns.push({kind:'sys',toolId:flow.id,body:flow.feedback || '',flow,canUseFeedback:!!flow.feedback && flow.designId===activeVersion});
+    if(job?.text)turns.push(requestTurn(job,job.text,job.startedAt));
+    if(job && !busy())turns.push({kind:'fail',toolId:job.id,ts:job.startedAt,title:job.error,
+      body:job.hasReference?'Attach the reference image again before retrying.':'',retry:job.text?job:null});
+    const verb=job?.queued?'Queued':job?.action==='review'?'Comparing screenshots…':'Designing…';
+    paintStory(turns,busy()?{verb,detail:provider(job.engine)}:null,latest);
   }
-  // Wrapping, the keyboard and switching panes all change the last scroll
-  // offset. Follow the end only if the reader was already there.
-  function rememberPosition(){
-    // Chromium can clamp the offset and dispatch scroll before ResizeObserver.
-    if(log.clientWidth!==logWidth || log.clientHeight!==logHeight)return;
-    followLatest=log.scrollHeight-log.clientHeight-log.scrollTop<4;
-  }
-  log.addEventListener('scroll',rememberPosition,{signal,passive:true});
-  function measureMessages(){
-    if(!log.clientHeight)return;
-    for(const b of log.querySelectorAll('.design-user:not(.open) [data-more]')){
-      const p=b.previousElementSibling;
-      b.hidden=p.scrollHeight<=p.clientHeight+1;
-    }
-    logWidth=log.clientWidth;
-    logHeight=log.clientHeight;
-    if(followLatest)log.scrollTop=log.scrollHeight;
-  }
-  const messages=new ResizeObserver(measureMessages);
-  messages.observe(log);
   function showDesign(){
     canvasCtrl?.abort();canvas=null;dirty=false;
     canvasCtrl=new AbortController();
@@ -275,33 +274,46 @@ export function init(host, params) {
     try {
       canvas=mountCanvas(stage,{design:d,signal:canvasCtrl.signal,versions:data.versions,flows:data.flows || [],fail,
         review:dialog,selectVersion:id=>load(id),onChange:changed=>{
-          dirty=changed;updateComposer();
-          if(q('[data-story-review]'))q('[data-story-review]').hidden=dirty;
+          if(dirty!==changed){dirty=changed;updateComposer();}
         },
         save:html=>submit({action:'edit',html,feedback:'Edited on canvas · v'+d.version}),initialPhone:false});
     }catch(e){stage.textContent=e.message;fail(e);}
   }
   function paint(result){
     const switched=data?.design?.id!==result.design?.id || initial;
-    const followUp=switched && busy() && data.job.id===result.design?.id && input.value;
-    if(followUp)draft('');
-    if(switched)mic.abort();
+    // During generation the composer remains available for a follow-up. Move only
+    // the draft based on the completed request, never one from another branch.
+    const follows=switched && busy() && data.job.id===result.design?.id && data.job.target===data.design?.id;
+    const followUp=follows && {text:composer.draft(),quote:composer.quote.get(),key:draftKey()};
+    if(switched){
+      if(!follows)composer.mic.abort();
+      if(follows){
+        composer.quote.set(null);
+        try{sessionStorage.removeItem(followUp.key);}catch{}
+      }else if(!initial)composer.persistDraft();
+    }
     data=result;
     activeVersion=data.design?.id;
     const selected=engine.value || data.job?.engine || data.design?.engine;
-    engine.innerHTML=data.engines.map(e=>option(e.id,e.label,selected===e.id && e.installed)).join('');
+    engine.innerHTML=data.engines.map(e=>option(e.id,e.id==='hermes'?'Hermes':e.label,selected===e.id && e.installed)).join('');
     data.engines.forEach((e,i)=>{engine.options[i].disabled=!e.installed;});
     if(!engine.selectedOptions[0] || engine.selectedOptions[0].disabled)engine.value=data.engines.find(e=>e.installed)?.id || '';
-    engine.title=data.model;
+    showEngine();
     identity();
     if(switched){
-      input.value=followUp || draft();
-      if(followUp)draft(input.value);
+      composer.restoreDraft();
+      reference.restore(followUp?.key);
+      if(followUp?.quote)composer.quote.set(followUp.quote);
+      const flow=data.flows?.find(f=>f.id===params.flow && f.designId===activeVersion);
+      if(followUp?.text || initial && flow?.feedback && !input.value){
+        composer.setComposer(followUp?.text || flow.feedback);
+        composer.persistDraft();
+      }
     }
     input.maxLength=data.design?1800:3000;
-    input.placeholder=data.design?'Describe changes to v'+data.design.version+'…':'Describe your design…';
-    input.setAttribute('aria-label',data.design?'Revision request':'Design brief');
-    if(compact && switched)setPane(data.design?'canvas':'story');
+    input.placeholder=data.design?'Revise v'+data.design.version+'…':'Describe your design…';
+    const composing=follows && (input.value || form.dataset.dictating || composer.quote.get() || reference.value() || reference.pending());
+    if(compact && switched)setPane(data.design && !composing?'canvas':'story');
     const url=new URL(location.href);
     if(activeVersion)url.searchParams.set('version',activeVersion);
     history.replaceState(history.state,'',url);
@@ -322,14 +334,17 @@ export function init(host, params) {
           return monitor();
         }
         const completed=data.job.action==='review' ? data.job.target : data.job.id;
-        if(next.design?.id===completed || !activeVersion || !next.design || next.design.id===activeVersion)paint(next);
+        const followResult=next.design?.id===completed && data.job.target===activeVersion;
+        if(followResult || !activeVersion || !next.design || next.design.id===activeVersion)paint(next);
         else await load(activeVersion);
       }catch(e){if(!signal.aborted && current===token)monitor();}
     },1400);
   }
   async function load(version){
     if(submitting)return;
+    clearTimeout(timer);clearTimeout(refresh);
     const current=++token;
+    selecting=true;updateComposer();
     try{
       const result=await request(version);
       if(signal.aborted || current!==token)return;
@@ -338,7 +353,7 @@ export function init(host, params) {
     }catch(e){
       if(signal.aborted || current!==token)return;
       if(!data){
-        log.innerHTML='<div class="design-error"></div><button data-reload>Retry</button>';
+        panel.innerHTML='<div class="design-error"></div><button data-reload>Retry</button>';
         q('.design-error').textContent=e.message;
         q('[data-reload]').onclick=()=>load(version);
         setPane('story');
@@ -346,21 +361,32 @@ export function init(host, params) {
         if(q('[data-versions]'))q('[data-versions]').value=activeVersion;
         fail(e);monitor();
       }
+    }finally{
+      if(!signal.aborted && current===token){selecting=false;updateComposer();}
     }
   }
-  async function submit(body){
-    if(submitting || signal.aborted || busy() && body.action!=='cancel')throw Error('Wait for this design request to finish.');
+  async function submit(body,sent){
+    if(submitting || selecting || signal.aborted || busy() && body.action!=='cancel')throw Error('Wait for this design request to finish.');
     const current=++token;
     submitting=true;updateComposer();
     try{
       const result=await post(body);
       if(signal.aborted || current!==token)return;
-      if(['create','revise'].includes(body.action)){input.value='';draft('');}
+      if(sent){
+        if(sent.resend)composer.rememberHistory(sent.text);
+        else {
+          composer.pushHistory(sent.text);
+          if(composer.quote.get()===sent.quote)composer.quote.set(null);
+          if(input.value===sent.draft)composer.setComposer('');
+          composer.persistDraft();
+          reference.consume(sent.reference);
+        }
+      }
       if(body.action==='cancel'){monitor();return;}
       if(result.state==='working'){
         data.job=result;
         upsertSession({...data.session,status:'working',summary:'Designing'});
-        story();
+        story(true);
         if(!data.design)showDesign();
         monitor();
         return;
@@ -377,22 +403,27 @@ export function init(host, params) {
       if(!signal.aborted){updateComposer();monitor();}
     }
   }
-  form.onsubmit=e=>{
-    e.preventDefault();
-    if(q('#send').disabled)return;
-    const text=input.value.trim();
-    submit({engine:engine.value,...(data.design ? {action:'revise',feedback:text} : {action:'create',brief:text})}).catch(fail);
-  };
+  function sendInput({resend}={}){
+    if(!data || submitting || selecting || form.dataset.dictating || !engine.value)return;
+    if(busy() || dirty)return fail(Error(dirty?'Save your edits first.':'Wait for the current design request to finish.'));
+    if(!resend && q('#send').disabled)return;
+    const draft=input.value;
+    const text=resend?resend.text:composer.quote.format(draft.trim());
+    if(text.length>input.maxLength)return fail(Error('Shorten the message or quote to '+input.maxLength+' characters.'));
+    const image=resend?undefined:reference.value();
+    submit({engine:engine.value,reference:image,...(data.design?{action:'revise',feedback:text}:{action:'create',brief:text})},
+      {resend,text,draft,quote:composer.quote.get(),reference:image}).catch(fail);
+  }
   const unsubscribe=subscribeHome(home=>{
     const row=home.sessions.find(s=>s.id===id);
-    if(!data || !row || submitting || busy() || row.revision<=data.session.revision)return;
+    if(!data || !row || submitting || selecting || busy() || row.revision<=data.session.revision)return;
     clearTimeout(refresh);
     refresh=setTimeout(()=>{
-      if(!submitting && !busy() && !dirty && !input.value && !dialogs.querySelector('dialog[open]'))void load(activeVersion);
+      if(!submitting && !busy() && !dirty && !form.dataset.dictating && !input.value && !dialogs.querySelector('dialog[open]'))void load(activeVersion);
     },250);
   });
   signal.addEventListener('abort',()=>{
-    canvasCtrl?.abort();observer.disconnect();messages.disconnect();unsubscribe();clearTimeout(timer);clearTimeout(refresh);
+    canvasCtrl?.abort();observer.disconnect();unsubscribe();clearTimeout(timer);clearTimeout(refresh);
     for(const dlg of dialogs.querySelectorAll('dialog[open]'))dlg.close();
   },{once:true});
   void load(activeVersion);

@@ -1,10 +1,10 @@
 import { sessionFamilies } from './session-family.js';
 import { compareSessionResources } from './session-resources.js';
-import { glyph, installQuote, installTemplates, installPageDrop, installDivider } from './workspace-ui.js';
-import { $, api, createPreview, mediaPager, escapeHtml, wireMic, registerSW, isInteracting, setSessionBrowserIdentity, renderMarkdown, randomClientId } from './common.js';
+import { glyph, installPageDrop, installDivider } from './workspace-ui.js';
+import { $, api, createPreview, mediaPager, escapeHtml, registerSW, isInteracting, setSessionBrowserIdentity, renderMarkdown, randomClientId } from './common.js';
 import { initAgentPanel } from './agents/host.js';
 import { getHome, getLaunchOptions, mountShell, openLaunch, pinLabel, togglePin, subscribeSessionEvents, upsertSession } from './shell.js';
-import { bindPrompts } from './workspace-actions.js';
+import { workspaceTabs, composerMarkup, storyPanelMarkup, storyFindMarkup, mountComposer } from './session-composer.js';
 import { navigate, takeWorkflowDraft, designURL } from './navigation.js';
 import { stopAllPlayback as stopStoryVoice } from './tts-player.js'; // stop report narration on leave/switch (module-singleton audio)
 import { isStaleSessionPatch, mergeSessionPatch } from './session-state.js';
@@ -15,11 +15,10 @@ import { terminalFileReferences, installTerminalLinkTaps } from './terminal-file
 import { fitTerminalGrid } from './terminal-layout.js';
 import { installTerminalScrolling, terminalScrollMode, terminalHasNativeLatest, terminalLatestVisible } from './terminal-scroll.js';
 import { mountFilePreview, previewPdf, previewWorkbook } from './file-preview.js';
-import { attachmentDraft, captureTransferredFiles, COMPOSER_FILE_LIMIT, missingMediaBytes, previewDescriptor } from './composer-files.js';
+import { attachmentDraft, hasFilePayload, captureTransferredFiles, COMPOSER_FILE_LIMIT, missingMediaBytes, previewDescriptor } from './composer-files.js';
 import { installSessionCleanup } from './scratch-review.js';
 import { installSessionHandoff } from './session-handoff.js';
 import { groupedModelOptions, modelOptionLabel } from './model-select.js';
-import { installSessionViewportSync } from './session-viewport.js';
 import { sessionIndicator } from './session-indicator.js';
 
 // The session markup: the `.session-shell` grid + every panel, WITHOUT the sidebar (the surrounding
@@ -51,15 +50,11 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
           <button type="button" data-session-tools>${glyph('tools')}Workspace tools</button>
         </div>
         <div class="session-toolbar" id="session-toolbar">
-          <div class="story-toggle workspace-tabs" data-story-toggle role="group" aria-label="Session workspace">
-            <button data-mode="story" type="button" title="Plain-language story of the session" aria-label="Story">${glyph('story')}<span>Story</span></button>
-            <button data-mode="terminal" type="button" title="Raw terminal" aria-label="Terminal">${glyph('terminal')}<span>Terminal</span></button>
-            <button type="button" id="workspace-split" title="Compare Story and the live terminal" aria-label="Split" aria-pressed="false">${glyph('split')}<span>Split</span></button>
+          ${workspaceTabs({key:'terminal',label:'Terminal',description:'Raw terminal'},`
             <button data-mode="files" data-optional-workspace type="button" title="Files changed or referenced by this session" hidden>Files</button>
-            <button data-mode="preview" data-optional-workspace type="button" title="Preview session-produced files" hidden>Preview</button>
-          </div>
+            <button data-mode="preview" data-optional-workspace type="button" title="Preview session-produced files" hidden>Preview</button>`)}
           <div class="view-actions">
-            <button type="button" id="story-find" class="story-find-toggle" aria-expanded="false" aria-controls="story-search-bar" aria-label="Find in Story" title="Find in Story">${glyph('search')}</button>
+            ${storyFindMarkup}
             <button type="button" id="term-keys" aria-label="Terminal shortcuts" title="Terminal shortcuts" aria-pressed="false">${glyph('keyboard')}</button>
             <button type="button" id="term-draft" aria-label="Message composer" title="Message composer" aria-pressed="false">${glyph('draft')}</button>
           </div>
@@ -118,7 +113,7 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
       <main class="session-main">
         <div id="workspace-divider" role="separator" aria-label="Resize Story and Terminal" aria-orientation="vertical" aria-valuemin="32" aria-valuemax="68" aria-valuenow="50" tabindex="0"></div>
         <div id="term" class="term main-view-panel" data-main-panel="terminal"></div>
-        <section id="story-panel" class="story-panel main-view-panel" data-main-panel="story" data-story-panel hidden aria-live="polite"></section>
+        ${storyPanelMarkup}
         <section id="scrollback" class="scrollback-view main-view-panel" data-main-panel="scrollback" hidden aria-live="polite">
           <div class="scrollback-head">
             <span>Transcript</span>
@@ -176,41 +171,7 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
             </button>
           </div>
         </div>
-        <div class="message-box footer-composer" id="message-box" aria-label="Message composer">
-          <div id="composer-quote" hidden>${glyph('quote')}<button type="button" data-quote-text aria-expanded="false"></button><button type="button" data-unquote aria-label="Remove quote">×</button></div>
-          <div id="composer-add-menu" hidden>
-            <button type="button" data-choose-files>${glyph('attach')}Attach files</button>
-            <span class="workspace-label">Task templates</span>
-          </div>
-          <div class="attachment-list" id="attachments" hidden></div>
-          <textarea id="reply" rows="1" aria-label="Message" placeholder="Ask a follow-up or type / for templates…"></textarea>
-          <div id="dictation-preview" hidden></div>
-          <div class="composer-notice" id="composer-notice" role="status" aria-live="polite" hidden></div>
-          <div class="composer-bottom">
-            <div class="composer-options">
-              <div class="composer-settings-popover" id="composer-settings-popover">
-                <div class="composer-settings-head">
-                  <span>Run settings</span>
-                  <button type="button" id="composer-settings-close" aria-label="Close run settings">×</button>
-                </div>
-                <div class="settings composer-settings" id="s-settings" aria-busy="true">Loading settings…</div>
-                <div id="run-notice" role="status" hidden></div>
-              </div>
-              <select id="composer-prompts" title="Insert an editable task template" aria-label="Insert a task template"><option value="">Templates</option></select>
-              <button class="btn ghost icon-btn attach-btn attach-desktop" id="attach-desktop" type="button" aria-label="Attach files/images">+</button>
-              <input id="file-input" type="file" multiple hidden />
-            </div>
-            <button class="composer-hint" id="composer-hint" type="button" title="How Enter behaves — click to switch" hidden></button>
-            <div class="composer-actions">
-              <button class="btn ghost icon-btn attach-btn attach-mobile" id="attach" type="button" aria-label="Attach files/images">+</button>
-              <button class="composer-settings-toggle" id="composer-settings-toggle" type="button" aria-expanded="false" aria-label="Run settings" aria-controls="composer-settings-popover">${glyph('shield')}<span>Loading…</span>${glyph('down')}</button>
-              <span class="composer-action-spacer"></span>
-              <span class="mic-status" id="mic-status" role="status"></span>
-              <button class="btn mic" id="mic" type="button" aria-label="Dictate"></button>
-              <button class="btn ghost send-btn" id="send" type="button" aria-label="Send">↑</button>
-            </div>
-          </div>
-        </div>
+        ${composerMarkup}
       </main>
 
       <div class="usage-resizer" id="usage-resizer" role="separator" aria-orientation="vertical" aria-label="Resize agent panel"></div>
@@ -289,7 +250,6 @@ export function mountSession(hostEl, { id: startId = '', embedded = true } = {})
 // ---- split layout -----------------------------------------------------------
 const shell = $('#session-shell');
 if (params.get('from') === 'phone') shell.classList.add('from-phone');
-$('#composer-settings-popover').append($('#composer-hint'));
 const rail = $('#session-rail'); // null now: the sidebar is provided by the surrounding app-shell
 shell.classList.add('embedded'); // collapse the shell's own rail column to 0 (the sidebar lives outside it)
 
@@ -383,39 +343,14 @@ $('#session-more')?.addEventListener('click', (event) => {
 });
 $('#session-actions-menu')?.addEventListener('click', () => setSessionActionsOpen(false));
 
-function setComposerSettingsOpen(open) {
-  const composer = $('#message-box');
-  const trigger = $('#composer-settings-toggle');
-  if (!composer || !trigger) return;
-  if (open) {
-    updatePopoverSpace();
-    if (settingsRetry) void loadSettings(true);
-  }
-  composer.classList.toggle('settings-open', open);
-  trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
-}
-$('#composer-settings-toggle')?.addEventListener('click', (event) => {
-  event.stopPropagation();
-  setSessionActionsOpen(false);
-  setComposerSettingsOpen(!$('#message-box')?.classList.contains('settings-open'));
-});
-window.addEventListener('aios:run-options', () => {
-  revealDraft();
-  setComposerSettingsOpen(true);
-  $('#composer-settings-close').focus();
-}, { signal: _sig });
-$('#composer-settings-close')?.addEventListener('click', () => setComposerSettingsOpen(false));
-document.addEventListener('click', (event) => {
+document.addEventListener('click', event => {
   if (!event.target.closest('.session-actions')) setSessionActionsOpen(false);
-  if (!event.composedPath().includes($('#composer-settings-popover')) && !event.target.closest('#composer-settings-toggle, [data-run-options]')) setComposerSettingsOpen(false);
-}, { signal: _sig });
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
-  if ($('#message-box')?.classList.contains('settings-open')
-      || shell.classList.contains('workspace-menu-open') || shell.classList.contains('session-actions-open')) event.preventDefault();
+}, { signal:_sig });
+document.addEventListener('keydown', event => {
+  if(event.key!=='Escape') return;
+  if(shell.classList.contains('workspace-menu-open') || shell.classList.contains('session-actions-open')) event.preventDefault();
   setSessionActionsOpen(false);
-  setComposerSettingsOpen(false);
-}, { signal: _sig });
+}, { signal:_sig });
 
 function availableWidth() {
   return Math.max(640, shell.clientWidth || window.innerWidth);
@@ -1113,7 +1048,7 @@ async function openSessionStudio(action, selection) {
   try {
     const { openReview } = await import('./studio-review.js');
     if (!_sig.aborted) openReview({ id, action, selection, signal: _sig, openLaunch, trigger: workspaceAdd,
-      draft: () => histIdx === null ? reply.value : histStash });
+      draft: () => composer.draft() });
   } catch { if (!_sig.aborted) alert('Could not load review tools. Reload this page and try again.'); }
 }
 if (workspaceAdd && workspaceMenu) {
@@ -2172,7 +2107,7 @@ function fetchSessionInfo(reqId = id) {
       // ArrowUp/ArrowDown composer history. Merge once; never reopen them as visible attention items.
       for (const entry of session?.composer_history || []) {
         const text = String(entry?.text || '').trim();
-        if (text && !cmdHistory.includes(text)) rememberHistory(text);
+        if (text && !composer.hasHistory(text)) rememberHistory(text);
       }
       return requestScope.guard(requestToken, session);
     })
@@ -3287,14 +3222,10 @@ async function resumeSession() {
   }
 }
 const reply = $('#reply');
-const replyFullPlaceholder = reply.getAttribute('placeholder') || '';
 const sendBtn = $('#send');
-const micBtn = $('#mic');
-const attachBtns = [...document.querySelectorAll('.attach-btn')];
 const fileInput = $('#file-input');
+const PASTE_FILE_CHARS=2500, PASTE_FILE_LINES=40;
 const messageBox = $('#message-box');
-const speechPreview = $('#dictation-preview');
-const quote = installQuote($('#composer-quote'), id, reply);
 const attachmentBox = $('#attachments');
 const MAX_ATTACHMENTS = 20;
 const fileDraft = attachmentDraft(id, MAX_ATTACHMENTS);
@@ -3363,7 +3294,7 @@ function consumeComposerSend(clientMessageId, text, paths, clearText) {
     showComposerNotice('');
     return;
   }
-  if (clearText && histIdx === null) {
+  if (clearText && !composer.recalling()) {
     pushHistory(text);
     quote.set(null);
     reply.value = '';
@@ -3401,13 +3332,6 @@ function showComposerNotice(message) {
     el.hidden = true;
   }, 7000);
 }
-
-attachBtns.forEach((btn) => {
-  btn.innerHTML =
-    '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>';
-});
-sendBtn.innerHTML =
-  '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>';
 
 function formatBytes(bytes) {
   const n = Number(bytes || 0);
@@ -3461,44 +3385,6 @@ function uploadsPending() {
 
 function updateSendState() {
   sendBtn.disabled = !!messageBox.dataset.dictating || sendInFlight || uploadsPending() || (!reply.value.trim() && !readyAttachments().length);
-}
-
-function replyHeightCap() {
-  const viewportHeight = Number(window.visualViewport?.height || window.innerHeight || 800);
-  return compactComposerQuery.matches
-    ? Math.max(88, Math.min(180, Math.round(viewportHeight * 0.22)))
-    : Math.max(160, Math.min(360, Math.round(viewportHeight * 0.42)));
-}
-
-function updatePopoverSpace() {
-  const top = messageBox.getBoundingClientRect().top - (window.visualViewport?.offsetTop || 0);
-  messageBox.style.setProperty('--menu-space', Math.max(88, top - 15) + 'px');
-}
-
-function autoExpandReply() {
-  const field = speechPreview.hidden ? reply : speechPreview;
-  field.style.height = 'auto';
-  // Grow until the composer has used a useful share of the viewport, then scroll the text itself.
-  // Unbounded growth pushed the action row (including Send) below the iPhone viewport.
-  messageBox.classList.remove('long-draft');
-  field.style.overflowY = 'hidden';
-  const text = speechPreview.hidden ? reply.value : speechPreview.textContent;
-  if (text && (text.includes('\n') || field.scrollHeight > 36)) messageBox.classList.add('long-draft');
-  const desired = text ? Math.max(34, field.scrollHeight) : 34;
-  const cap = replyHeightCap();
-  field.style.height = Math.min(desired, cap) + 'px';
-  field.style.overflowY = desired > cap ? 'auto' : 'hidden';
-  updatePopoverSpace();
-  updateSendState();
-  clearTimeout(rzTimer);
-  rzTimer = setTimeout(syncSize, 80);
-}
-
-const compactComposerQuery = matchMedia('(max-width: 600px)');
-function syncReplyPlaceholder() {
-  const next = replyFullPlaceholder;
-  if (reply.getAttribute('placeholder') !== next) reply.setAttribute('placeholder', next);
-  autoExpandReply();
 }
 
 function removeAttachment(a) {
@@ -3909,12 +3795,6 @@ function addFiles(fileList, opts = {}) {
   fileDraft.changed();
 }
 
-function hasFilePayload(e) {
-  const dt = e.clipboardData || e.dataTransfer;
-  // Finder/Safari can advertise only the Files type until the actual drop.
-  return Array.from(dt?.types || []).includes('Files') || Array.from(dt?.items || []).some(item => item.kind === 'file') || !!dt?.files?.length;
-}
-
 function addTransfer(dt) {
   const expected = Math.max(dt.files?.length || 0, Array.from(dt.items || []).filter(i => i.kind === 'file').length);
   try {
@@ -3941,7 +3821,7 @@ function insertComposerReference(text) {
   revealDraft();
   const ref = String(text || '').trim();
   if (!ref) return;
-  histIdx = null;
+  composer.endRecall();
   const cur = reply.value || '';
   const start = reply.selectionStart ?? cur.length;
   const end = reply.selectionEnd ?? start;
@@ -4006,27 +3886,14 @@ window.addEventListener('aios:story-terminal', (e) => {
   if (e.detail?.sessionId === id) setMainView('terminal');
 }, { signal: _sig });
 
-window.addEventListener('aios:story-action', ({detail}) => {
-  if (detail?.sessionId !== id || typeof detail.text !== 'string' || (!detail.text.trim() && !(detail.action === 'resend' && detail.attachments?.length))) return;
-  if (detail.action === 'fork') return void openSessionStudio('handoff', detail);
-  revealDraft();
-  if (detail.action === 'quote') {
-    quote.set(detail);
-    reply.focus();
-  } else if (detail.action === 'resend' && detail.author === 'You') {
-    void sendInput({ resend: detail });
-  }
-}, { signal: _sig });
-
 async function sendInput({ resend } = {}) {
   // Button disabled alone is not a lock: keyboard sends bypass it, and input/viewport/upload
   // updates used to re-enable it during delivery. Claim synchronously before doing any async work.
   if (sendInFlight || messageBox.dataset.dictating) return;
   const draftAtSend = reply.value;
   // Sending recalled text is an explicit choice. Make it the live draft before taking the snapshot.
-  if (!resend && histIdx !== null) {
-    histIdx = null;
-    histStash = '';
+  if (!resend && composer.recalling()) {
+    composer.endRecall();
     persistDraft();
   }
   const quoteAtSend = quote.get();
@@ -4154,7 +4021,7 @@ async function sendInput({ resend } = {}) {
     scheduleComposerReceipt(0);
     if (requestScope.isCurrent(requestToken)) {
       if (parked && !accepted) {
-        if (!reply.value && histIdx === null) reply.value = draftAtSend;
+        if (!reply.value && !composer.recalling()) reply.value = draftAtSend;
         if (quoteAtSend === quote.get() && quoteAtSend) $('#composer-quote').hidden = false;
         renderAttachments();
       }
@@ -4165,148 +4032,27 @@ async function sendInput({ resend } = {}) {
   }
 }
 $('#b-resume').onclick = resumeSession;
-sendBtn.onclick = sendInput;
-// ---- "/" command palette (composer) -----------------------------------------
-// Type "/" at the start of the message box to open a small menu (like Claude Code / Codex desktop).
-// Commands are derived live from the existing session-settings controls (#s-settings) + the action
-// buttons, so they always match what this session supports; applying one just drives that existing
-// control (no duplicated settings logic). A "/cmd" that isn't a known Supercalm command is offered as
-// "send to agent" — covering codex/claude's own line commands (/compact, …). For the agent's NATIVE
-// interactive menu, type "/" directly in the terminal.
-const palette = document.createElement('div');
-palette.className = 'cmd-palette';
-palette.hidden = true;
-document.body.appendChild(palette); // body + position:fixed so the composer's overflow:auto can't clip it
-let paletteItems = [];
-let paletteSel = 0;
-const paletteOpen = () => !palette.hidden;
-
-function paletteCommands() {
-  const cmds = [];
-  const LABEL = { autonomy: 'permissions', effort: 'effort', model: 'model', orchestration: 'orchestration' };
-  $('#s-settings')?.querySelectorAll('select[data-set]').forEach((sel) => {
-    const cur = sel.options[sel.selectedIndex]?.text || '';
-    cmds.push({ name: LABEL[sel.dataset.set] || sel.dataset.set, hint: cur, run: () => { setComposerSettingsOpen(true); sel.focus(); try { sel.showPicker ? sel.showPicker() : sel.click(); } catch { sel.click(); } } });
-  });
-  const fast = $('#s-settings')?.querySelector('button[data-toggle="fastMode"]');
-  if (fast) cmds.push({ name: 'fast', hint: fast.getAttribute('aria-pressed') === 'true' ? 'on' : 'off', run: () => fast.click() });
-  cmds.push({ name: 'task', hint: 'new task card', run: () => window.dispatchEvent(new CustomEvent('aios:new-task')) });
-  cmds.push({ name: 'stop', hint: 'Ctrl-C', run: () => $('#b-stop').click() });
-  cmds.push({ name: 'kill', hint: 'end session', run: () => $('#b-kill').click() });
-  const resume = $('#b-resume');
-  if (resume && !resume.hidden) cmds.push({ name: 'resume', hint: 'restart', run: () => resume.click() });
-  // saved prompt snippets (quick-insert) + the manager
-  snippets.forEach((s) => cmds.push({ name: s.name, hint: 'snippet', snippet: s }));
-  cmds.push({ name: 'snippets', hint: 'manage saved prompts', run: () => openSnippetManager() });
-  return cmds;
-}
-
-function renderPalette() {
-  palette.innerHTML = paletteItems
-    .map((it, i) => `<div class="cmd-item ${i === paletteSel ? 'sel' : ''}" data-i="${i}"><span class="cmd-name">/${escapeHtml(it.name)}</span>${it.hint ? `<span class="cmd-hint">${escapeHtml(it.hint)}</span>` : ''}</div>`)
-    .join('');
-  palette.querySelectorAll('.cmd-item').forEach((el) => {
-    el.onmousedown = (e) => { e.preventDefault(); applyPalette(Number(el.dataset.i)); }; // mousedown keeps reply focused
-  });
-}
-
-function closePalette() { palette.hidden = true; paletteItems = []; }
-
-function applyPalette(i) {
-  const it = paletteItems[i];
-  if (!it) return;
-  closePalette();
-  if (it.send) return sendInput(); // unknown "/cmd" -> send the whole line to the agent
-  if (it.snippet) return insertSnippet(it.snippet.body); // saved prompt -> drop into the composer to edit/send
-  reply.value = '';
-  autoExpandReply();
-  persistDraft(); // the "/cmd" was consumed by a setting, not typed text — drop it from the saved draft
-  it.run();
-}
-
-function syncPalette() {
-  const m = /^\/(\S*)$/.exec(reply.value); // leading "/" and no space yet
-  if (!m) { if (paletteOpen()) closePalette(); return; }
-  const q = m[1].toLowerCase();
-  const matches = paletteCommands().filter((c) => c.name.startsWith(q));
-  paletteItems = matches.length ? matches : [{ name: reply.value.slice(1) || '…', hint: 'send to agent', send: true }];
-  paletteSel = 0;
-  renderPalette();
-  const r = messageBox.getBoundingClientRect(); // anchor just above the composer
-  palette.style.left = `${Math.round(r.left)}px`;
-  palette.style.width = `${Math.round(r.width)}px`;
-  palette.style.bottom = `${Math.round(window.innerHeight - r.top + 6)}px`;
-  palette.hidden = false;
-}
-
-// ---- composer history + crash-proof draft -----------------------------------
-// Terminal-style recall: ArrowUp/Down cycle previously-sent messages for THIS session. The unsent draft is
-// stashed the moment you step into history and brought back the instant you arrow down past the newest
-// entry — so an accidental arrow can never eat what you typed. The live draft is also mirrored to
-// localStorage on every keystroke, so a refresh/crash/tab-close never loses a single word. Recall only
-// fires when the "/" palette is closed and the caret sits on the first/last line, so multi-line editing and
-// the palette both keep working untouched. (cmdHistory — not `history` — to avoid shadowing window.history.)
-const DRAFT_KEY = `aios_draft_${id}`;
-const HIST_KEY = `aios_hist_${id}`;
-const HIST_MAX = 200;
-let cmdHistory = [];
-let histIdx = null; // null = editing the live draft; otherwise an index into cmdHistory
-let histStash = ''; // the live draft, parked here while you browse history
-try { cmdHistory = (JSON.parse(localStorage.getItem(HIST_KEY) || '[]') || []).filter((x) => typeof x === 'string'); } catch {}
-
-function persistDraft() {
-  // Save the REAL unsent draft, never a peeked history entry: while navigating that's the stash.
-  const v = histIdx === null ? reply.value : histStash;
-  try { v ? localStorage.setItem(DRAFT_KEY, v) : localStorage.removeItem(DRAFT_KEY); } catch {}
-}
-function rememberHistory(text) {
-  const t = String(text || '').trim();
-  if (t && cmdHistory[cmdHistory.length - 1] !== t) { // dedupe consecutive repeats, like a shell
-    cmdHistory.push(t);
-    if (cmdHistory.length > HIST_MAX) {
-      cmdHistory = cmdHistory.slice(-HIST_MAX);
-      if (histIdx !== null) histIdx = Math.max(0, histIdx - 1);
-    }
-    try { localStorage.setItem(HIST_KEY, JSON.stringify(cmdHistory)); } catch {}
+// The CLI adapter owns delivery, uploads and live-terminal synchronization.
+const composer=mountComposer({
+  shell, id, signal:_sig, sendInput, updateSendState, revealDraft,
+  fork:detail=>openSessionStudio('handoff',detail),
+  onOpenSettings:()=>{ if(settingsRetry)void loadSettings(true); },
+  closeActions:()=>setSessionActionsOpen(false), onTyping:pingTyping,
+  onSize:()=>{clearTimeout(rzTimer); rzTimer=setTimeout(syncSize,80);},
+  onViewport:()=>scheduleSyncSize(120),
+  hint:()=>latestSessionInfo?.tool, stt:()=>`&session=${encodeURIComponent(id)}`,
+  commands:()=>{
+    const cmds=[];
+    cmds.push({ name: 'task', hint: 'new task card', run: () => window.dispatchEvent(new CustomEvent('aios:new-task')) });
+    cmds.push({ name: 'stop', hint: 'Ctrl-C', run: () => $('#b-stop').click() });
+    cmds.push({ name: 'kill', hint: 'end session', run: () => $('#b-kill').click() });
+    const resume = $('#b-resume');
+    if (resume && !resume.hidden) cmds.push({ name: 'resume', hint: 'restart', run: () => resume.click() });
+    return cmds;
   }
-}
-function pushHistory(text) {
-  rememberHistory(text);
-  histIdx = null;
-  histStash = '';
-  try { localStorage.removeItem(DRAFT_KEY); } catch {}
-}
+});
+const {quote, setComposer, setComposerSettingsOpen, rememberHistory, pushHistory, persistDraft, autoExpandReply}=composer;
 
-function setComposer(val) {
-  reply.value = val ?? '';
-  autoExpandReply();
-  const n = reply.value.length;
-  try { reply.setSelectionRange(n, n); } catch {} // caret to end, like a recalled shell line
-}
-function caretAtFirstLine() {
-  return reply.selectionStart === reply.selectionEnd && !reply.value.slice(0, reply.selectionStart).includes('\n');
-}
-function caretAtLastLine() {
-  return reply.selectionStart === reply.selectionEnd && !reply.value.slice(reply.selectionEnd).includes('\n');
-}
-function historyPrev() { // ArrowUp -> older
-  if (!cmdHistory.length) return;
-  if (histIdx === null) { histStash = reply.value; histIdx = cmdHistory.length; } // entering history: park the draft
-  histIdx = Math.max(0, histIdx - 1);
-  setComposer(cmdHistory[histIdx]);
-}
-function historyNext() { // ArrowDown -> newer; stepping past the newest restores the parked draft
-  if (histIdx === null) return;
-  histIdx += 1;
-  if (histIdx >= cmdHistory.length) { histIdx = null; setComposer(histStash); }
-  else setComposer(cmdHistory[histIdx]);
-}
-// Bring back a draft from a previous visit/refresh (only when the box is currently empty, so we never
-// clobber freshly-typed text). pagehide is a belt-and-suspenders flush for any path that skips 'input'.
-try {
-  const saved = localStorage.getItem(DRAFT_KEY);
-  if (saved && !reply.value) { reply.value = saved; autoExpandReply(); }
-} catch {}
 if (params.get('inspectWork') === 'workflow') {
   const note = takeWorkflowDraft(id);
   if (note) {
@@ -4315,7 +4061,7 @@ if (params.get('inspectWork') === 'workflow') {
     revealDraft();
   }
 }
-addEventListener('pagehide', persistDraft, { signal: _sig });
+
 
 // Rebind only this session's draft. Reuse the original upload receipt, never
 // re-upload a file or trust a persisted preview URL.
@@ -4336,39 +4082,6 @@ for (const item of attachments) {
 }
 if (attachments.length) renderAttachments();
 
-// ---- composer parity: Enter-to-send, send-key hint, paste-to-file, saved snippets ----------------
-// Match the muscle memory of the Claude / ChatGPT composers so switching to Supercalm feels seamless.
-const hintEl = $('#composer-hint');
-// Keep a desktop preference from changing Return on the touch keyboard.
-const enterPreference = () => finePointer.matches ? 'aios_enter_sends' : 'aios_touch_enter_sends';
-let enterSends;
-let lastFreeText = reply.value || ''; // most recent NON-slash draft — seeds "save as snippet"
-let snippets = [];
-const PASTE_FILE_CHARS = 2500; // a paste larger than this (or with many lines) becomes an attachment
-const PASTE_FILE_LINES = 40;
-
-function renderSendHint() {
-  const saved = localStorage.getItem(enterPreference());
-  enterSends = saved === null ? finePointer.matches : saved === '1';
-  if (!hintEl) return;
-  hintEl.hidden = false;
-  hintEl.setAttribute('aria-pressed', String(enterSends));
-  hintEl.textContent = 'Send with Enter';
-  let help = $('#run-help');
-  if (!help) {
-    help = document.createElement('small');
-    help.id = 'run-help';
-    hintEl.after(help);
-  }
-  help.textContent = enterSends ? 'Enter sends. Shift+Enter adds a line.' : 'Enter adds a line. ⌘ / Ctrl+Enter sends.';
-}
-if (hintEl)
-  hintEl.onclick = () => {
-    enterSends = !enterSends;
-    try { localStorage.setItem(enterPreference(), enterSends ? '1' : '0'); } catch {}
-    renderSendHint();
-  };
-
 // Big paste -> file chip: the agent gets a clean file and the composer stays readable. Clipboard FILES are
 // handled by installFileTarget; here we only intercept LARGE plain text (small pastes still go inline).
 reply.addEventListener('paste', (e) => {
@@ -4379,66 +4092,6 @@ reply.addEventListener('paste', (e) => {
   e.preventDefault();
   addFiles([new File([text], `pasted-${++attachmentSeq}.txt`, { type: 'text/plain' })], { source: 'paste' });
 });
-
-// Saved prompt snippets — stored server-side (cross-device), surfaced as "/name" in the command palette.
-async function loadSnippets() {
-  try { const r = await api('api/snippets'); snippets = Array.isArray(r?.snippets) ? r.snippets : []; } catch {}
-}
-function insertSnippet(body) {
-  histIdx = null;
-  setComposer(body || '');
-  persistDraft();
-  reply.focus();
-}
-function openSnippetManager() {
-  const overlay = document.createElement('div');
-  overlay.className = 'modal';
-  overlay.innerHTML = `<div class="box">
-      <h3>Saved prompts</h3>
-      <label for="sn-name">Name</label>
-      <input id="sn-name" maxlength="80" placeholder="tests" autocomplete="off" />
-      <label for="sn-body">Prompt</label>
-      <textarea id="sn-body" rows="4" placeholder="run the tests and report any failures"></textarea>
-      <div class="row"><button class="btn" id="sn-save">Save</button><span class="msg" id="sn-msg"></span><button class="btn ghost" id="sn-close" style="margin-left:auto">Close</button></div>
-      <div class="snippet-list" id="sn-list"></div>
-    </div>`;
-  document.body.appendChild(overlay);
-  const q = (s) => overlay.querySelector(s);
-  q('#sn-body').value = lastFreeText || ''; // seed with what you just typed, so "save this prompt" is one step
-  const close = () => overlay.remove();
-  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
-  q('#sn-close').onclick = close;
-  const renderList = () => {
-    q('#sn-list').innerHTML = snippets.length
-      ? snippets
-          .map(
-            (s) =>
-              `<div class="snippet-item"><div class="snippet-meta"><b>/${escapeHtml(s.name)}</b><span>${escapeHtml((s.body || '').replace(/\s+/g, ' ').slice(0, 90))}</span></div><button class="btn sm" data-ins="${escapeHtml(s.id)}">Insert</button><button class="btn ghost sm" data-del="${escapeHtml(s.id)}" title="Delete">✕</button></div>`,
-          )
-          .join('')
-      : '<div class="msg">No saved prompts yet — add one above.</div>';
-    q('#sn-list').querySelectorAll('[data-ins]').forEach((b) => (b.onclick = () => { const s = snippets.find((x) => x.id === b.dataset.ins); if (s) { insertSnippet(s.body); close(); } }));
-    q('#sn-list').querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => {
-      try { await api(`api/snippets/${encodeURIComponent(b.dataset.del)}`, { method: 'DELETE' }); await loadSnippets(); renderList(); }
-      catch (err) { q('#sn-msg').textContent = 'Delete failed: ' + err.message; q('#sn-msg').className = 'msg err'; }
-    }));
-  };
-  q('#sn-save').onclick = async () => {
-    const name = q('#sn-name').value.trim();
-    const body = q('#sn-body').value;
-    const msg = q('#sn-msg');
-    if (!name || !body.trim()) { msg.textContent = 'Name and prompt are required.'; msg.className = 'msg err'; return; }
-    try {
-      await api('api/snippets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, body }) });
-      q('#sn-name').value = '';
-      await loadSnippets();
-      renderList();
-      msg.textContent = 'Saved.'; msg.className = 'msg';
-    } catch (err) { msg.textContent = 'Save failed: ' + err.message; msg.className = 'msg err'; }
-  };
-  renderList();
-  setTimeout(() => q('#sn-name').focus(), 30);
-}
 
 // Operator-presence heartbeat: while you're actively composing a reply, tell the server so the autonomous
 // supervisor holds its auto-sends instead of interleaving with your half-typed message. It resumes a few
@@ -4453,107 +4106,16 @@ function pingTyping() {
 }
 _timers.push(setInterval(() => { if (reply.value.trim() && document.activeElement === reply) pingTyping(); }, 3000));
 
-reply.addEventListener('input', () => {
-  histIdx = null;
-  autoExpandReply();
-  syncPalette();
-  persistDraft();
-  if (reply.value.trim()) pingTyping(); // you're composing -> ask the supervisor to stand down
-  if (!reply.value.startsWith('/')) lastFreeText = reply.value; // remember real prose, not a "/command"
-});
-bindPrompts($('#composer-prompts'), reply);
-$('#composer-prompts').addEventListener('change', () => setComposerSettingsOpen(false));
-reply.addEventListener('keydown', (e) => {
-  if (e.isComposing || e.keyCode === 229) return;
-  if (paletteOpen()) {
-    if (e.key === 'ArrowDown') { e.preventDefault(); paletteSel = Math.min(paletteSel + 1, paletteItems.length - 1); renderPalette(); return; }
-    if (e.key === 'ArrowUp') { e.preventDefault(); paletteSel = Math.max(paletteSel - 1, 0); renderPalette(); return; }
-    if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); applyPalette(paletteSel); return; }
-    if (e.key === 'Escape') { e.preventDefault(); closePalette(); return; }
-  }
-  // terminal-style history recall — only when the palette is closed, no modifier is held, and the caret is
-  // at the edge line (so Up/Down still move within a multi-line draft; only the boundary recalls history).
-  if (!paletteOpen() && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing) {
-    if (e.key === 'ArrowUp' && cmdHistory.length && caretAtFirstLine()) { e.preventDefault(); historyPrev(); return; }
-    if (e.key === 'ArrowDown' && histIdx !== null && caretAtLastLine()) { e.preventDefault(); historyNext(); return; }
-  }
-  // Enter-to-send (matches Claude/ChatGPT): on desktop Enter sends and Shift+Enter makes a newline; the
-  // toggle (the send-key hint) flips to Cmd/Ctrl+Enter for people who'd rather Enter stay a newline.
-  // Cmd/Ctrl+Enter ALWAYS sends in either mode. Touch defaults to a newline unless explicitly changed.
-  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !paletteOpen()) {
-    if (e.metaKey || e.ctrlKey) { e.preventDefault(); sendInput(); return; }
-    if (enterSends && !e.shiftKey && !e.altKey) { e.preventDefault(); sendInput(); return; }
-  }
-});
-reply.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== reply) closePalette(); }, 120));
-installTemplates($('#composer-add-menu'), $('#composer-prompts'), fileInput, attachBtns, _sig, () => {
-  updatePopoverSpace();
-  setComposerSettingsOpen(false);
-});
 installPageDrop(shell, _sig, hasFilePayload, transfer => {
   void addTransfer(transfer);
   reply.focus();
 }, revealDraft);
-let lastComposerWidth = -1;
-const composerObserver = new ResizeObserver(([entry]) => {
-  if (!entry || entry.contentRect.width === lastComposerWidth) return;
-  lastComposerWidth = entry.contentRect.width;
-  autoExpandReply();
-});
-composerObserver.observe(messageBox);
-_obs.push(composerObserver);
 fileInput.onchange = () => {
   addFiles(fileInput.files);
   fileInput.value = '';
 };
 installFileTarget(messageBox);
 installFileTarget(document.querySelector('.session-main'));
-addEventListener('resize', autoExpandReply, { signal: _sig });
-installSessionViewportSync({
-  shell,
-  input: reply,
-  signal: _sig,
-  onLayout: () => {
-    autoExpandReply();
-    scheduleSyncSize(120);
-  },
-});
-compactComposerQuery.addEventListener?.('change', syncReplyPlaceholder, { signal: _sig });
-// Render tentative words in the same grid cell. The real textarea remains
-// the sole source for keyboard edits, draft persistence and delivery.
-function hideDictationPreview() {
-  speechPreview.hidden = true;
-  speechPreview.replaceChildren();
-  autoExpandReply();
-}
-speechPreview.onclick = () => { hideDictationPreview(); reply.focus(); };
-wireMic(micBtn, reply, $('#mic-status'), {
-  inline(phase, preview) {
-    if (phase === 'idle') {
-      delete messageBox.dataset.dictating;
-      if (!speechPreview.hidden) hideDictationPreview();
-    } else {
-      // Safari may leave the textarea focused when the microphone is tapped.
-      if (phase === 'starting') reply.blur();
-      messageBox.dataset.dictating = phase;
-      if (preview && !reply.matches(':focus')) {
-        if (!preview.spoken) return hideDictationPreview();
-        const spoken = document.createElement('span');
-        spoken.textContent = preview.spoken;
-        speechPreview.replaceChildren(preview.before, spoken, preview.after);
-        speechPreview.hidden = false;
-        autoExpandReply();
-        speechPreview.scrollTop = spoken.offsetTop + spoken.offsetHeight - speechPreview.clientHeight + 6;
-      }
-    }
-    updateSendState();
-  },
-  signal: _sig,
-  hint: () => latestSessionInfo?.tool,
-  stt: () => `&session=${encodeURIComponent(id)}`, // ground STT in THIS session's task/project context
-}); // tap once to record, again to transcribe; ?agent= matches THIS session's agent for STT
-syncReplyPlaceholder();
-
 // Input routing. On desktop the terminal is interactive: clicking it focuses the terminal textarea and
 // our keydown handler forwards keystrokes to the live pane. On touch we keep it display-only (focusing
 // it would pop the keyboard for laggy per-keystroke typing), so taps go to the composer. We track which
@@ -4561,9 +4123,6 @@ syncReplyPlaceholder();
 // keystroke goes BACK to the terminal instead of leaking into the composer — the main focus-reliability
 // fix for "the slash command sometimes doesn't work."
 const finePointer = matchMedia('(pointer: fine)');
-renderSendHint(); // now that finePointer exists: show the send-key hint (desktop) and reflect the toggle
-finePointer.addEventListener?.('change', renderSendHint, { signal: _sig });
-loadSnippets(); // populate the "/" palette's saved prompts
 let lastInputTerminal = false;
 reply.addEventListener('focus', () => { lastInputTerminal = false; });
 if (finePointer.matches) {
@@ -4719,8 +4278,7 @@ $('#b-kill').onclick = async () => {
   // Full reset so a later mountSession() starts clean (the SPA re-mounts on every entry to /session). Aborts
   // every window/document/media-query listener at once (the AbortController signal), disconnects the
   // ResizeObservers, clears the heal/resize/typing intervals + pending timeouts, closes terminal/SSE
-  // streams, disposes xterm, tears down the agent host (which clears graph.js's
-  // animation interval via the map panel's unmount), and removes the body-level command palette.
+  // streams, disposes xterm and tears down the agent host.
   function destroySession() {
     if (sessionDestroyed) return;
     sessionDestroyed = true;
@@ -4745,7 +4303,6 @@ $('#b-kill').onclick = async () => {
     // producer above, let the queued render drain against the detached terminal, then release xterm.
     const terminalToDispose = term;
     setTimeout(() => { try { terminalToDispose?.dispose(); } catch {} }, 100);
-    try { palette?.remove(); } catch {} // the "/" command palette is appended to document.body, not the host
     _destroy = null;
   }
 

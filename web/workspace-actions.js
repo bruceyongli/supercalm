@@ -45,11 +45,11 @@ const prompts = [
 ];
 
 // Plain text works across native CLIs without hijacking their own /commands or user-defined snippets.
-export function bindPrompts(select, field) {
-  for (const [index, [name]] of prompts.entries()) select.add(new Option(name, String(index)));
+export function bindPrompts(select, field, choices = prompts) {
+  for (const [index, [name]] of choices.entries()) select.add(new Option(name, String(index)));
   select.onchange = () => {
     if (!select.value) return;
-    const [, prompt] = prompts[Number(select.value)];
+    const [, prompt] = choices[Number(select.value)];
     select.selectedIndex = 0;
     const draft = field.value;
     // Prepend to a line command so a template cannot accidentally execute it. Keep the entire draft.

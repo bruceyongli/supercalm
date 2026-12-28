@@ -287,3 +287,9 @@ export function attachmentDraft(sessionId, limit) {
   }
   return draft;
 }
+
+export function hasFilePayload(e) {
+  const dt = e.clipboardData || e.dataTransfer;
+  // Finder/Safari can advertise only the Files type until the actual drop.
+  return Array.from(dt?.types || []).includes('Files') || Array.from(dt?.items || []).some(item => item.kind === 'file') || !!dt?.files?.length;
+}

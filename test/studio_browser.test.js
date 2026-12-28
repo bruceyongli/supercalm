@@ -247,10 +247,10 @@ try {
     const designSession=new URL(page.url()).searchParams.get('id'),thread=designSession.slice(2);
     assert.notEqual(thread,designId);
     await snapshot('designer');
-    const storyPane=async()=>{if(!await pick('[data-request]').isVisible())await pick('[data-pane=story]').click();};
+    const storyPane=async()=>{if(!await pick('#reply').isVisible())await pick('[data-pane=story]').click();};
     if(width===1440 || width===390) {
-      await pick('[data-generate]').click();
-      await pick('[data-busy]').waitFor();
+      await pick('#send').click();
+      await pick('[data-story-working]').waitFor();
       await pick('[data-open-review]').waitFor();
       versions=(await designs.list(projectId,null,thread)).versions;
       assert.equal(versions.length,1);
@@ -262,7 +262,8 @@ try {
       assert.equal(await canvas.locator('script:not([nonce]),a,img,[onclick]').count(),0);
       await pick('[data-width]').click(); await pick('[data-expand]').click();
       await snapshot('canvas');
-      await pick('[data-expand]').click();
+      await pick('[data-expand]').focus();
+      await pick('[data-expand]').press('Enter');
       await pick('[data-play]').click();
       await canvas.getByText('Go back').waitFor();
       await pick('[data-prev]').click();
@@ -284,18 +285,56 @@ try {
       assert.doesNotMatch(designLaunches[0].task,/onclick|document.body.remove/);
       await pick('#nl-cancel').click(); assert.equal(launches.length,0);
       await storyPane();
-      await pick('[data-request]').fill('Increase the spacing');
+      // The same composer and Story actions as CLI sessions, with real version-scoped drafts.
+      assert.equal(await pick('#story-panel .story-author').innerText(),'Hermes');
+      assert.equal(await pick('#message-box').count(),1);
+      assert.equal(await pick('#reply').getAttribute('rows'),'1');
+      await pick('#story-find').click();
+      await pick('.story-find select').selectOption('artifact');
+      assert.equal(await pick('.story-match [data-open-artifact]').count(),1);
+      await pick('.story-find input').fill('No overflow');
+      assert.equal(await pick('.story-match').count(),1);
+      await pick('[data-close-find]').click();
+      await pick('[data-kind=note] [data-story-action=quote]').evaluate(el=>el.click());
+      assert.match(await pick('[data-quote-text]').innerText(),/Hermes/);
+      await pick('#composer-settings-toggle').click();
+      assert.equal(await pick('[data-engine]').inputValue(),'hermes');
+      await pick('#composer-settings-close').click();
+      await pick('#attach-desktop').click();
+      assert(await pick('#composer-add-menu').isVisible());
+      await pick('#reply').fill('/eng');
+      assert(!await pick('#composer-add-menu').isVisible());
+      assert.match(await pick('.cmd-item.sel').innerText(),/engine/);
+      await pick('#reply').press('Escape');
+      await pick('#reply').fill('Increase the spacing');
+      await pick('#reply').press('ArrowUp');
+      assert.match(await pick('#reply').inputValue(),/weekly focus/);
+      await pick('#reply').press('ArrowDown');
+      assert.equal(await pick('#reply').inputValue(),'Increase the spacing');
+      await pick('#file-input').setInputFiles({name:'example.png',mimeType:'image/png',buffer:await page.screenshot()});
+      await pick('#attachments img').waitFor();
+      await pick('.asset-card-open').click();
+      await pick('dialog .asset-detail-image').waitFor();
+      await page.keyboard.press('Escape');
       await drawer(); await pick('[data-sid="d_'+designId+'"]').first().click();
       await pick('[data-current] iframe').waitFor();
       await drawer(); await pick('[data-sid="'+designSession+'"]').first().click();
       await page.waitForURL('**/*id='+designSession+'*');
       await pick('[data-current] iframe').waitFor();
       await storyPane();
-      assert.equal(await pick('[data-request]').inputValue(),'Increase the spacing');
-      await pick('[data-generate]').click();
+      assert.equal(await pick('#reply').inputValue(),'Increase the spacing');
+      assert.match(await pick('[data-quote-text]').innerText(),/Hermes/);
+      assert(await pick('#attachments img').isVisible());
+      await pick('#send').click();
       await pick('[data-compare]').click(); await pick('[data-other] iframe').waitFor();
       versions=(await designs.list(projectId,null,thread)).versions;
       assert.equal(await pick('[data-develop]').count(),0);
+      assert.equal(versions[0].hasReference,1);
+      assert.match(versions[0].feedback,/^> \*\*Hermes\*\*.*Increase the spacing$/s);
+      assert.equal(await pick('[data-kind=you]').last().locator('[data-story-action=resend]').count(),0);
+      assert.equal(await pick('[data-kind=you]').first().locator('[data-story-action=resend]').count(),1);
+      assert.equal(await pick('[data-open-artifact]').count(),2);
+      assert.equal(await pick('#attachments img').count(),0);
       await snapshot('versions');
       await pick('[data-versions]').selectOption(versions[1].id);
       await pick('[data-open-review]').filter({hasText:'Hand off'}).click();
@@ -305,8 +344,8 @@ try {
         await pick('[data-visual] summary').click();
         for(const file of ['reference','build'])await pick('[data-'+file+']').setInputFiles(shot);
         await pick('[data-review]').click();
-        await pick('[data-busy]').waitFor();
-        await pick('[data-busy]').waitFor({state:'detached'});
+        await pick('[data-story-working]').waitFor();
+        await pick('[data-story-working]').waitFor({state:'detached'});
         await pick('[data-open-review]').click();
         await page.getByText('Check heading spacing.').waitFor();
         assert.deepEqual(actions,['open','create','approve','revise','review']);
@@ -331,16 +370,16 @@ try {
       assert.match(saved.html,/Review now/);assert.doesNotMatch(saved.html,/onclick|script|data-picked/);
       if(width===1440){
         const atEnd=()=>page.waitForFunction(()=>{
-          const log=document.querySelector('.design-log');
+          const log=document.querySelector('#story-panel .story-feed');
           return log.clientHeight>0 && log.scrollTop>0 && log.scrollHeight-log.scrollTop-log.clientHeight<4;
         });
         await page.setViewportSize({width:820,height:500});
         await atEnd();
         await page.setViewportSize({width:390,height:440});
-        await pick('.design-story').waitFor({state:'hidden'});
+        await pick('#story-panel').waitFor({state:'hidden'});
         await storyPane();
         await atEnd();
-        const log=pick('.design-log');
+        const log=pick('#story-panel .story-feed');
         await log.evaluate(el=>el.scrollTop=20);
         await pick('[data-pane=canvas]').click();
         await storyPane();
@@ -360,11 +399,11 @@ try {
       await pick('[data-act=designer]').click();
       await pick('[data-current] iframe').waitFor();
       await storyPane();
-      assert.equal(await pick('[data-request]').inputValue(),'Change the title');
-      await pick('[data-generate]').click();
-      await pick('[data-request]').fill('Keep the follow-up draft');
+      assert.equal(await pick('#reply').inputValue(),'Change the title');
+      await pick('#send').click();
+      await pick('#reply').fill('Keep the follow-up draft');
       await pick('[data-versions] option').nth(3).waitFor({state:'attached'});
-      assert.equal(await pick('[data-request]').inputValue(),'Keep the follow-up draft');
+      assert.equal(await pick('#reply').inputValue(),'Keep the follow-up draft');
       if(width===1440){
         await pick('[data-edit]').click();
         await canvas.getByText('Open review').click();
@@ -379,6 +418,9 @@ try {
         await pick('[data-act=designer]').click();
         await pick('[data-versions]').selectOption((await designs.list(projectId,null,thread)).design.id);
         await canvas.getByText('Inspect revision').waitFor();
+      }else{
+        assert(await pick('#reply').isVisible(),'a completed job must not replace a mobile follow-up draft with the canvas');
+        await pick('[data-pane=canvas]').click();
       }
       await pick('[data-links]').click();
       assert.equal(await pick('[data-submit-flow]').count(),1);

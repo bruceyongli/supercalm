@@ -70,6 +70,10 @@
   display: flex; align-items: center; justify-content: flex-end; gap: var(--action-gap);
   flex: 0 0 calc(3 * var(--action-size) + 2 * var(--action-gap));
 }
+#session-toolbar .view-actions:has(> :only-child) {
+  /* Give WebKit an intrinsic width even when the lone Find action is hidden. */
+  width: var(--action-size); flex-basis: var(--action-size);
+}
 #session-toolbar .workspace-tabs { gap: 4px; margin-right: 10px; }
 #session-shell [data-rail-toggle], #session-toolbar .view-actions > button,
 #session-toolbar :is(#workspace-add, #session-more), #session-toolbar .workspace-tabs > button {
@@ -145,7 +149,7 @@
 }
 @container session-head (max-width: 720px) {
   #session-toolbar .workspace-tabs { margin-right: 4px; gap: 0; }
-  #session-toolbar .workspace-tabs > button:is([data-mode=story],[data-mode=terminal],#workspace-split) { width: 32px; }
+  #session-toolbar .workspace-tabs > button[data-pane] { width: 32px; }
   #session-toolbar .workspace-tabs > button span { display: none; }
   #session-toolbar .workspace-tabs > button svg { display: inline; }
   #session-identity { gap: 4px; padding-inline: 2px; }
@@ -164,7 +168,7 @@
 @container session-head (max-width: 400px) {
   #s-badge small svg { display: none; }
   #session-toolbar { --action-size: 28px; }
-  #session-toolbar .workspace-tabs > button:is([data-mode=story],[data-mode=terminal],#workspace-split) { width: 28px; }
+  #session-toolbar .workspace-tabs > button[data-pane] { width: 28px; }
 }
 @media (max-width: 520px) {
   #session-shell > header { padding-inline: 5px; gap: 4px; }

@@ -13,6 +13,8 @@ const COLOR = { you: '#58a6ff', sys: '#3a4453', work: '#8a95a5', plan: '#79b8ff'
 
 let sid = null;
 let panelEl = null;
+// Workspaces with their own durable turns supply events instead of a CLI transcript.
+let feedSource = null;
 let events = [];
 let lastSig = '';
 let showFull = false; // instant load shows recent rounds; user can expand to the full story
@@ -627,6 +629,7 @@ const storyIcons = {
   sent: 'm4 12 5 5L20 6',
   queued: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3 2',
   checks: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7.5 12l3 3L17 8',
+  sketch: 'M4 15 16 3l5 5L9 20l-6 1zM13 6l5 5',
   code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
   listen: 'M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v7H5a2 2 0 0 1-2-2zM21 13h-4v7h2a2 2 0 0 0 2-2z',
   archive: 'M4 4h16v4H4zM5 8v12h14V8M10 12h4',
@@ -649,7 +652,7 @@ function messageButton(action, label) {
 function messageTools(ev, state) {
   const text = ev.body || ev.text;
   // Fallback rows may be shortened display previews, not the original prompt.
-  const canResend = ev.kind === 'you' && !ev.indent && !ev._echo && storySource === 'transcript'
+  const canResend = ev.kind === 'you' && !ev.indent && !ev._echo && (feedSource ? ev.resend === true : storySource === 'transcript')
     && (!state || state === 'read') && !ev.chips?.includes('attachments')
     && (text || ev.attachments?.length)
     && (!ev.images?.length || ev.images.every(name => ev.attachments?.some(file => file.path.split('/').at(-1) === name)));
@@ -932,16 +935,26 @@ function operatorText(text, linkHref) {
 
 const codexMark = '<svg aria-hidden="true" class="codexIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m10 2.5-6.5 4Q2 7.5 2 9v6q0 1.5 1.5 2.5l6.5 4q2 1 4 0l6.5-4Q22 16.5 22 15V9q0-1.5-1.5-2.5l-6.5-4q-2-1-4 0Z"/><path d="m7.2 9 3.2 3-3.2 3M13 15h4"/></svg>';
 
-function storyFileCards(files, fileHref) {
-  return files.size ? `<div class="story-files">${[...files].map(path => {
+// Ordinary files and versioned workspace artifacts share the same affordances.
+// Only a local adapter may handle an artifact ID. Never accept markup or URLs from it.
+function storyFileCards(files, fileHref, artifact) {
+  const cards = [...files].map(path => {
     const name = path.split('/').at(-1);
     const ext = name.split('.').at(-1).toUpperCase();
     const type = /^(MD|MARKDOWN)$/.test(ext) ? 'Markdown' : ext;
     const icon = ext === 'ZIP' ? 'archive' : /^(JSON|HTML?|XML|CSS|JS)$/.test(ext) ? 'code' : 'document';
+    return {name, type, icon, path};
+  });
+  if (feedSource?.open && artifact) cards.push(artifact);
+  return cards.length ? `<div class="story-files">${cards.map(({name, type, icon, path, id, current}) => {
+    const tag = path ? 'a' : 'button';
+    const view = path ? `href="${esc(fileHref(path))}" target="_blank" rel="noopener noreferrer"`
+      : `type="button" data-open-artifact="${esc(id)}" aria-current="${!!current}"`;
+    const save = path ? `href="${esc(fileHref(path, true))}" download` : `type="button" data-save-artifact="${esc(id)}"`;
     return `<div class="story-file">
-      <a class="story-file-view" href="${esc(fileHref(path))}" target="_blank" rel="noopener noreferrer" title="${esc(path)}" aria-label="Preview ${esc(name)}">
-        ${storyIcon(icon, 20)}<span><strong>${esc(name)}</strong><small>${esc(type)}</small></span></a>
-      <a class="story-file-save" href="${esc(fileHref(path, true))}" download title="Download ${esc(name)}" aria-label="Download ${esc(name)}">${storyIcon('download', 18)}</a>
+      <${tag} class="story-file-view" ${view} title="${esc(path || name)}" aria-label="Preview ${esc(name)}">
+        ${storyIcon(icon, 20)}<span><strong>${esc(name)}</strong><small>${esc(type)}</small></span></${tag}>
+      <${tag} class="story-file-save" ${save} title="Download ${esc(name)}" aria-label="Download ${esc(name)}">${storyIcon('download', 18)}</${tag}>
     </div>`;
   }).join('')}</div>` : '';
 }
@@ -981,6 +994,7 @@ function eventHtml(ev, i, previewVideo = false) {
   const fileHref = (path, download = false) => `api/session/${encodeURIComponent(sid)}/file?path=${encodeURIComponent(path)}&${download ? 'raw=1&download=1' : 'open=1'}`;
   const linkHref = (href, { explicit, label, sandbox }) => {
     if (!isFileReference(href)) return href;
+    if (feedSource) return null;
     const path = localFilePath(href);
     const matches = (ev.attachments || []).filter(a => a.path === path || a.name === path.replace(/^\.\//, ''));
     const upload = matches.length === 1 ? matches[0] : null;
@@ -1010,7 +1024,7 @@ function eventHtml(ev, i, previewVideo = false) {
     `<a href="${esc(fileHref(a.path))}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a>`).join(' ')}</div>` : '';
   const body = (bodyText || imgsHtml || uploadsHtml)
     ? `<div class="story-body${rich ? ' md' : ''}">${linkedBody}${imgsHtml}${uploadsHtml}${videosHtml}</div>` : '';
-  const heading = ev._author ? `<div class="story-author">${/^codex\b/i.test(ev._author) ? codexMark : storyIcon('code', 18)}${esc(ev._author)}</div>` : '';
+  const heading = ev._author ? `<div class="story-author">${/^codex\b/i.test(ev._author) ? codexMark : storyIcon(feedSource?.icon || 'code', 18)}${esc(ev._author)}</div>` : '';
   const head = untitled || (ev.kind === 'report' && !ev.title)
     ? heading
     : `<div class="story-title-row" data-story-title-row>
@@ -1040,7 +1054,7 @@ function eventHtml(ev, i, previewVideo = false) {
     ${messageTools(ev, sendState)}
     ${head}
     ${body}
-    ${storyFileCards(files, fileHref)}
+    ${storyFileCards(files, fileHref, ev.artifact)}
     ${stateChip}
     ${report}
     ${evidenceResultHtml(ev)}
@@ -1069,6 +1083,7 @@ function renderWorking() {
   const ls = liveStatus || {};
   const detail = ls.detail ? `<span class="story-working-detail" aria-live="off">${esc(ls.detail)}</span>` : '';
   const bg = ls.bg ? `<span class="story-working-bg">${esc(ls.bg)}</span>` : '';
+  if (feedSource) return `<div class="story-working" data-story-working>${dots}<span class="story-working-verb">${esc(ls.verb || 'Working…')}</span>${detail}${feedSource.cancel ? '<button type="button" data-cancel>Cancel</button>' : ''}</div>`;
   const interrupt = working && /^(Codex|Claude)/i.test(panelEl?.dataset.agent || '') ?
     '<button type="button" data-interrupt aria-label="Interrupt current reply" title="Interrupt current reply">□</button>' : '';
   return `<div class="story-working" data-story-working><button type="button" data-story-terminal title="Open background terminal">${dots}<span class="story-working-verb">${esc(ls.verb || (working ? 'Working…' : 'Starting…'))}</span>${detail}${bg}${storyIcon('next',13)}</button>${interrupt}</div>`;
@@ -1186,7 +1201,8 @@ function installStoryFind(panel, feed) {
     for (const row of feed.querySelectorAll('[data-story-key]')) {
       row.classList.remove('story-match');
       if (!query && !kind.value) continue;
-      if (kind.value === 'evidence' ? !['edit', 'check', 'fail', 'ship'].includes(row.dataset.kind)
+      if (kind.value === 'artifact' ? !row._storyEvent?.artifact
+          : kind.value === 'evidence' ? !['edit', 'check', 'fail', 'ship'].includes(row.dataset.kind)
           : kind.value && row.dataset.kind !== kind.value) continue;
       if (!query || row.textContent.toLowerCase().includes(query)) matches.push(row);
     }
@@ -1295,6 +1311,11 @@ function render(previews) {
     </div>
     <div class="story-notice" role="status" data-story-notice></div>`;
     feed = panelEl.querySelector('.story-feed');
+    if (feedSource?.filters) {
+      const select = panelEl.querySelector('.story-find select');
+      select.options.length = 2; // All events and My requests are shared.
+      for (const [value, label] of feedSource.filters) select.add(new Option(label, value));
+    }
     feed.refreshMatches = installStoryFind(panelEl, feed);
     if (panelEl.classList.contains('story-panel')) attachTimeline(panelEl, feed);
     // At the top (including a short first page) the browser emits no scroll
@@ -1359,7 +1380,7 @@ function render(previews) {
       question = ev.body || ev.text || '';
       showAuthor = true;
     } else if (!ev.indent && showAuthor && ['note', 'report'].includes(ev.kind)) {
-      ev._author = panelEl.dataset.agent || 'Agent';
+      ev._author = ev.author || panelEl.dataset.agent || 'Agent';
       showAuthor = false;
     }
     const key = evKey(ev);
@@ -1381,6 +1402,7 @@ function render(previews) {
         if (ev._echo && previews) next.querySelectorAll('.story-imgs img').forEach((img, index) =>
           showLocalThumbnail(img, previews.get(ev.images[index])));
         if (['report', 'note'].includes(ev.kind)) decorateMarkdown(next, ev.body || ev.text || '');
+        feedSource?.decorate?.(next.querySelector('.story-main'), ev);
         if (row) row.replaceWith(next);
         row = next;
       }
@@ -1399,6 +1421,8 @@ function render(previews) {
   if (narration && !narration.area.isConnected) closeNarration();
   feed.querySelector('.story-empty')?.remove();
   if (!feedEvents.length && !working && !liveProviderIssue && !['starting', 'exited', 'error'].includes(sessionState)) bar.insertAdjacentHTML('afterend', '<div class="story-empty">Nothing to tell yet — the story appears as the agent works.</div>');
+  const empty = feed.querySelector('.story-empty');
+  if (empty) feedSource?.empty?.(empty);
   updateWorkingStatus();
   wire();
   feed.refreshMatches?.();
@@ -1685,7 +1709,7 @@ async function sendAsyncChoices(call) {
 }
 
 export async function refreshStory({ quiet = true, followUp = false, priority = false } = {}) {
-  if (!sid || !panelEl) return;
+  if (!sid || !panelEl || feedSource) return;
   if (priority) pauseStoryRequests();
   if (refreshFlight?.sid === sid && refreshFlight.generation === storyGeneration) {
     if (followUp) refreshFlight.again = true; // invalidations arriving during a slow mobile fetch are not lost
@@ -1828,12 +1852,13 @@ export function destroyStoryView(sessionId) {
   stopListen();
   storyGeneration++; panelEl = null; sid = null; catchup = null;
   mountSignal = null;
+  feedSource = null;
   actionListeners?.abort(); actionListeners = null;
   liveProviderIssue = null; continueAttempt = null;
   clearTimeout(feedPersistT);
 }
 
-export function initStoryView({ sessionId, panel, live = false, signal }) {
+export function initStoryView({ sessionId, panel, live = false, signal, source = null }) {
   // A delayed dynamic import from an abandoned view must never claim the active singleton.
   if (signal?.aborted || !sessionId || !panel?.isConnected) return Promise.resolve(false);
   const switching = sid !== sessionId;
@@ -1847,6 +1872,7 @@ export function initStoryView({ sessionId, panel, live = false, signal }) {
   sid = sessionId;
   panelEl = panel;
   mountSignal = signal;
+  feedSource = source;
   if (remounting) {
     actionListeners?.abort();
     actionListeners = new AbortController();
@@ -1892,6 +1918,24 @@ export function initStoryView({ sessionId, panel, live = false, signal }) {
   // Switching also STOPS any playing voice report (session A's audio must not narrate session B).
   if (switching) { stopListen(); storyVideoState.clear(); sendEchoes = []; readMarks.clear(); events = []; working = false; sessionState = null; liveStatus = null; trimmed = false; pendingQuestion = null; liveProviderIssue = null; continueAttempt = null; answeredAsks.clear(); openSteps.clear(); learnedEvidence.clear(); showFull = false; rounds = 1; storySource = null; storyIdentity = null; lastSig = ''; historyCursor = null; historyLoading = false; historyError = ''; catchup = null; panelEl.innerHTML = ''; }
   if (remounting) restoreScrollPreference();
+  if (source) {
+    const generation = storyGeneration;
+    panel.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button || panel !== panelEl || source !== feedSource) return;
+      if (button.dataset.openArtifact) source.open(button.dataset.openArtifact);
+      if (button.dataset.saveArtifact) source.save(button.dataset.saveArtifact);
+      if (button.hasAttribute('data-cancel')) source.cancel?.();
+    }, {signal: actionListeners.signal});
+    return (turns, status = null, latest = false) => {
+      if (signal?.aborted || generation !== storyGeneration || source !== feedSource) return;
+      events = turns;
+      liveStatus = status;
+      working = !!status;
+      render();
+      if (latest) storyToLatest();
+    };
+  }
   // Instant first paint from the cross-nav cache (hover-prefetched or last-visited), then refresh live.
   if (remounting && !showFull) {
     const cached = readStoryCache(sid);

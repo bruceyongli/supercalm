@@ -63,12 +63,12 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
   const history=[original], future=[];
   if(html!==original)history.push(html);
   let index=0,frame,editing=false,selected=-1,playing=false,timer,sequence=[],busy=false,ready=false;
-  let lastChange, compare=false;
+  let lastChange, compare=false, comparing=false, wasDirty;
   const send=(action,detail={})=>frame?.contentWindow?.postMessage({type:'canvas',action,...detail},'*');
   const design=()=>({...d,html:template.innerHTML});
   const dirty=()=>template.innerHTML!==original;
   root.innerHTML=`
-    <div class="dc-bar">
+    <div class="dc-bar" role="group" aria-label="Canvas tools">
       <select data-versions aria-label="Design history" title="Design history">${versions.map(v=>`<option value="${esc(v.id)}" ${v.id===d.id?'selected':''}>v${v.version}${v.approvedAt?' ✓':''}</option>`).join('')}</select>
       <div class="dc-tools">
         ${tool('edit','Edit design','edit','Edit')}
@@ -86,7 +86,7 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
       <div data-properties hidden></div>
     </div>
     <div class="dc-stage"><div data-current></div></div>
-    <div class="dc-track">
+    <div class="dc-track" role="group" aria-label="Prototype playback">
       ${tool('prev','Previous screen')}
       ${tool('play','Play interactions','play')}
       ${tool('next','Next screen')}
@@ -125,7 +125,7 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
     q('[data-undo]').disabled=history.length<2;
     q('[data-redo]').disabled=!future.length;
     q('[data-save]').disabled=busy;
-    q('[data-edit]').disabled=compare || busy;
+    q('[data-edit]').disabled=compare || comparing || busy;
     q('[data-versions]').disabled=busy;
     q('[data-play]').disabled=editing || !ready || !edges[index]?.some(i=>i!==index);
     q('[data-prev]').disabled=!index;
@@ -139,8 +139,8 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
     q('[data-play]').innerHTML=icon(playing?'pause':'play');
     q('[data-play]').setAttribute('aria-label',q('[data-play]').title=playing?'Pause':'Play interactions');
     pressed('play',playing);
-    if(d.parent)q('[data-compare]').disabled=editing || busy;
-    onChange(changed);
+    if(d.parent)q('[data-compare]').disabled=editing || comparing || busy;
+    if(wasDirty!==changed){wasDirty=changed;onChange(changed);}
   }
   function pause(){
     clearTimeout(timer);playing=false;
@@ -265,7 +265,7 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
     if(compare) {
       q('[data-other]').remove();compare=false;pressed('compare',false);paint();return;
     }
-    b.disabled=true;
+    comparing=true;paint();
     try {
       const {design:other}=await api('api/studio/designs?'+new URLSearchParams({project:d.projectId,id:d.parent,thread:d.root}),{signal});
       if(signal.aborted)return;
@@ -276,7 +276,7 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
       q('[data-current]').dataset.label='v'+d.version+(dirty()?' · Edited':'');
       compare=true;pressed('compare',true);
     }catch(e){if(!signal.aborted)fail(e);}
-    finally{if(!signal.aborted)paint();}
+    finally{comparing=false;if(!signal.aborted)paint();}
   };
   const close=()=>{if(root.classList.contains('expanded'))expand.click();else if(editing)q('[data-edit]').click();else pause();};
   window.addEventListener('message',e=>{
@@ -301,7 +301,7 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
     if(msg?.type==='prototype:selected' && editing && Number.isInteger(msg.index))properties(msg);
   },{signal});
   document.addEventListener('keydown',e=>{
-    if(e.defaultPrevented || e.isComposing || document.querySelector('dialog[open],#dk-launch,.dk-drawer'))return;
+    if(root.hidden || e.defaultPrevented || e.isComposing || document.querySelector('dialog[open],#dk-launch,.dk-drawer'))return;
     if(e.key==='Escape')close();
     if(e.target.closest('textarea,input,select'))return;
     if(editing && (e.metaKey || e.ctrlKey) && e.key.toLowerCase()==='z'){

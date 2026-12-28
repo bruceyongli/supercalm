@@ -44,6 +44,27 @@ export async function comparisonImage(reference, implementation) {
   } finally { for (const image of images) image.close(); }
 }
 
+// A reference for generation is a single image, independent of the A/B review.
+export async function referenceImage(file) {
+  if (!file || file.size > 16000000 || !['image/png','image/jpeg','image/webp'].includes(file.type)) {
+    throw Error('Choose one PNG, JPEG or WebP image up to 16 MB.');
+  }
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 1920/Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width*scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height*scale));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#101215';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+    const jpeg = canvas.toDataURL('image/jpeg',0.86);
+    if (!jpeg.startsWith('data:image/jpeg;') || jpeg.length > 4000000) throw Error('Choose a smaller reference image.');
+    return jpeg;
+  } finally { bitmap.close(); }
+}
+
 export function download(design) {
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([designDocument(design)], {type:'text/html'}));
