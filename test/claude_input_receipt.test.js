@@ -29,6 +29,8 @@ try {
     'an automation enqueue with identical wording is not the operator receipt');
   assert.equal(claudeInputRecordReceipt({ type: 'user', sessionId: nativeId, isSidechain: true, message: { content: text } }, { text, nativeId }), null);
   assert.equal(claudeInputRecordReceipt({ type: 'user', sessionId: nativeId, promptSource: 'system', message: { content: text } }, { text, nativeId }), null);
+  assert.equal(claudeInputRecordReceipt({ type: 'user', sessionId: nativeId, isMeta: true, message: { content: text } }, { text, nativeId }), null,
+    'a synthetic continuation cannot acknowledge an identical pending message');
   assert.equal(claudeInputRecordReceipt({ type: 'user', sessionId: nativeId, message: { content: [{ type: 'text', text }] } }, { text, nativeId }).queued, false);
   assert.equal(claudeResumeId(file), nativeId);
   assert.equal(claudeResumeId('/native/../not-a-uuid.jsonl'), null);

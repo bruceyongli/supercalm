@@ -48,6 +48,26 @@ assert.equal(parse([row(0, 'assistant', { content: 'String report.', stop_reason
 const user = parse([row(0, 'user', { content: [{ type: 'text', text: 'Fix the parser.' }, { type: 'text', text: 'Keep my reports.' }] })]);
 assert.equal(user.length, 1, 'one native operator message with multiple blocks is one bubble');
 assert.equal(user[0].body, 'Fix the parser.\n\nKeep my reports.');
+// Claude 2.1.357 writes automatic retries as user messages without promptSource.
+const retry = '[Your previous response had no visible output. Please continue and produce a user-visible response.]';
+const recovered = parse([
+  row(1, 'user', { content: retry }, { isMeta: true, uuid: 'retry' }),
+  row(2, 'user', { content: [{ type: 'text', text: 'Internal follow-up.' }] }, { isMeta: true }),
+  row(3, 'user', { content: 'Internal summary.' }, { isCompactSummary: true }),
+  row(4, 'user', { content: retry }, { promptSource: 'typed', turnOrigin: 'human', uuid: 'actual' }),
+  text(5, 'Back online.', 'end_turn'),
+]);
+assert.deepEqual(recovered.map(e => e.kind), ['you', 'report']);
+assert.equal(recovered[0].messageId, 'actual', 'a human can quote the exact retry message');
+assert.equal(recovered[0].body, retry);
+const mixed = parse([call(0, 'f1', 'Bash', { command: 'false' }),
+  row(1, 'user', { content: [{ type: 'text', text: retry },
+    { type: 'tool_result', tool_use_id: 'f1', content: 'Exit code 1', is_error: true }] }, { isMeta: true })]);
+assert.ok(mixed.some(e => e.kind === 'fail') && !mixed.some(e => e.kind === 'you'), 'keep native tool failures');
+const photo = '/fixture/.aios/attachments/s_morph/1792986394924-photo.png';
+const imageTurn = parse([row(1, 'user', { content: 'Look here' }),
+  row(2, 'user', { content: '[Image: source: ' + photo + ']' }, { isMeta: true })]);
+assert.deepEqual(imageTurn[0].images, ['1792986394924-photo.png'], 'preserve image pointers on the adjacent real turn');
 // Observed native paste envelope (including Claude's non-XML closing tag with an id).
 const pastedRequest = 'Make the new naming rule the default.\n\nUse GPT6.1 sol max as fallback. 中文请求。';
 const pastedAttachment = '/fixture/.aios/attachments/s_morph/1792986394924-pasted-1.txt';

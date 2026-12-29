@@ -477,10 +477,21 @@ function claudeAtomReader() {
       continue;
     }
     if (j.type === 'user' && j.message) {
-      if (claudeSystemInput(j)) continue;
+      const internal = claudeSystemInput(j);
+      const c = j.message.content;
+      if (internal) {
+        // Metadata can also carry image pointers or durable tool results.
+        // Retain those without projecting the synthetic text as user input.
+        if (j.isMeta && !j.isCompactSummary) {
+          const pointers = (typeof c === 'string' ? [c] : Array.isArray(c)
+            ? c.filter(p => p?.type === 'text').map(p => p.text) : [])
+            .filter(t => /^\s*\[Image: source:/i.test(t)).join('\n');
+          if (pointers) attachImagesToYou(atoms, ts, extractAttachmentImages(pointers), indent);
+        }
+        if (!Array.isArray(c) || !c.some(p => p?.type === 'tool_result')) continue;
+      }
       if (j.uuid && userIds.has(j.uuid)) continue;
       if (j.uuid) userIds.add(j.uuid);
-      const c = j.message.content;
       if (typeof c === 'string') {
         if (/\[Request interrupted/.test(c)) atoms.push({ ts, kind: 'stop', text: 'You interrupted the agent' });
         else {
@@ -491,7 +502,7 @@ function claudeAtomReader() {
           else attachImagesToYou(atoms, ts, images, indent, attachments); // upload-only turn → fold into the adjacent bubble
         }
       } else if (Array.isArray(c)) {
-        const userText = c.filter(part => part?.type === 'text' && part.text).map(part => part.text).join('\n\n');
+        const userText = internal ? '' : c.filter(part => part?.type === 'text' && part.text).map(part => part.text).join('\n\n');
         if (userText) {
           if (/\[Request interrupted/.test(userText)) atoms.push({ ts, kind: 'stop', text: 'You interrupted the agent' });
           else {

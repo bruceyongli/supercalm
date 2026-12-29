@@ -306,6 +306,13 @@ function upstreamSseError(ev) {
   return err?.message || err?.body || JSON.stringify(err);
 }
 
+// Some providers end a failed stream with a bare "stop" and no usage.
+// Reporting success here makes Claude retry invisibly and lose the turn.
+function emptyChatError() {
+  return { type: 'error', error: { type: 'api_error', code: 'empty_upstream_response',
+    message: 'The model returned no text, tool call or usage. Retry the request. For a long conversation, try /compact first.' } };
+}
+
 function toolNameSet(tools = []) {
   const names = tools.map((t) => t?.name).filter(Boolean);
   return names.length ? new Set(names) : null;
@@ -366,16 +373,17 @@ function parseToolInput(raw) {
   }
 }
 
+const toolPrefix = '[Tool call ';
 function parsePseudoToolCalls(text, tools = []) {
   const src = String(text || '');
   const validNames = toolNameSet(tools);
-  if (!src.includes('[Tool call ')) return { text: src, tools: [], invalidTools: [] };
+  if (!src.includes(toolPrefix)) return { text: src, tools: [], invalidTools: [] };
 
   let out = '';
   const parsedTools = [];
   const invalidTools = [];
   let pos = 0;
-  const prefix = '[Tool call ';
+  const prefix = toolPrefix;
 
   while (pos < src.length) {
     const start = src.indexOf(prefix, pos);
@@ -476,7 +484,7 @@ function chatToAnthropicMessage(chat, model, tools = []) {
     content,
     stop_reason: hasToolUse ? 'tool_use' : mapFinishReason(choice.finish_reason),
     stop_sequence: null,
-    usage: usageToAnthropic(chat.usage),
+    usage: usageToAnthropic(chat.usage || {}),
   };
 }
 
@@ -504,20 +512,22 @@ async function streamChatAsAnthropic(upstream, res, model, requestTools = []) {
   let finishReason = 'end_turn';
   let usage = null;
 
+  let textIndex;
   const emitText = (value) => {
     if (!value) return;
-    const index = nextIndex++;
-    writeSse(res, 'content_block_start', {
-      type: 'content_block_start',
-      index,
-      content_block: { type: 'text', text: '' },
-    });
+    if (textIndex === undefined) {
+      textIndex = nextIndex++;
+      writeSse(res, 'content_block_start', {
+        type: 'content_block_start',
+        index: textIndex,
+        content_block: { type: 'text', text: '' },
+      });
+    }
     writeSse(res, 'content_block_delta', {
       type: 'content_block_delta',
-      index,
+      index: textIndex,
       delta: { type: 'text_delta', text: value },
     });
-    writeSse(res, 'content_block_stop', { type: 'content_block_stop', index });
   };
 
   const emitTool = (tool) => {
@@ -541,8 +551,17 @@ async function streamChatAsAnthropic(upstream, res, model, requestTools = []) {
     writeSse(res, 'content_block_stop', { type: 'content_block_stop', index });
   };
 
+  // Do not leave the CLI idle while it generates a long summary. Hold back
+  // only a possible split marker, then buffer actual inline tool syntax until
+  // it can be parsed. Tool arguments never stream as visible assistant text.
+  let parsingTools = false;
+  let lastSent = Date.now();
   for await (const ev of readSse(upstream.body)) {
     if (ev.done) break;
+    if (Date.now() - lastSent > 15_000) {
+      writeSse(res, 'ping', { type: 'ping' });
+      lastSent = Date.now();
+    }
     const upstreamError = upstreamSseError(ev);
     if (upstreamError) {
       writeSse(res, 'error', {
@@ -557,7 +576,23 @@ async function streamChatAsAnthropic(upstream, res, model, requestTools = []) {
     const choice = data.choices?.[0];
     if (!choice) continue;
     const delta = choice.delta || {};
-    if (delta.content) text += delta.content;
+    if (delta.content) {
+      text += delta.content;
+      if (!parsingTools) {
+        const marker = text.indexOf(toolPrefix);
+        parsingTools = marker !== -1;
+        let end = parsingTools ? marker : text.length;
+        if (!parsingTools) {
+          const lastBracket = text.lastIndexOf('[');
+          if (lastBracket >= 0 && toolPrefix.startsWith(text.slice(lastBracket))) end = lastBracket;
+        }
+        if (end) {
+          emitText(text.slice(0, end));
+          text = text.slice(end);
+          lastSent = Date.now();
+        }
+      }
+    }
     for (const tc of delta.tool_calls || []) {
       const key = tc.index || 0;
       const t = tools.get(key) || { id: tc.id || rid('call'), name: tc.function?.name || `tool_${key}`, arguments: '' };
@@ -579,7 +614,12 @@ async function streamChatAsAnthropic(upstream, res, model, requestTools = []) {
   ];
   const recovery = bridgeRecoveryTool(parsed.invalidTools, requestTools);
   if (recovery) allTools.push(recovery);
+  if (textIndex === undefined && !parsed.text && !allTools.length && !usage && finishReason === 'end_turn') {
+    writeSse(res, 'error', emptyChatError());
+    return res.end();
+  }
   emitText(parsed.text);
+  if (textIndex !== undefined) writeSse(res, 'content_block_stop', { type: 'content_block_stop', index: textIndex });
   for (const t of allTools) emitTool(t);
   if (allTools.length) finishReason = 'tool_use';
   writeSse(res, 'message_delta', {
@@ -611,7 +651,11 @@ async function handleAnthropicMessages(req, res) {
   if (!upstream.ok) return pipeUpstream(upstream, res);
   if (body.stream) return streamChatAsAnthropic(upstream, res, body.model, body.tools || []);
   const chat = await upstream.json();
-  json(res, 200, chatToAnthropicMessage(chat, body.model, body.tools || []));
+  const message = chatToAnthropicMessage(chat, body.model, body.tools || []);
+  if (!message.content.length && !chat.usage && message.stop_reason === 'end_turn') {
+    return json(res, 502, emptyChatError());
+  }
+  json(res, 200, message);
 }
 
 async function handleAnthropicCountTokens(req, res) {

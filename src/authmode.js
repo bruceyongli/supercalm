@@ -47,6 +47,11 @@ async function claudeGatewayEnv(baseUrl, { model = null, route = null } = {}) {
     CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
   };
   if (model && route?.proxy !== 'claude') {
+    // The Chat bridge expands native tool history. Leave room for that
+    // expansion and the summary request before Claude's near-full trigger.
+    if (route?.proxy === 'codex') {
+      env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE || '80';
+    }
     env.ANTHROPIC_CUSTOM_MODEL_OPTION = model;
     env.ANTHROPIC_CUSTOM_MODEL_OPTION_NAME = modelDisplayLabel(model) || model;
     env.ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION = route?.providerLabel

@@ -111,7 +111,10 @@ export function claudeQueuedUser(record) {
 }
 
 export function claudeSystemInput(record) {
-  return record?.promptSource === 'system' || record?.turnOrigin === 'task_notification'
+  // Native retries and compaction summaries use the user role. Attribute by
+  // envelope so an operator quoting the very same text still owns their turn.
+  return (record?.type === 'user' && (record.isMeta === true || record.isCompactSummary === true))
+    || record?.promptSource === 'system' || record?.turnOrigin === 'task_notification'
     || /^(?:task-notification|system)$/.test(record?.origin?.kind || '');
 }
 

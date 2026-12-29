@@ -73,6 +73,8 @@ try {
   assert.equal(claudeActivityRecord(row('assistant', at, { message: { id: 'null-parts', content: [null, { type: 'text', text: 'Streaming.' }] } }), native, at).phase,
     'unknown', 'empty content parts do not crash the native observer');
   assert.equal(claudeActivityRecord(row('system', at), native), null);
+  assert.equal(claudeActivityRecord(row('user', at, { isMeta: true, message: { content: 'Internal retry' } }), native).turnKey, null,
+    'an internal continuation is activity within the same turn');
   const teardown = row('user', at, { queueTranscriptOnly: true, promptSource: 'system',
     message: { role: 'user', content: '<task-notification>Background shell command did not finish before the previous session ended</task-notification>' } });
   assert.equal(claudeActivityRecord(teardown, native), null, 'resume-only task teardown cannot create work');
