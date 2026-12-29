@@ -34,7 +34,7 @@ import { deviceAttachmentDir, ensureDeviceAttachmentDir, findAttachment } from '
 import { route, json, readJson } from './server.js';
 import { markTyping } from './operator_presence.js';
 import { CLAUDE_SURVEY_RX, askSubmitStepPending, terminalQuestionPrompt, trustConfirmKeys, clearHookState } from './detect_classify.js';
-import { getClaudeLifecycle, clearClaudeAttention, clearClaudeLifecycle, claudeTerminalFrame, claudeBackgroundWork } from './claude_lifecycle.js';
+import { getClaudeLifecycle, clearClaudeAttention, clearClaudeLifecycle, claudeTerminalFrame, claudeBackgroundWork, claudeHasBackgroundWork } from './claude_lifecycle.js';
 import { summarize, completionText, completionAttention } from './summarize.js';
 import { resolveClaudeEnv } from './authmode.js';
 import { assertAgyCliLoggedIn } from './auth/agy_cli.js';
@@ -2795,7 +2795,8 @@ async function pollOnce() {
       if (changed) entry.lastChange = now();
       const frame = claudeTerminalFrame(snap);
       if (claudeActivity.initial && claudeActivity.lastAt > 0 && s.status === 'waiting'
-          && frame?.done && !frame.processing && frame.count === 0 && claudeActivity.phase === 'waiting') {
+          && frame?.done && !frame.processing && claudeActivity.phase === 'waiting'
+          && !claudeHasBackgroundWork(claudeBackgroundWork(getClaudeLifecycle(s.id)), frame)) {
         const realAt = claudeDurableActivityAt(s.id, claudeActivity.lastAt);
         entry.lastChange = Math.min(now(), realAt);
         if (realAt < Number(s.last_activity) - 60_000) {
@@ -2815,8 +2816,7 @@ async function pollOnce() {
     {
       const frame = s.tool === 'claude' ? claudeTerminalFrame(snap) : null;
       const bg = claudeBackgroundWork(s.tool === 'claude' ? getClaudeLifecycle(s.id) : null);
-      const liveClaudeWork = frame?.processing || bg.work > 0 || bg.wakeups > 0
-        || (frame?.count > 0 && !bg.servicesOnly) || claudeActivity?.phase === 'working';
+      const liveClaudeWork = frame?.processing || claudeHasBackgroundWork(bg, frame) || claudeActivity?.phase === 'working';
       const v = parkVerdict({ status: liveClaudeWork ? 'starting' : s.status, parked: !!s.parked, idleMs });
       if (v.park) {
         const updated = store.updateSession(s.id, { parked: 1 });

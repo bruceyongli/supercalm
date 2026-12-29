@@ -59,6 +59,13 @@ try {
   store = await import('../src/store.js');
   store.createSession({ id, tool: 'claude', tmux: id });
   store.updateSession(id, { status: 'waiting', claude_transcript: file, started_at: old - 1000, last_activity: Date.now() });
+  // Reproduce a controller restart with the last Stop still on disk and both services alive.
+  store.db.prepare('INSERT INTO events(session_id, ts, type, payload) VALUES (?, ?, ?, ?)').run(id, old, 'hook', JSON.stringify({
+    tool: 'claude', event: 'Stop', sent_at: old, native_session_id: native,
+    background_tasks: [
+      { type: 'shell', status: 'running', command: 'npm run dev' },
+      { type: 'shell', status: 'running', command: 'node "$AIOS_SESSION_TMPDIR/route.mjs"', description: 'Start private preview router' },
+    ] }));
   const { createAttentionReport, dismissAttention, getAttentionDismissal } = await import('../src/attention_store.js');
   const out = createAttentionReport(id, 'Cropped legacy report.').message;
   dismissAttention(id, out.id);

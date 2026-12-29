@@ -43,11 +43,35 @@ export function normalizeClaudeHook(input = {}) {
 
 // Only recognizable standalone service commands qualify. An `until ...; do sleep ...; done` wait,
 // a build, acceptance run, agent, workflow or Monitor is real work, however quiet it becomes.
+function nodePreviewService(command, description) {
+  if (/\b(?:tests?|check|build|wait|monitor|verify|deploy|validate|acceptance)\b/i.test(description)
+      || /(?:^|[\s"'./_-])(?:tests?|check|build|wait|monitor|verify|deploy|validate|acceptance)(?=[\s"'./_-]|$)/i.test(command)) return false;
+  // Treat only a single quoted, long-lived serve() call as a launcher. Its JS statement
+  // separators belong to the argument. Never strip arbitrary quoted code from a command.
+  const inline = command.match(/^node\s+(?:--input-type=module\s+)?(?:-e|--eval)\s+'([^']+)'$/);
+  if (inline) {
+    const [setup, serve, ...rest] = inline[1].split(/;\s*(?=await\s+serve\()/);
+    return !rest.length && /\b(?:server|preview|service)\b/i.test(description)
+      && /^const\s*\{\s*serve\s*\}\s*=\s*await\s+import\(\s*(?:process\.env\.\w+\s*\+\s*)?"[\w./-]+\.[cm]?js"\s*\)$/.test(setup)
+      && /^await\s+serve\(async\s*\(\s*\{\s*exited\s*\}\s*\)\s*=>\s*\{\s*(?:console\.log\("[^"]*"\);\s*)?await\s+exited\s*;?\s*\}\s*\)\s*;?$/.test(serve || '');
+  }
+  // A standalone router script can have a project-specific name. Require the launch
+  // intent, a network endpoint, and a plain script invocation with path arguments.
+  const script = command.match(/^node\s+["']?(?:[\w./$-]*\/)?([\w.-]+)\.[cm]?js["']?(?:\s+["']?[\w./$-]+["']?)*$/);
+  if (!script) return false;
+  if (/\bserver$/i.test(script[1])) return true;
+  return /(?:proxy|router?|tunnel|forwarder|^tail\w+)/i.test(script[1])
+    && /^(?:start|restart|launch|run|serve|connect|reconnect|expose)\b/i.test(description)
+    && /\b(?:proxy|router|tunnel|forwarder|tailscale\b.*\burl)\b/i.test(description);
+}
+
 export function isClaudeServiceTask(task) {
   if (task.type !== 'shell') return false;
   const command = String(task.command || '').trim();
-  if (/[;&]|\|\||\b(?:until|while|for)\b/.test(command)) return false;
-  return /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve)\b|(?:python[\d.]*)\s+-m\s+http\.server\b|tail\s+(?:-[\w]*[fF]\b|--follow\b)|watch\s|(?:node\s+\S*\bserver\.[cm]?js\b))/i.test(command);
+  if (task.command?.length >= 1000 || /[\r\n]/.test(command)) return false;
+  if (/^node\s/.test(command)) return nodePreviewService(command, task.description || '');
+  if (/[;&|`]|\$\(|\b(?:until|while|for)\b/.test(command)) return false;
+  return /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve)(?=\s|$)|python[\d.]*\s+-m\s+http\.server\b|tail\s+(?:-[\w]*[fF]\b|--follow\b)|watch\s)/i.test(command);
 }
 
 export function claudeBackgroundWork(state) {
@@ -55,6 +79,14 @@ export function claudeBackgroundWork(state) {
   const work = tasks.filter(task => !isClaudeServiceTask(task));
   const wakeups = (state?.session_crons || []).filter(cron => cron.recurring === false);
   return { count: tasks.length, work: work.length, servicesOnly: tasks.length > 0 && !work.length, wakeups: wakeups.length };
+}
+
+// A known service only accounts for a shell, never an agent, monitor or extra task.
+// Folded footers retain the hook snapshot. An explicit zero retires it.
+export function claudeHasBackgroundWork(bg, frame) {
+  if (bg.wakeups) return true;
+  if (!frame?.countKnown) return bg.work > 0;
+  return frame.count > 0 && !(bg.servicesOnly && frame.count <= bg.count && !frame.nonShell);
 }
 
 export function getClaudeLifecycle(id) { return states.get(id) || null; }
@@ -183,6 +215,8 @@ export function claudeTerminalFrame(screen) {
   const olderCount = done ? recent.match(/\b(\d+)\s+(?:shells?|agents?|tasks?)\s+still running\b/i) : null;
   const processing = /esc(?:ape)? to interrupt/i.test(footer)
     || /^[\s✻✢✽✶✳✼*]*[A-Z][a-z]+(?:…|\.\.\.)\s*\([^)]*(?:tokens?|\d+\s*[smh])[^)]*\)/.test(recent);
-  return { body, footer, recent, processing, count: counts.length ? count : Number(olderCount?.[1] || 0), countKnown: counts.length > 0 || !!olderCount,
+  const nonShell = counts.length ? counts.some(m => Number(m[1]) > 0 && !/^shell/i.test(m[2]))
+    : !!olderCount && !/\bshells?\b/i.test(olderCount[0]);
+  return { body, footer, recent, processing, nonShell, count: counts.length ? count : Number(olderCount?.[1] || 0), countKnown: counts.length > 0 || !!olderCount,
     background: counts.map(match => `${match[1]} ${match[2]}`).join(', ') || (olderCount ? olderCount[0] : ''), done };
 }

@@ -1,5 +1,5 @@
 import { stripAnsi } from './util.js';
-import { claudeTerminalFrame, claudeBackgroundWork, getClaudeLifecycle } from './claude_lifecycle.js';
+import { claudeTerminalFrame, claudeBackgroundWork, claudeHasBackgroundWork, getClaudeLifecycle } from './claude_lifecycle.js';
 import { detectProviderIssue, providerIssueMessage, providerIssueFromError } from './provider_status.js';
 import { codexUpdatePrompt } from './codex_update_prompt.js';
 
@@ -412,13 +412,8 @@ export function classify({ session, snap, idleMs, authGraceUntil, claudeActivity
   // A live native task count has no ten-minute inactivity limit: quiet acceptance runs can take
   // hours. Known standalone dev servers are not unfinished work. A footer showing zero retires an
   // old task snapshot rather than letting an old Stop hook pin the session indefinitely.
-  if (frame?.count > 0 && !(bg.servicesOnly && frame.count <= bg.count)) return { status: 'working', question: null };
-  // An absent footer count is not an explicit zero. Structured task evidence stays valid until a
-  // newer registry snapshot (or an actual native zero) retires it, including folded/older TUIs.
-  if (bg.work > 0 && !frame?.countKnown) return { status: 'working', question: null };
-  if (bg.wakeups > 0) return { status: 'working', question: null };
+  if (claudeHasBackgroundWork(bg, frame)) return { status: 'working', question: null };
   if (recentHook && !(frame?.done && frame.count === 0 && bg.work > 0)) return { status: hs.status, question: hs.question };
-  if (!frame && bg.work > 0 && recentHook) return { status: 'working', question: null };
   if (session.tool === 'claude' && claudeActivity?.phase === 'working'
       && (!lifecycle || claudeActivity.lastAt > lifecycle.sent_at)) return { status: 'working', question: null };
 

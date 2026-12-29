@@ -60,6 +60,33 @@ assert.equal(claudeBackgroundWork(r.state).work, 0, 'empty snapshot retires old 
 r = hook('Stop', { background_tasks: [{ id: 'web', type: 'shell', status: 'running', command: 'npm run dev' }], session_crons: [] });
 assert.equal(r.status, 'waiting', 'a deliberately left-running dev server does not suppress the report');
 assert.equal(decide(pane(1)).status, 'waiting', 'service-only snapshot reconciles the native shell count');
+const preview = { type: 'shell', status: 'running', description: 'Restart the retained Live server',
+  command: `node --input-type=module -e 'const {serve}=await import(process.env.AIOS_SESSION_STORAGE+"/preview/service.mjs");await serve(async({exited})=>{console.log("Ready");await exited})'` };
+const router = { type: 'shell', status: 'running', description: 'Reconnect the private Tailscale app URL to the renewed server',
+  command: 'node "$AIOS_SESSION_TMPDIR/taildesk.mjs" "$AIOS_SESSION_STORAGE/preview/view-home"' };
+const services = [preview, router];
+assert.equal(hook('Stop', { background_tasks: [{ type: 'shell', command: 'node ./dev-server.js --port 3001' }] }).status, 'waiting');
+r = hook('Stop', { background_tasks: services, last_assistant_message: 'The preview is ready.' });
+assert.equal(r.status, 'waiting');
+assert.equal(r.question, 'The preview is ready.');
+assert.equal(claudeBackgroundWork(r.state).servicesOnly, true);
+assert.equal(decide(pane(2)).status, 'waiting');
+assert.equal(decide(pane(2).replace('2 shells ·', '1 shell · 1 agent ·')).status, 'working');
+assert.equal(decide(pane(2).replace('2 shells ·', '2 monitors ·')).status, 'working');
+assert.equal(decide(pane(3)).status, 'working', 'new shell beyond the service count');
+assert.equal(decide(pane(2).replace('2 shells ·', 'esc to interrupt · 2 shells ·')).status, 'working');
+assert.equal(hook('Notification', { notification_type: 'idle_prompt' }).status, null);
+assert.equal(hook('Stop', { background_tasks: [...services, ...tasks] }).status, 'working');
+assert.equal(hook('Stop', { background_tasks: services, session_crons: [{ recurring: false }] }).status, 'working');
+for (const task of [
+  { ...router, type: 'monitor' }, { ...router, description: 'Check the Tailscale URL' },
+  { ...preview, command: 'node test-server.js' }, { ...router, command: 'node worker.mjs' },
+  { ...router, command: 'node test-proxy.js' }, { ...router, command: router.command + ' && npm test' },
+  { ...preview, command: preview.command + '; npm run build' },
+  { ...preview, command: preview.command.replace('await exited', 'await runChecks();await exited') },
+  { ...preview, command: 'npm run dev | node verify.js' }, { ...preview, command: 'npm run start:tests' },
+  { ...preview, command: 'npm run dev\nnpm run build' }, { ...preview, command: 'node worker.mjs' },
+]) assert.equal(hook('Stop', { background_tasks: [task], session_crons: [] }).status, 'working', task.command);
 r = hook('Stop', { background_tasks: tasks, session_crons: [{ id: 'loop', recurring: true }] });
 assert.equal(r.status, 'working');
 r = hook('Stop', { background_tasks: [], session_crons: [{ id: 'loop', recurring: true }] });
