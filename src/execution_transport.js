@@ -104,14 +104,19 @@ export function closeExecutionConnections() {
 }
 process.once('exit', closeExecutionConnections);
 
-export async function nodeRequest(node, path, { method = 'GET', body, timeout = 15000 } = {}) {
-  const response = await fetch(`http://127.0.0.1:${node.localPort}${path}`, {
-    method, headers: { 'x-aios-node-token': node.token, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(timeout),
-  }).catch(() => { throw migrationError(`${node.label} is unreachable. Its sessions have not been restarted or moved.`, 'execution-device-offline', 503); });
+export async function nodeRequest(node, path, options) {
+  const response = await nodeResponse(node, path, options);
   const data = await response.json();
   if (!response.ok) throw migrationError(data.error || 'Execution device request failed', data.code || 'execution-device-error', response.status);
   return data;
+}
+
+export async function nodeResponse(node, path, { method = 'GET', body, timeout = 15000 } = {}) {
+  return fetch(`http://127.0.0.1:${node.localPort}${path}`, {
+    redirect: 'error',
+    method, headers: { 'x-aios-node-token': node.token, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(timeout),
+  }).catch(() => { throw migrationError(`${node.label} is unreachable. Its sessions have not been restarted or moved.`, 'execution-device-offline', 503); });
 }
 
 // Preserve streaming, Range, receipts, upload bytes and backpressure. A broken browser

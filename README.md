@@ -91,6 +91,14 @@ in the controller's private configuration to the exact permitted user. Public Fu
 callbacks cannot start setup. The controller-terminal `bin/deploy --pair-device ID SSH_HOST`
 and the optional **Already have a pairing code?** field remain available as a fallback.
 
+### ChatGPT Desktop
+
+Open **Agent Studio → Desktop** to link a private conversation on a signed-in Mac.
+Follow messages and generation status, open a chat in a ChatGPT project, reply, change
+visible settings, and find files across loaded pages. See the
+[Mac setup and local agent guide](docs/chatgpt-desktop.md) for Accessibility, clipboard
+behavior, file limits and the JSON command-line interface.
+
 ## Updating
 
 **One click:** when a new release is out, every open Supercalm page shows an **"Update available

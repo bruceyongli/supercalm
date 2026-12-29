@@ -39,6 +39,7 @@ async function networkIdentity() {
   return {state,serve};
 }
 export const authorizeDeviceSetup = (req, deps) => authorizeOperator(req, 'x-aios-pairing', deps);
+export const authorizeDesktop = (req, deps) => authorizeOperator(req, 'x-aios-desktop', deps);
 export const authorizePreviewViewer = (req, deps) => authorizeOperator(req, 'x-aios-preview', deps);
 async function authorizeOperator(req,header,{peer=clientProcess,network=networkIdentity,uid=process.getuid(),operator=process.env.AIOS_PAIRING_OPERATOR_LOGIN}={}) {
   const h=req.headers,s=req.socket;

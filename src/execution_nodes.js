@@ -36,6 +36,7 @@ import { routeColdExecutionPreview } from './execution_cold_preview.js';
 import { artifactReference, canReference, linkedOutputs, normalizeSessionFileRequest } from './artifact_locations.js';
 import { buildDependencyRebuildPolicy } from './execution_dependency_policy.js';
 import { parseExecutionPane } from './execution_pane.js';
+import { registerDesktop } from './desktop/routes.js';
 import { registerLivePreview } from './live_preview_routes.js';
 import { registerToolRoutes } from './execution_tool_routes.js';
 
@@ -629,6 +630,7 @@ setExecutionRouter(async (req, res, url) => {
 await loadExecutionNodes();
 registerToolRoutes({handle,workerOnly});
 registerLivePreview({route,json,workerAuthorized});
+registerDesktop({route,json,readBody,workerAuthorized});
 if (EXECUTION_NODE === 'local') {
   const poll = () => { for (const node of executionNodes()) {
     connectExecutionNode(node);

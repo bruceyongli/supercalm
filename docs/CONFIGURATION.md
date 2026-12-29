@@ -35,6 +35,7 @@ source** — the [secret-scan hooks](#keeping-secrets-out-of-git) will block tha
 | `AIOS_PORT` | `8793` | HTTP port (binds loopback). |
 | `AIOS_HOST` | `127.0.0.1` | Keep loopback; expose via Tailscale Serve / a reverse proxy, not by binding `0.0.0.0`. |
 | `AIOS_DATA` | `./data` | sqlite, per-session logs, vapid keys. Gitignored. |
+| `AIOS_CHATGPT_HELPER` | `$AIOS_DATA/desktop/Supercalm Bridge.app` | Optional absolute path to the approved [ChatGPT Desktop helper](chatgpt-desktop.md) on the Mac that runs ChatGPT. |
 | `AIOS_SELF_URL` | `http://127.0.0.1:<port>` | Public base URL used in web-push payloads and links. |
 
 ## API model providers (no local proxy fleet)

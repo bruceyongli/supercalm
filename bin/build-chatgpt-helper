@@ -1,0 +1,35 @@
+#!/bin/sh
+# Build on the Mac with the ChatGPT GUI. An explicit output directory is useful
+# for testing and for keeping a stable grant across versioned app checkouts.
+set -eu
+umask 077
+root=$(cd "$(dirname "$0")/.." && pwd)
+dest=${1:-"${AIOS_DATA:-$root/data}/desktop"}
+name="Supercalm Bridge"
+app="$dest/$name.app"
+mkdir -p "$dest"
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/sc-chatgpt.XXXXXXXX")
+trap 'node -e "require(\"node:fs\").rmSync(process.argv[1],{recursive:true})" "$scratch"' EXIT
+candidate="$scratch/$name.app"
+mkdir -p "$candidate/Contents/MacOS"
+cat > "$candidate/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Supercalm Bridge</string>
+<key>CFBundleIdentifier</key><string>com.supercalm.bridge.chatgpt</string>
+<key>CFBundleName</key><string>Supercalm Bridge</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSUIElement</key><true/>
+<key>NSAccessibilityUsageDescription</key><string>Read conversations and use ChatGPT controls you select in Supercalm.</string>
+</dict></plist>
+PLIST
+/usr/bin/swiftc -module-cache-path "$scratch/modules" "$root/scripts/chatgpt-desktop/main.swift" -o "$candidate/Contents/MacOS/$name"
+/usr/bin/codesign -s - --force --options runtime "$candidate"
+/usr/bin/codesign --verify --strict "$candidate"
+if [ -e "$app" ]; then
+  echo "A helper already exists at $app. Choose another directory or move it before rebuilding." >&2
+  exit 1
+fi
+mv "$candidate" "$app"
+printf '%s\n' "$app"
