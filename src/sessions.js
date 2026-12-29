@@ -61,6 +61,7 @@ import { bindCodexLaunchTranscript } from './codex_transcript_binding.js';
 import { findClaudeLog, claudeResumeId } from './claude_transcripts.js';
 import { createClaudeInputReceipt } from './claude_input_receipt.js';
 import { createCodexInputReceipt } from './codex_input_receipt.js';
+import { latestCodexRootTurn } from './codex_turn.js';
 import { goalObjective, terminalGoalObjective, confirmGoalReplacement, prepareCodexComposer } from './codex_goal.js';
 import { codexPaste } from './codex_composer.js';
 import { skipCodexUpdate } from './codex_update_prompt.js';
@@ -4079,6 +4080,25 @@ route('POST', '/api/session/:id/title/suggest', async (req, res, { id: sid }) =>
     return json(res, 200, { ok: true, ...suggestion, session: decorate(updated) });
   }
   json(res, 200, { ok: true, ...suggestion });
+});
+
+// The session router forwards this read to the current execution device.
+// Neither thread identity nor history location comes from the caller.
+route('GET', '/api/session/:id/codex-turn', (_req, res, { id: sid }) => {
+  const s = store.getSession(sid);
+  if (!s) return json(res, 404, { error: 'no such session' });
+  if (s.tool !== 'codex' || remoteSession(s) || s.execution_dormant || s.execution_history_only
+      || !exclusiveBinding(store.db, s)) {
+    return json(res, 409, { error: 'No authoritative Codex session binding on this device.' });
+  }
+  const home = continuationNativeEnv(s.id, 'codex').CODEX_HOME || process.env.CODEX_HOME || join(homedir(), '.codex');
+  try {
+    const turn = latestCodexRootTurn(home, s.codex_uuid);
+    return json(res, 200, { session_id: s.id, project_id: s.project_id, execution_node: EXECUTION_NODE,
+      thread: s.codex_uuid, turn });
+  } catch {
+    return json(res, 503, { error: 'Codex turn history is unavailable on this device.' });
+  }
 });
 
 route('GET', '/api/session/:id/timeline', async (req, res, { id: sid }) => {

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
 
 // Real controller -> worker HTTP -> private tmux -> native receipt. No live session, CLI, model,
 // project or SSH connection is used. The controller deliberately has no usable local tmux/history.
@@ -30,7 +31,7 @@ Object.assign(process.env, {
   AIOS_TMUX: wrapper, AIOS_PORT: String(workerPort), AIOS_HOST: '127.0.0.1',
   AIOS_EXECUTION_NODE: 'input-worker', AIOS_EXECUTION_ROOT: root,
   AIOS_EXECUTION_NODES_FILE: join(root, 'no-nodes.json'), AIOS_WORKTREE_ROOT: join(root, 'worktrees'),
-  AIOS_CODEX_SESSIONS_DIR: join(root, 'native'), AIOS_CODEX_HISTORY_FILE: join(root, 'history.jsonl'),
+  CODEX_HOME: root, AIOS_CODEX_SESSIONS_DIR: join(root, 'native'), AIOS_CODEX_HISTORY_FILE: join(root, 'history.jsonl'),
   AIOS_SUBMIT_DELAY: '30', AIOS_AUTO_PUBLISH: '0',
   AIOS_EXECUTION_CATALOG_URL: 'http://127.0.0.1:1/models', AIOS_EXECUTION_MODEL_URL: 'http://127.0.0.1:1/model',
 });
@@ -100,7 +101,7 @@ try {
   child = spawn(process.execPath, ['--input-type=module', '-e', bootstrap], { env: { ...process.env,
     AIOS_DATA: join(control, 'data'), AIOS_PORT: String(controllerPort), AIOS_EXECUTION_NODE: 'local',
     AIOS_EXECUTION_ROOT: control, AIOS_EXECUTION_NODES_FILE: nodesFile, AIOS_TMUX: '/usr/bin/false',
-    AIOS_CODEX_HISTORY_FILE: join(control, 'nonexistent-history'), AIOS_CODEX_SESSIONS_DIR: join(control, 'native'),
+    CODEX_HOME: control, AIOS_CODEX_HISTORY_FILE: join(control, 'nonexistent-history'), AIOS_CODEX_SESSIONS_DIR: join(control, 'native'),
     AIOS_WORKTREE_ROOT: join(control, 'worktrees'),
   }, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.on('data', b => { logs = (logs + b).slice(-12000); });
@@ -117,6 +118,21 @@ try {
     return { status: response.status, body: await response.json() };
   };
   const sid = cases[0].id, url = `/api/session/${sid}`;
+  // The controller still has this thread from before migration. Only the
+  // worker's latest root may be used for a Live observation.
+  for (const [dir, status, start] of [[control, 'completed', 10], [root, 'inProgress', 25]]) {
+    const history = new DatabaseSync(join(dir, 'thread_history_1.sqlite'));
+    try {
+      history.exec('CREATE TABLE thread_turns(thread_id,turn_id,root_turn_id,status,started_at,completed_at,rollout_ordinal)');
+      history.prepare("INSERT INTO thread_turns VALUES (?, 'turn', 'turn', ?, ?, NULL, 1)").run(cases[0].uuid, status, start);
+    } finally { history.close(); }
+  }
+  const latest = await request(url + '/codex-turn');
+  assert.equal(latest.status, 200);
+  assert.equal(latest.body.execution_node, 'input-worker');
+  assert.equal(latest.body.thread, cases[0].uuid);
+  assert.equal(latest.body.turn.status, 'inProgress');
+  assert.equal(latest.body.turn.started_at, 25);
   // A remote worker builds the CSP, but the browser reads relative media from
   // the controller. The worker's loopback port must never become the origin.
   const reportDir = join(root, sid, 'gallery');
