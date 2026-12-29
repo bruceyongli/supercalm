@@ -3,6 +3,7 @@ import { modelPicker } from './model-select.js';
 import { agentLabels, designerById } from './agent-identity.js';
 
 const marks = {
+  'chatgpt-desktop':['GPT','#8de2cc'],
   codex:['Cx','#88cbed'], claude:['Cl','#f6b37b'], pi:['π','#69dfb8'], agy:['Ag','#c4a8e6'],
   'hermes-claude-design':['H','#79deca'], opendesign:['O','#94baf8'], impeccable:['I','#d0abff'],
 };

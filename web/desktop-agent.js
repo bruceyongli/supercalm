@@ -4,8 +4,8 @@ import { api, escapeHtml as esc } from './common.js';
 import { navigate } from './navigation.js';
 import { history as collectHistory } from './desktop-history.js';
 
-const endpoint='api/desktop/chatgpt';
-const headers={'content-type':'application/json','x-aios-desktop':'1'};
+import {desktopRequest,rememberDevices,takeDesktopDraft} from './desktop-client.js';
+import {openDesktopSetup} from './desktop-setup.js';
 const option=(value,label)=>`<option value="${esc(value)}">${esc(label)}</option>`;
 const states={ready:'Ready',working:'Generating',unknown:'Status unavailable'};
 const time=value=>new Date(value).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
@@ -16,15 +16,17 @@ export function mountDesktop(host,header,params,signal) {
       <h2><span class="dc-mark" aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v3m-5 0h10"/></svg></span>ChatGPT</h2>
       <label>Mac <select data-mac aria-label="Mac"></select></label>
       <span data-health role="status">Checking devices…</span>
-      <button data-setup hidden>Connect ChatGPT</button>
+      <button data-setup>Connect ChatGPT</button>
+      <button data-import-session>Import session</button>
+      <button class="st-primary" data-create-session>New session</button>
     </div>
-    <div class="dc-notice" data-notice role="alert" hidden></div>
+    <div class="dc-notice" data-notice role="alert" hidden><span></span> <button data-reopen hidden>Open on Mac</button></div>
     <div class="dc-grid">
       <aside class="dc-rail" aria-label="ChatGPT conversations">
         <label>ChatGPT project<select data-project-list aria-label="ChatGPT project"></select></label>
         <button data-new-chat disabled>＋ New chat</button>
-        <form data-link><label>Link a conversation<input required type="url" aria-label="Conversation URL" placeholder="https://chatgpt.com/c/…" autocomplete="off"></label>
-          <button type="submit">Link</button></form>
+        <form data-link><label>Private conversation link<input required type="url" aria-label="Conversation URL" placeholder="https://chatgpt.com/c/…" autocomplete="off"></label>
+          <button type="submit">Import</button></form>
         <small class="dc-note">Verifying a chat copies its private link. Sending replaces the Mac clipboard and clears the pasted text.</small>
         <button data-current data-open="current" hidden></button>
         <div data-saved></div>
@@ -67,6 +69,7 @@ export function mountDesktop(host,header,params,signal) {
   let catalog,scanning=false,cancelled=false;
   const alive=()=>!signal.aborted && root.isConnected;
   let selected=params.chat || '', current, busy=false, timer, away=false, connected=false, available={}, menu, stale=false;
+  let pendingDraft=takeDesktopDraft(params.device,selected);
   let previous='', lastDevice='', requestEpoch=0;
   const drafts=new Map();
   const draftKey=()=>device.value+'|'+selected;
@@ -75,7 +78,14 @@ export function mountDesktop(host,header,params,signal) {
     tab.setAttribute('aria-pressed',String(name==='desktop'));
     if(name!=='desktop')tab.onclick=()=>navigate('studio?tab='+name);
   }
-  function tell(text='') {notice.hidden=!text; notice.textContent=text;}
+  function tell(text='') {
+    notice.hidden=!text;
+    q('[data-notice] span').textContent=text;
+    const reopen=q('[data-reopen]');
+    reopen.hidden=!away || !connected || !available.links?.some(l=>l.id===selected);
+    if(reopen.hidden)delete reopen.dataset.open;
+    else reopen.dataset.open=selected;
+  }
   function controls() {
     const locked=busy || away || stale || !connected;
     send.disabled=locked || !current?.canReply || !input.value.trim() || !!menu;
@@ -83,10 +93,10 @@ export function mountDesktop(host,header,params,signal) {
     stop.disabled=locked;
     input.disabled=!current || away || !connected;
     q('[data-new-chat]').disabled=busy || !connected || !available.canStart || !!menu;
-    q('[data-setup]').disabled=busy;
+    q('[data-setup]').disabled=q('[data-import-session]').disabled=q('[data-create-session]').disabled=busy;
     q('[data-refresh]').disabled=busy;
     device.disabled=busy;
-    q('[data-link] button').disabled=busy || !device.value;
+    q('[data-link] button').disabled=busy || !connected;
     q('[data-unlink]').disabled=busy;
     for (const b of root.querySelectorAll('[data-setting],[data-choice],[data-file],[data-older],[data-latest],[data-dismiss],[data-history]'))
       b.disabled=locked || !!current?.canStop || (!!menu && !options.contains(b));
@@ -141,6 +151,11 @@ export function mountDesktop(host,header,params,signal) {
   function show(data) {
     select(data.session.id);
     current=data.session;
+    if(pendingDraft && params.device===device.value && params.chat===current.id && !input.value) {
+      input.value=pendingDraft;
+      drafts.set(draftKey(),pendingDraft);
+    }
+    pendingDraft='';
     away=false;
     stale=false;
     list(data);
@@ -180,21 +195,8 @@ export function mountDesktop(host,header,params,signal) {
   }
   async function call(action,fields={}) {
     const target=device.value;
-    const body=JSON.stringify({device:target,action,requestId:crypto.randomUUID(),...fields});
-    const opts={method:'POST',headers,body,signal:AbortSignal.any([signal,AbortSignal.timeout(action==='setup'?185000:65000)])};
-    if(action==='file') {
-      const response=await fetch(endpoint,opts);
-      if(!response.ok) throw Error((await response.json()).error || 'Check Downloads on the Mac.');
-      const name=decodeURIComponent(response.headers.get('x-desktop-name')||'');
-      if (!name || response.headers.get('content-type')!=='application/octet-stream') throw Error('Unconfirmed file.');
-      const blob=await response.blob();
-      if(!alive())return;
-      const a=document.createElement('a');
-      a.href=URL.createObjectURL(blob); a.download=name; a.click();
-      setTimeout(()=>URL.revokeObjectURL(a.href),60000);
-      return;
-    }
-    const data=await api(endpoint,opts);
+    const data=await desktopRequest(target,action,fields,signal);
+    if(action==='file')return;
     if(data.device!==target || !alive())throw Error('Desktop changed.');
     return data;
   }
@@ -203,11 +205,11 @@ export function mountDesktop(host,header,params,signal) {
     if (!data.away) {show(data);return;}
     away=true;
     list({links:data.links,active:null});
-    tell('This chat is not active on the Mac. Choose it in Linked chats to open it.');
+    tell('This chat is not active on the Mac. Reopen it to continue.');
   }
   function schedule() {
     clearTimeout(timer);
-    if(!alive() || busy || !connected || !current || stale || away || menu || document.hidden)return;
+    if(!alive() || busy || document.querySelector('dialog.dc-connect') || !connected || !current || stale || away || menu || document.hidden)return;
     timer=setTimeout(async()=>{
       const epoch=++requestEpoch;
       try {
@@ -239,10 +241,9 @@ export function mountDesktop(host,header,params,signal) {
     const data=await call(action);
     list({links:data.links});
     const h=data.health;
-    connected=!!(h.trusted && h.running);
-    setup.hidden=!h.supported || !!h.trusted;
-    setup.textContent=h.installed?'Request Accessibility':'Set up on Mac';
-    health.textContent=!h.supported?'Choose a Mac running ChatGPT.':!h.installed?'Build the local helper on this Mac.':
+    connected=!!(h.trusted && h.running && !h.locked);
+    setup.textContent=connected || data.registered?'Connection':'Set up ChatGPT';
+    health.textContent=h.locked?'Unlock the selected Mac, then refresh.':!h.supported?'Choose a Mac running ChatGPT.':!h.installed?'Build the local helper on this Mac.':
       !h.trusted?'Enable Supercalm Bridge in Privacy & Security → Accessibility, then refresh.':
       !h.running?'Open ChatGPT and sign in on this Mac.':'Connected';
     health.classList.toggle('st-on',connected);
@@ -253,20 +254,46 @@ export function mountDesktop(host,header,params,signal) {
     if (!selected && overview.active && overview.links?.some(l=>l.id===overview.active))select(overview.active);
     if(selected) await read();
   }
-  device.onchange=()=>perform(async()=>{
+  function changeDevice(id) {
+    if(![...device.options].some(o=>o.value===id))device.add(new Option(id,id));
+    device.value=id;
     available={}; connected=false; away=false;
     select('');list({}); link.value='';
+  }
+  device.onchange=()=>perform(async()=>{
+    changeDevice(device.value);
     await refresh();
   });
-  q('[data-setup]').onclick=()=>perform(()=>refresh('setup'));
+  function connect(mode) {
+    if(busy)return;
+    ++requestEpoch;
+    clearTimeout(timer);
+    openDesktopSetup({mode,device:device.value,signal,
+      onClose:()=>perform(()=>refresh()),
+      onDone:({device:id})=>perform(async()=>{
+        if(id!==device.value)changeDevice(id);
+        await refresh();
+      }),
+      onOpen(data){
+        if(!alive())return;
+        if(data.device!==device.value)changeDevice(data.device);
+        connected=true;
+        q('[data-health]').textContent='Connected';
+        q('[data-health]').classList.add('st-on');
+        q('[data-setup]').textContent='Connection';
+        menu=null;options.hidden=true;tell();show(data);schedule();
+      },
+    });
+  }
+  q('[data-setup]').onclick=()=>connect('setup');
+  q('[data-import-session]').onclick=()=>connect('import');
+  q('[data-create-session]').onclick=()=>connect('new');
   q('[data-refresh]').onclick=()=>perform(()=>refresh());
   q('[data-link]').onsubmit=e=>{
     e.preventDefault();
     void perform(async()=>{
-      const result=await call('link',{url:link.value.trim()});
-      link.value='';list({links:result.links});
-      if (connected) show(await call('open',{id:result.linked}));
-      else tell('Link saved. Connect ChatGPT on this Mac to open it.');
+      const result=await call('import',{url:link.value.trim()});
+      link.value='';show(result);
     });
   };
   q('[data-unlink]').onclick=()=>perform(async()=>{
@@ -387,9 +414,11 @@ export function mountDesktop(host,header,params,signal) {
   stop.onclick=()=>perform(async()=>show(await command('stop',{turn:current.turn})));
   signal.addEventListener('abort',()=>{clearTimeout(timer);drafts.clear();},{once:true});
   document.addEventListener('visibilitychange',schedule,{signal});
+  window.addEventListener('aios:desktop-setup',schedule,{signal});
   void perform(async()=>{
     const {devices}=await api('api/execution/devices',{signal});
     if(!alive())return;
+    rememberDevices(devices);
     device.innerHTML=devices.map(d=>option(d.id,d.label+(d.online?'':' (offline)'))).join('');
     const preferred=params.device?devices.find(d=>d.id===params.device):devices.find(d=>d.default && d.online) || devices.find(d=>d.online);
     if(params.device && !preferred) {

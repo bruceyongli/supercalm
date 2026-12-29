@@ -14,6 +14,17 @@ import { renderGroupedSessionList, parentContextHtml } from '../session-groups.j
 import { relatedSessionOrder } from '../session-family.js';
 import { reportKind, sessionMatch } from '../workspace-actions.js';
 import { sameAttentionMessage } from '../attention-preview.js';
+import { desktopRows,hasDesktopAgent,renderDesktopLinks } from '../desktop-client.js';
+import { openDesktopSetup } from '../desktop-setup.js';
+function desktopSection(){
+  renderDesktopLinks(host?.querySelector('[data-chatgpt-list]'));
+  // The private directory can arrive after an empty terminal-session snapshot.
+  const home=getHome();
+  const showWelcome=!home.sessions.length && !desktopRows().length;
+  if(host && !home.sessions.length && showWelcome!==!!host.querySelector('#dk-hero-start'))renderInbox(home);
+  const line=host?.querySelector('[data-dk-setupline]');
+  if(line)paintSetupLine(line);
+}
 
 // The empty-inbox hero's setup line is HONEST: "setup complete" only when the onboarding gates
 // (a CLI installed + a credential) actually pass; otherwise it points at the wizard. Checked once
@@ -33,10 +44,11 @@ async function checkSetup() {
   if (el) paintSetupLine(el);
 }
 function paintSetupLine(el) {
+  if(hasDesktopAgent()){el.innerHTML='<span class="ok">✓ ChatGPT Desktop added</span>';return;}
   if (!setupLine) return;
   if (setupLine.ok) { el.innerHTML = '<span class="ok">✓ setup complete — this box is yours</span>'; return; }
-  const what = setupLine.missing === 'agents' ? 'no coding agent CLI found on this machine' : 'no sign-in yet — agents cannot run';
-  el.innerHTML = `<span class="warn" style="color:#e2b23e">◌ setup isn't finished — ${esc(what)}</span> <a class="dk-reply-btn" href="onboarding">Finish setup ▸</a>`;
+  const what = setupLine.missing === 'agents' ? 'Choose your first agent' : 'Connect ChatGPT Desktop or sign in to a coding agent';
+  el.innerHTML = `<span class="warn" style="color:#e2b23e">${esc(what)}</span> <a class="dk-reply-btn" href="onboarding">Finish setup ▸</a>`;
 }
 
 const BADGE = { action: ['ACTION', '#f2554d'], decision: ['DECISION', '#e2b23e'], review: ['REVIEW', '#4ecb6c'] };
@@ -227,8 +239,8 @@ function renderInbox(home) {
     </div>` };
   };
   const cardSpecs = recentCards.map(cardSpec);
-  if (!cards.length) cardSpecs.push((home.sessions || []).length === 0
-    ? { key: 'empty:first', html: `<div class="dk-hero" data-dk-allclear><span data-dk-setupline><span class="ok">✓ this box is yours</span></span><p>Start your first session: pick a repo — or type a new path and the project is created on the spot — give the agent a task, and walk away.</p><button class="dk-new" id="dk-hero-start">▶ Start first session</button></div>` }
+  if (!cards.length) cardSpecs.push((home.sessions || []).length === 0 && !desktopRows().length
+    ? { key: 'empty:first', html: `<div class="dk-hero" data-dk-allclear><span data-dk-setupline><span class="ok">✓ this box is yours</span></span><p>Start with ChatGPT Desktop on a Mac or choose a project for a coding or design agent.</p><button class="dk-new" id="dk-hero-start">▶ Start first session</button></div>` }
     : { key: 'empty:clear', html: '<div class="dk-allclear" data-dk-allclear>All clear — nothing needs you.</div>' });
   const olderCardsEl = $('#dk-older-cards');
   // Move connected cards between groups before reconciliation: a fresh report must not discard a reply draft.
@@ -528,11 +540,17 @@ export function init(el, params = {}) {
           </button>
           <div id="dk-dismissed-rows" hidden></div>
         </section>
-        <div class="dk-sec-row">SESSIONS</div>
+        <div class="dk-sec-row dc-session-head">SESSIONS <div><button type="button" data-import-chat>Import session</button>
+          <button type="button" data-new-session>New session</button></div></div>
+        <div data-chatgpt-list class="dc-linked" hidden></div>
         <div id="dk-rows"></div>
       </section>
     </div>`;
   reportFilter = 'all';
+  host.querySelector('[data-import-chat]').onclick=()=>openDesktopSetup({mode:'import'});
+  host.querySelector('[data-new-session]').onclick=()=>openLaunch();
+  desktopSection();
+  window.addEventListener('aios:desktop-links',desktopSection);
   const query = $('#dk-filter-q');
   const filter = kind => {
     reportFilter = kind;
@@ -593,6 +611,7 @@ export function init(el, params = {}) {
 }
 
 export function teardown() {
+  window.removeEventListener('aios:desktop-links',desktopSection);
   try { unsub?.(); } catch {}
   try { unsubOnTheGo?.(); } catch {}
   unsub = null; unsubOnTheGo = null; host = null; statusFilter = ''; choiceSelections.clear();

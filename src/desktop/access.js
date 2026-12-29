@@ -12,6 +12,12 @@ import { DATA_DIR, ROOT } from '../config.js';
 const exec = promisify(execFile);
 export const directory = join(DATA_DIR, 'desktop');
 const helper = process.env.AIOS_CHATGPT_HELPER || join(directory, 'Supercalm Bridge.app');
+const exists=path=>access(path).then(()=>true,()=>false);
+async function locked() {
+  if(process.platform!=='darwin')return false;
+  const result=await exec('/usr/sbin/ioreg',['-n','Root','-d1'],{timeout:2000}).catch(()=>null);
+  return /"CGSSessionScreenIsLocked"\s*=\s*Yes/.test(result?.stdout || '');
+}
 export function issue(message, status=409) {
   return Object.assign(new Error(message), {code:'desktop-chatgpt', status});
 }
@@ -21,6 +27,7 @@ const errors = {
   window:'Open a conversation in the main ChatGPT window.',
   changed:'ChatGPT changed during the action. Refresh and check the active conversation.',
   large:'This window exceeded the safe reading limit. Open a smaller conversation.',
+  locked:'Unlock the selected Mac, open ChatGPT and refresh. Your existing connection is saved.',
   control:'ChatGPT did not expose this control.',
   press:'The action is unconfirmed. Check ChatGPT before trying again.',
   focus:'Bring ChatGPT to the foreground on the Mac and check its composer.',
@@ -29,6 +36,7 @@ const errors = {
 
 export async function native(request) {
   if (process.platform !== 'darwin') throw issue('Select a Mac running ChatGPT.', 503);
+  if (request.op!=='health' && await locked()) throw issue(errors.locked);
   const dir = await mkdtemp(join(tmpdir(), 'sc-chat-'));
   try {
     const input = join(dir, 'request'), output = join(dir, 'result');
@@ -47,16 +55,20 @@ export async function native(request) {
 
 export async function setup(action) {
   if (process.platform !== 'darwin') return {installed:false, supported:false};
-  const installed = await access(helper).then(()=>true,()=>false);
+  const installed = await exists(helper);
+  const info={supported:true,locked:await locked(),appFound:await exists('/Applications/ChatGPT.app') ||
+    await exists(join(homedir(),'Applications','ChatGPT.app'))};
   if (action === 'setup') {
+    if(info.locked)throw issue(errors.locked);
     if (!installed) {
       if (process.env.AIOS_CHATGPT_HELPER) throw issue('Check the configured helper on this Mac.');
       await exec(join(ROOT, 'bin/build-chatgpt-helper'), [directory], {timeout:150000})
         .catch(()=>{ throw issue('Could not build the helper. Check the Xcode Command Line Tools on the selected Mac.',503); });
     }
     await native({op:'access'});
-  } else if (!installed) return {installed:false,supported:true};
-  return {installed:true,supported:true,...await native({op:'health'})};
+  } else if (!installed) return {installed:false,...info};
+  const health=await native({op:'health'});
+  return {...info,installed:true,...health,appFound:info.appFound || health.running};
 }
 
 // Only a newly created regular download with the exact name from a ChatGPT

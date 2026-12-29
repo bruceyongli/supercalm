@@ -6,6 +6,8 @@ import { sessionIndicator } from '../session-indicator.js';
 import { navigate, designURL } from '../navigation.js';
 import { mountWorkflows } from '../studio-workflows.js';
 import { bindPrompts, taskPrompts } from '../workspace-actions.js';
+import { registeredDesktop } from '../desktop-client.js';
+import { openDesktopSetup } from '../desktop-setup.js';
 import { labels, stamp, runPicker } from '../run-picker.js';
 
 let lifetime;
@@ -165,11 +167,27 @@ export function init(host, params = {}) {
         <dt>Skills</dt><dd>${esc(a.skills.join(', ') || 'None detected')}<small>Includes up to 40 names from standard user folders.</small></dd>
         <dt>Session</dt><dd>${esc(session)}</dd></dl></details></article>`;
     }
-    list.innerHTML=[['Coding',tools.filter(t=>t.role!=='designer')],['Design',tools.filter(t=>t.role==='designer')]].map(([label,agents])=>
+    list.innerHTML=`<section aria-label="General"><h3>General</h3>
+      <article class="st-general" data-agent="chatgpt-desktop">${stamp('chatgpt-desktop')}
+        <div><h2>ChatGPT Desktop</h2><span data-desktop-badge></span></div>
+        <button data-desktop-mode="setup">Set up</button><button data-desktop-mode="import">Import session</button>
+        <button data-desktop-mode="new">New session</button>
+      </article></section>`+[['Coding',tools.filter(t=>t.role!=='designer')],['Design',tools.filter(t=>t.role==='designer')]].map(([label,agents])=>
       `<section aria-label="${label}"><h3>${label}</h3><div class="st-matrix">${agents.map(row).join('') || '<p class="st-muted">Use Add agent to connect an agent.</p>'}</div></section>`
     ).join('');
+    updateDesktopBadge();
   }
+  function updateDesktopBadge(){
+    const label=q('[data-desktop-badge]');
+    if(!label)return;
+    const added=registeredDesktop(device.value);
+    label.textContent=added?'Added on this Mac':'Uses the ChatGPT app on a Mac';
+    q('[data-desktop-mode="setup"]').textContent=added?'Check connection':'Set up';
+  }
+  window.addEventListener('aios:desktop-links',updateDesktopBadge,{signal:ctrl.signal});
   q('[data-agents]').onclick=e=>{
+    const desktop=e.target.closest('[data-desktop-mode]');
+    if(desktop)return openDesktopSetup({mode:desktop.dataset.desktopMode,device:device.value,signal:ctrl.signal});
     const b=e.target.closest('[data-new]');
     if(b && !b.disabled)void openLaunch({projectId:project.value,device:device.value,tool:b.dataset.new,signal:ctrl.signal});
   };
@@ -196,7 +214,7 @@ export function init(host, params = {}) {
     picker.show(tools,null,device.selectedOptions[0]?.textContent);
     q('[data-device-info]').textContent = ''; update();
     if (!project.value || !devices.some(d => d.id === device.value && d.online)) {
-      q('[data-load]').textContent = project.value ? 'Choose an online device to run agents.' : 'Register a project in Projects to see its agents.'; return;
+      q('[data-load]').textContent = project.value ? 'Choose an online device to run agents.' : 'ChatGPT uses its own projects. Add a repository for coding or design.'; return;
     }
     q('[data-load]').textContent = 'Checking installed tools…';
     try {

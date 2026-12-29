@@ -32,7 +32,7 @@ try {
         calls.push(params);
         if(params.action==='health')return route.fulfill({json:{...data,health:{installed:true,supported:true,running:true,trusted:true}}});
         if(params.action==='list')return route.fulfill({json:data});
-        if(params.action==='link')return route.fulfill({json:{...data,linked:id}});
+        if(params.action==='import')assert.equal(params.url,session.url);
         if(params.action==='older'||params.action==='latest') {
           session.latest=params.action==='older';
           session.older=session.canReply=!session.latest;
@@ -99,7 +99,7 @@ try {
     await q('[data-stop]').click();await q('[data-stop]').waitFor({state:'hidden'});
     assert.equal(await q('[data-state]').textContent(),'Ready');
     assert.equal(calls.filter(p=>p.action==='reply').length,1);
-    assert(calls.some(p=>p.action==='open' && p.id===id));
+    assert(calls.some(p=>p.action==='import' && p.url===session.url));
     assert.deepEqual(errors,[]);
     await page.close();
     console.log('Desktop Studio · link, text escaping, model picker, download, draft, send and stop passed at',width);

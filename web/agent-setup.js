@@ -1,12 +1,13 @@
 import { modelPicker } from './model-select.js';
 import { stamp } from './run-picker.js';
 import { api, escapeHtml as esc } from './common.js';
+import { registeredDesktop } from './desktop-client.js';
 
 const endpoint='api/studio/agents';
 const post=body=>api(endpoint,{method:'POST',headers:{'content-type':'application/json','x-aios-studio':'1','x-aios-pairing':'1'},body:JSON.stringify(body)});
 
 // Keep the launch form mounted so choosing an agent never discards a draft.
-export function openAgentSetup({host,device,deviceLabel,tools,onTools,onChoose}){
+export function openAgentSetup({host,device,deviceLabel,tools,onTools,onChoose,onDesktop}){
   if(host.querySelector('.agent-setup'))return;
   const dialog=document.createElement('dialog');
   dialog.className='agent-setup';
@@ -16,6 +17,7 @@ export function openAgentSetup({host,device,deviceLabel,tools,onTools,onChoose})
     <form class="as-find"><input type="text" maxlength="320" aria-label="Describe the role" placeholder="Describe a role…" autocomplete="off">
       <button type="submit">Find agents</button></form>
     <div class="as-roles"><button data-role="designer">Design</button><button data-role="coding">Coding</button>
+    ${onDesktop?'<button data-role="general">General</button>':''}
     <button data-all>Select all</button></div>
     <div class="as-list"></div><p class="as-about"></p><div class="as-result" role="status" aria-live="polite"></div>
     <div class="as-bottom"><button data-back>Back</button><button data-add class="as-primary" disabled>Add</button></div>`;
@@ -38,19 +40,32 @@ export function openAgentSetup({host,device,deviceLabel,tools,onTools,onChoose})
   dialog.addEventListener('keydown',e=>e.stopPropagation());
   q('[data-dismiss]').onclick=q('[data-back]').onclick=close;
   function buttons(){
-    const count=selected.size;
+    const general=role==='general',count=selected.size;
     const add=q('[data-add]');
-    add.disabled=busy||(!count&&!ready.length);
+    add.disabled=busy||(!count&&!ready.length && !general);
     add.textContent=busy?'Working…':count?'Add '+count+(count===1?' agent':' agents'):!onChoose && ready.length?'Back to parallel run':
       ready.length>1?'Back to New session':ready.length?'Use '+ready[0].label:'Add';
     q('[data-back]').textContent=ready.length?'Done':'Back';
     q('[data-back]').hidden=!count && (onChoose ? ready.length>1 : !!ready.length);
     q('[data-all]').hidden=!available().length;
     q('[data-all]').textContent=available().length===count?'Clear selection':'Select all';
+    if(general){
+      q('[data-all]').hidden=true;
+      add.textContent=registeredDesktop(device)?'Open ChatGPT':'Connect ChatGPT';
+    }
   }
   function draw(){
     for(const b of all('[data-role]'))b.setAttribute('aria-pressed',String(b.dataset.role===role));
     const order=a=>rank.includes(a.id)?rank.indexOf(a.id):rank.length;
+    if(role==='general'){
+      const a=items()[0];
+      q('.as-list').innerHTML=a?`<div class="as-card" data-id="${esc(a.id)}"><label>${stamp(a.id)}
+        <span><b>${esc(a.label)}</b><span>${esc(a.description)}</span></span></label></div>`:'';
+      q('.as-about').textContent='Choose a Mac and verify access. ChatGPT uses its own projects and sign-in.';
+      buttons();
+      q('[data-add]').disabled=!a;
+      return;
+    }
     q('.as-list').innerHTML=items().sort((a,b)=>order(a)-order(b)).map(a=>{
       const saved=connected(a),error=results.find(r=>r.id===a.id&&!r.ok)?.error;
       return `<div class="as-card" data-id="${esc(a.id)}">
@@ -111,6 +126,10 @@ export function openAgentSetup({host,device,deviceLabel,tools,onTools,onChoose})
     run('Finding agents…',async()=>{
       const {ids,planned}=await post({action:'find',intent});
       const first=data.catalog.find(a=>a.id===ids[0]);
+      if(first?.role==='general'){
+        if(!onDesktop){notice('ChatGPT Desktop handles one active chat. Connect it from New session.',true);return;}
+        reset('general');return;
+      }
       if(!first){
         reset(role);
         notice('No match in the catalog. Choose a role below.',true);
@@ -163,6 +182,7 @@ export function openAgentSetup({host,device,deviceLabel,tools,onTools,onChoose})
     });
   };
   q('[data-add]').onclick=()=>{
+    if(role==='general' && onDesktop){close();onDesktop();return;}
     if(!selected.size && ready.length){
       if(!onChoose)return close();
       return ready.length===1?use(ready[0].id):close();

@@ -19,11 +19,17 @@ import { attentionCopy } from './attention-preview.js';
 import { observeOnTheGoNeeds, onTheGoState, setOnTheGoVoiceAdapter, setVoiceUpdateStyle, subscribeOnTheGo, toggleOnTheGo } from './on-the-go.js';
 import { splitSessionRecency } from './session-recency.js';
 import { sessionIndicator } from './session-indicator.js';
+import { loadDesktopLinks, renderDesktopLinks } from './desktop-client.js';
 import { sessionFamilies, isLiveSession, needsSessionAttention, relatedSessionOrder, parentSessionLabel } from './session-family.js';
 
 registerSW();
 
 const app = document.getElementById('app');
+const renderChats=()=>renderDesktopLinks(app.querySelector('[data-chatgpt-list]'));
+const loadChats=coalesce(async()=>{
+  try {await loadDesktopLinks((await api('api/execution/devices')).devices || []);}
+  catch {await loadDesktopLinks([]);}
+},10000);
 const choiceSelections = new Map();
 const submittingChoices = new Set();
 const helperGroups = new Set();
@@ -488,6 +494,7 @@ function render() {
   if (S.toast) parts.push(`<div class="toast">${esc(S.toast)}</div>`);
   const prevScroll = { msgs: $('#msgs')?.scrollTop, home: app.querySelector('.home-scroll')?.scrollTop };
   app.innerHTML = parts.join('');
+  renderChats();
   wire();
   const homeBox = app.querySelector('.home-scroll');
   if (homeBox && prevScroll.home != null) homeBox.scrollTop = prevScroll.home;
@@ -652,7 +659,8 @@ function renderHome() {
         </button>
         ${S.dismissedOpen ? `<div class="ph-dismissed-rows">${dismissedRows}</div>` : ''}
       </section>` : ''}
-      <div class="sec-label" style="padding-top:10px">SESSIONS</div>
+      <div class="sec-label" style="padding-top:10px">SESSIONS <a class="ph-chatgpt" href="studio?tab=desktop">ChatGPT Desktop ›</a></div>
+      <div class="dc-linked" data-chatgpt-list hidden></div>
       ${rows || (!olderLive.length ? '<div class="stale-strip">no other live sessions</div>' : '')}
       ${olderLive.length ? `<section class="ph-older">
         <button class="ph-older-toggle" id="toggle-older-sessions" aria-expanded="${S.olderSessionsOpen}" aria-controls="ph-older-sessions">
@@ -1102,6 +1110,10 @@ if (bootMatch) {
   location.replace(`session?id=${encodeURIComponent(bootMatch[1])}&from=phone`);
 } else {
   history.replaceState({ screen: S.screen, sid: S.sid }, '', location.pathname + '#home');
+  window.addEventListener('aios:desktop-links',renderChats);
+  window.addEventListener('pageshow',e=>{if(e.persisted)loadChats();});
+  window.addEventListener('focus',loadChats);
+  loadChats();
   loadHome();
   render();
 }

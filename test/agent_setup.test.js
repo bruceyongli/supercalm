@@ -51,6 +51,11 @@ try {
     connectCode:async(device,id)=>{calls.push([device,id]);return {id,version:'1.0.0',installed:false};}
   });
   const find={action:'find',intent:'设计原型'};
+  assert.equal(setup.snapshot().catalog.find(a=>a.role==='general').id,'chatgpt-desktop');
+  assert.deepEqual((await setup.submit({...find,intent:'ChatGPT Desktop'})).ids,['chatgpt-desktop']);
+  assert.deepEqual((await setup.submit({...find,intent:'通用工作助手'})).ids,['chatgpt-desktop']);
+  await assert.rejects(setup.submit({action:'add',ids:['chatgpt-desktop'],device:'mac'}),{status:400});
+  await assert.rejects(setup.submit({action:'remove',id:'chatgpt-desktop'}),{status:400});
   assert.deepEqual(await setup.submit(find),{ids:['opendesign'],planned:true});
   const fallback=agentSetup({profiles,model:async()=>{throw Error();}});
   assert.deepEqual(await fallback.submit(find),{ids:designers.map(a=>a.id),planned:false});

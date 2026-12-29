@@ -1,15 +1,22 @@
 # ChatGPT Desktop in Supercalm
 
-Open **Agent Studio → Desktop** to use the signed-in ChatGPT app on a Mac. The Desktop tab and the local command-line tool both use the same Accessibility helper. They work with ChatGPT conversations and projects in that app. They do not start coding agents or import ChatGPT history into Supercalm's terminal sessions.
+ChatGPT Desktop is a **General** agent for research, writing and file analysis. It uses your signed-in Mac app and ChatGPT projects. You can start without a Git repository, a coding agent or an API key. One Mac controls one active conversation at a time. Parallel runs and terminal recovery remain separate.
 
 ## Connect a Mac
 
-1. Run the controller and the chosen execution device with this version of Supercalm. Open ChatGPT in the signed-in macOS desktop and select a conversation in its main window.
-2. In the Desktop tab, choose that Mac. Open Supercalm in a local controller browser or through its private Tailscale Serve URL as the operator. A controller forwards requests to a paired Mac over the authenticated execution-device connection.
-3. Choose **Set up on Mac**. The first build needs Xcode Command Line Tools. On the Mac, enable **Supercalm Bridge** in **System Settings → Privacy & Security → Accessibility**. Then use **Refresh**.
-4. Select **Link open chat** or paste the private conversation URL and choose **Link**. In the unified ChatGPT app a new URL may require you to show the conversation on the Mac once. A previously verified chat can be reopened through its visible sidebar row.
+1. Open Supercalm in a browser on the controller or through its private Tailscale Serve URL as the operator. Use the same version on the controller and execution Mac. Pair an additional Mac in **Settings → Execution devices** if needed.
+2. Choose **Connect ChatGPT Desktop** on the welcome page, **New session → Add agent → General → Connect ChatGPT** or **Agent Studio → Capabilities → General → Set up**. Selecting ChatGPT for a new session or import opens the same guide. Choose the Mac with your account.
+3. On that Mac, install [ChatGPT](https://chatgpt.com/download/), sign in and open the main window. Leave the Mac unlocked. Choose **Set up on Mac** if prompted. The first build needs Xcode Command Line Tools.
+4. In **System Settings → Privacy & Security → Accessibility**, enable **Supercalm Bridge**. Choose **Check again**, then **Verify and add**. Verification checks for chat controls without sending. A previous verification or linked chat on the same Mac and data directory is recognized automatically.
 
 The default helper lives in the selected Mac's Supercalm data directory at `desktop/Supercalm Bridge.app`. To reuse an approved build, set `AIOS_CHATGPT_HELPER` to its absolute app path in the environment of the process that owns the GUI. The **Request Accessibility** action prompts for the current helper. macOS can require approval again if you rebuild or replace it. For manual setup, run `bin/build-chatgpt-helper` in the checkout on that Mac. Keep the same `AIOS_DATA` for the service and CLI to share links, replay protection and locking.
+
+## Start or continue a session
+
+- **Import session** in Sessions, New session or Agent Studio lets you choose **Import open chat**, select a visible sidebar conversation or paste its private `https://chatgpt.com/c/…` link. A public share link will not work. For a new URL, first show the conversation on the Mac. Supercalm verifies its identity before listing it.
+- **New session → ChatGPT Desktop** lets you choose a ChatGPT project or **Outside a project**. Choose **Create session**. Task text from New session appears as an unsent web draft. ChatGPT creates the permanent link after the first message. If confirmation fails, check the Mac before trying again.
+- Reopen a verified conversation from **Sessions**, the sidebar, the phone inbox or **Command-K**. Search by title, `@chatgpt` or `#project`. If you switched to another conversation, select **Open on Mac** to explicitly switch back. You may need to reveal the correct sidebar row or open the original conversation in ChatGPT.
+- **Linked** indicates a saved reference. **Ready** and **Generating** are recent observations from the open workspace. Only the operator can load the directory of online devices. No message bodies are copied into the shared session feed. On phones, the **ChatGPT Desktop** link opens the responsive workspace.
 
 ## Use a conversation
 
@@ -57,7 +64,9 @@ Use a single fresh UUID as `requestId` for each intended action. The CLI generat
 | Action | Fields and outcome |
 | --- | --- |
 | `health`, `setup`, `list` | Health and permission state, local setup or visible chats and projects |
-| `link`, `unlink` | Supply a private `url` to link or the conversation `id` to unlink |
+| `register`, `directory` | Verify the visible app and remember this device, or list previously verified links without starting the helper |
+| `import` | Supply a private `url` to open and verify the chat before saving it |
+| `link`, `unlink` | Save an unverified `url` for later opening or remove the local record by `id`. Unverified records stay out of the shared UI until opened |
 | `open` | Supply `id` from a link or visible sidebar row, or `current` |
 | `read` | Supply `id`. Returns a session or `away: true` |
 | `watch`, `history` | CLI only. Supply `id`. History starts at the newest page, scrolls the app, and reports `pages`, `gaps`, `reason`, `atLatest` and files per message. `maxPages` accepts 1–40 |

@@ -1,6 +1,7 @@
 // ChatGPT owns these conversations. The local index stores only explicit
 // links, recency and replay guards, never message bodies, drafts or credentials.
 import { DatabaseSync } from 'node:sqlite';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { withFileLease } from '../archive_lock.js';
@@ -11,19 +12,24 @@ export function desktopIndex(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS links (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, seen INTEGER, state TEXT, identity TEXT, project TEXT
   );
-  CREATE TABLE IF NOT EXISTS receipts (nonce TEXT PRIMARY KEY, started INTEGER NOT NULL);`);
+  CREATE TABLE IF NOT EXISTS receipts (nonce TEXT PRIMARY KEY, started INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS connection (id INTEGER PRIMARY KEY CHECK(id=1), verified INTEGER NOT NULL);`);
+  const register=db.prepare('INSERT OR REPLACE INTO connection VALUES(1,?)');
+  const saved=db.prepare('SELECT 1 FROM connection WHERE id=1 UNION ALL SELECT 1 FROM links WHERE seen IS NOT NULL LIMIT 1');
   const list=db.prepare('SELECT id,title,seen,state,project FROM links ORDER BY seen DESC, rowid DESC');
   const bindings=db.prepare('SELECT id,identity,project FROM links WHERE identity IS NOT NULL AND title=?');
   const bind=db.prepare('UPDATE links SET identity=?, project=? WHERE id=?');
   const remember=db.prepare('INSERT OR IGNORE INTO links(id,title) VALUES(?,?)');
-  const update=db.prepare('UPDATE links SET title=?, seen=?, state=? WHERE id=?');
+  const update=db.prepare('UPDATE links SET title=?, seen=?, state=?, project=COALESCE(?,project) WHERE id=?');
   const remove=db.prepare('DELETE FROM links WHERE id=?');
   const reserve=db.prepare('INSERT OR IGNORE INTO receipts VALUES(?,?)');
   const expire=db.prepare('DELETE FROM receipts WHERE started<?');
   return {
     list:()=>list.all(),
+    register:()=>register.run(Date.now()),
+    registered:()=>!!saved.get(),
     link:(id,title)=>remember.run(id,title),
-    seen:(id,title,state)=>update.run(title,Date.now(),state,id),
+    seen:(id,title,state,project)=>update.run(title,Date.now(),state,project||null,id),
     remove:id=>remove.run(id),
     bind:(id,identity,project)=>bind.run(JSON.stringify(identity),project || null,id),
     bindings:title=>bindings.all(title).map(b=>({...b,identity:JSON.parse(b.identity)})),
@@ -41,7 +47,7 @@ const invalid = () => issue('Choose a conversation or paste its https://chatgpt.
 const changed = () => issue('This conversation changed. Refresh to check it before continuing.');
 const unconfirmed = () => issue('Delivery unconfirmed. Check the conversation and draft on the Mac before sending again.');
 const writable = new Set(['open','new','reply','stop','options','configure','file','dismiss','older','latest','recheck']);
-const actions = new Set([...writable,'health','setup','list','link','unlink','read']);
+const actions = new Set([...writable,'health','setup','list','link','unlink','read','directory','register','import']);
 const metadata = ({id,title,project})=>({id,title,...(project?{project}:{})});
 const configOf = v => Object.fromEntries(Object.entries(v.settings).filter(([,c])=>c).map(([k,c])=>[k,c.label]));
 function revision(v) {
@@ -122,7 +128,7 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     if (!matches(v,id)) throw changed();
     const title=v.title || index.list().find(s=>s.id===id)?.title || (v.active?'ChatGPT':'New chat');
     if (v.active) {
-      index.seen(id,title,v.status);
+      index.seen(id,title,v.status,v.project?.title);
       if (v.desktop && v.heading && identity(v).turns.length) index.bind(id,identity(v),v.project?.title);
     }
     return {...catalog(v),session:{id,title,url:v.active?chatUrl(id):null,project:v.project?.title,
@@ -208,6 +214,7 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     throw issue('Close the ChatGPT menu on the Mac and refresh.');
   }
   async function openChat(v,id) {
+    if(id==='current' && v.active && !v.conflict)return v;
     if (matches(v,id)) return v;
     const ref=id==='current' || /^row-/.test(id);
     const known=index.list().find(c=>c.id===id);
@@ -272,7 +279,24 @@ export function desktopSessions({index, run=native, check=setup, download=collec
   return async function submit(body) {
     const {action,id}=body || {};
     if (!actions.has(action)) throw issue('Unknown desktop action.',400);
-    if (action==='health' || action==='setup') return {health:await check(action),links:index.list()};
+    if (action==='directory') return {registered:index.registered(),links:index.list().filter(l=>l.seen)};
+    if (action==='health' || action==='setup') return {health:await check(action),registered:index.registered(),links:index.list()};
+    if (action==='register') {
+      const v=await inspect();
+      if (v.conflict || v.viewer || !v.composer && !v.stop)
+        throw issue('Sign in to ChatGPT, open a chat in the main window and check again.');
+      index.register();
+      return {...catalog(v),registered:true};
+    }
+    if (action==='import') {
+      const target=chatId(body.url);
+      if (!target) throw invalid();
+      index.claim(body.requestId);
+      const v=await openChat(await inspect(),target);
+      if (!matches(v,target)) throw changed();
+      index.link(target,v.title || target);
+      return snapshot(v,target);
+    }
     if (action==='link') {
       const target=chatId(body.url);
       if (!target) throw invalid();
@@ -282,6 +306,8 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     }
     if (!['list','new'].includes(action) && !validChat(id) && !(action==='open' && typeof id==='string' && /^(?:current|row-[a-f0-9]{32})$/.test(id))) throw invalid();
     if (action==='unlink') {
+      // Older installations verified chats before there was a device record.
+      if(index.registered())index.register();
       index.remove(id);
       return {links:index.list()};
     }
@@ -296,6 +322,7 @@ export function desktopSessions({index, run=native, check=setup, download=collec
       return body.text ? reply(v,draftId(v),body.text) : snapshot(v,draftId(v));
     }
     if (action==='open') {
+      if(id==='current' && body.currentTitle && body.currentTitle!==(v.heading?.label || v.title))throw changed();
       v=await openChat(v,id);
       if (v.active) index.link(v.active,v.title||v.active);
       return snapshot(v,v.active || id);
@@ -386,6 +413,9 @@ export function desktopSessions({index, run=native, check=setup, download=collec
 }
 
 export async function chatGPT(body) {
+  // Listing linked sessions must never launch the bridge, prompt for access
+  // or create an index on a device where the operator hasn't used ChatGPT.
+  if(body?.action==='directory' && !existsSync(join(directory,'chatgpt.db')))return {registered:false,links:[]};
   const busy=issue('ChatGPT is handling another action. Refresh shortly.',429);
   const lease=()=>withFileLease(join(directory,'chatgpt.lock'),()=>busy,async()=>{
     const db=new DatabaseSync(join(directory,'chatgpt.db'));

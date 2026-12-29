@@ -3,6 +3,8 @@
 // Every step drives the REAL endpoints (tools/versions, auth start/complete, models/providers,
 // models/speech, serve URL) — Settings keeps 1:1 homes for all of it afterward.
 import { api, escapeHtml as esc } from './common.js';
+import { openDesktopSetup } from './desktop-setup.js';
+import { desktopURL } from './desktop-client.js';
 
 const $ = (s) => document.querySelector(s);
 const STEPS = [
@@ -45,11 +47,12 @@ function welcomeHtml() {
   return `
   <div class="ob-welcome" data-ob-welcome>
     <div class="dk-wordmark ob-big">Supercalm</div>
-    <h1>Let's wire up this machine.</h1>
-    <p>Supercalm runs and supervises coding-agent sessions on this box, and lets you triage them from anywhere. Four short steps — two required, the rest skippable. Your first project and session start in the app itself.</p>
+    <h1>Choose your first agent</h1>
+    <p>Connect the ChatGPT app on a Mac for research, writing and file analysis. You can also set up coding agents to work in a repository.</p>
     <div class="ob-detected" id="ob-detected">detecting…</div>
-    <button class="dk-new ob-cta" data-ob-go>Get started →</button>
-    <div class="ob-mins">about 2 minutes</div>
+    <div class="ob-choices"><button class="dk-new ob-cta" data-ob-go>Set up coding agents</button>
+    <button class="dk-reply-btn ob-cta" data-ob-chatgpt>Connect ChatGPT Desktop</button></div>
+    <p class="ob-sub">ChatGPT uses your existing Mac sign-in. You can start without a repository or API key.</p>
   </div>`;
 }
 
@@ -129,6 +132,7 @@ function render() {
     $('#ob-main').innerHTML = welcomeHtml();
     detect();
     $('[data-ob-go]').onclick = () => go('agents');
+    $('[data-ob-chatgpt]').onclick = () => openDesktopSetup({onOpen:enterDesktop,onDone:enterDesktop});
   } else {
     rail.hidden = false;
     $('#ob-rail-steps').innerHTML = railHtml();
@@ -211,6 +215,11 @@ function wire() {
       m.textContent = r.ok ? '✓ saved' : '⚠ ' + (r.error || 'failed');
     } catch (e) { m.textContent = '⚠ ' + (e.message || e); }
   };
+}
+
+async function enterDesktop({device,session}) {
+  await api('api/setup', {method:'POST',signal:AbortSignal.timeout(5000)}).catch(()=>{});
+  location.href=desktopURL(device,session?.id);
 }
 
 async function finish() {

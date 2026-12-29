@@ -9,6 +9,12 @@ export const designers = [
     description:'Typography, responsive layouts and visual polish.'},
 ].map(agent=>({...agent,role:'designer',workspace:'canvas',runtime:'codex'}));
 
+export const chatGPTAgent = {
+  id:'chatgpt-desktop',label:'ChatGPT Desktop',role:'general',workspace:'desktop',
+  description:'Research, write and analyze files with the signed-in ChatGPT app on a Mac.',
+};
+
+// Agents eligible for terminal-based workflows and parallel branches.
 export const agentLabels = {codex:'Codex',claude:'Claude Code',pi:'Pi',agy:'Antigravity',
   ...Object.fromEntries(designers.map(d=>[d.id,d.label]))};
 

@@ -326,7 +326,7 @@ try {
     await pick('#nl-task').fill('Keep my draft');
     await pick('#nl-add-agent').click();
     await pick('.agent-setup [data-id=opendesign]').waitFor();
-    assert.deepEqual(await pick('.as-roles [data-role]').allTextContents(),['Design','Coding']);
+    assert.deepEqual(await pick('.as-roles [data-role]').allTextContents(),['Design','Coding','General']);
     await snapshot('add-agent');
     await pick('.agent-setup [data-role=coding]').click();
     await pick('.agent-setup [data-id=pi] input').check();
@@ -545,7 +545,7 @@ try {
         if(size===1920)assert(layout[0][2]>1536,'use the available wide layout');
       }
     }
-    assert.deepEqual(await pick('[data-agents] h3').allTextContents(),['Coding','Design']);
+    assert.deepEqual(await pick('[data-agents] h3').allTextContents(),['General','Coding','Design']);
     assert.equal(await pick('[data-agents] .st-agent').count(),7);
     const lines=await pick('.st-agent-line').evaluateAll(rows=>rows.map(el=>[...el.children].map(child=>[child.tagName,child.className,Math.round(child.getBoundingClientRect().width)])));
     for(const line of lines)assert.deepEqual(line,lines[0]);

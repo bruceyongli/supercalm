@@ -7,6 +7,8 @@ import { api, escapeHtml as esc, fmtAgo, wireMic } from './common.js';
 import { navigate } from './navigation.js';
 import { isStaleSessionPatch, mergeSessionPatch, mergeSessionSnapshot } from './session-state.js';
 import { openAgentSetup } from './agent-setup.js';
+import { desktopRows, desktopState, desktopURL, keepDesktopDraft, loadDesktopLinks, renderDesktopLinks } from './desktop-client.js';
+import { openDesktopSetup } from './desktop-setup.js';
 import { modelPicker } from './model-select.js';
 import { attentionCopy, cleanAttentionText } from './attention-preview.js';
 import { observeOnTheGoNeeds } from './on-the-go.js';
@@ -506,11 +508,15 @@ function updateSidebarTrigger(button, expanded) {
   button.setAttribute('aria-label', button.title = (expanded ? 'Hide sidebar' : 'Show sidebar') + (count ? ' · ' + summary : ''));
 }
 
+function renderChatGPTLinks() {
+  renderDesktopLinks($('#dk-desktop-sessions'),{rail:true,hidden:railFilter!=='all'||!!railFamily});
+}
 function renderSide() {
   const trigger = $('[data-rail-toggle]');
   if (trigger) updateSidebarTrigger(trigger, trigger.getAttribute('aria-expanded') === 'true');
   if (!$('#dk-counters')) return; // page without the shell mounted
   const workspace = !!$('#rail-scroll');
+  renderChatGPTLinks();
   const c = home.counts || {};
   const onHome = /\/(?:aios\/)?(?:index\.html)?$/.test(location.pathname);
   const activeFilter = onHome ? new URLSearchParams(location.search).get('status') : '';
@@ -634,11 +640,13 @@ export function prefetchStory(id) {
 const SCREENS = [['Inbox', './'], ['Agent Studio', 'studio'], ['Parallel runs', 'studio?tab=runs'], ['Projects', 'projects'], ['Decisions', 'decisions'], ['Records', 'records'], ['Usage', 'usage'], ['Health', 'health'], ['Settings', 'settings']];
 // Snapshot membership/order on open. A new SSE row arriving between ArrowDown and Enter must
 // never switch the target under the operator. Reopen the palette to pick up a new ordering.
-let palSessions = [], palResults = [], palSel = 0, palOrigin = null;
+let palSessions = [], palDesktop = [], palResults = [], palSel = 0, palOrigin = null;
 function paletteItems(q) {
   const needle = q.trim().toLowerCase();
   const commands = SCREENS.map(([label, href]) => ({ kind: 'go', label, run: () => navigate(href) }));
   commands.push({ kind: 'action', label: 'New session', run: () => openLaunch() });
+  commands.push({ kind:'action', label:'Import session from ChatGPT', run:()=>openDesktopSetup({mode:'import'}) });
+  commands.push({ kind:'action', label:'New ChatGPT session', run:()=>openDesktopSetup({mode:'new'}) });
   commands.push({ kind: 'action', label: 'Re-auth CLIs', run: () => (location.href = 'auth') });
   const current = new URLSearchParams(location.search).get('id');
   if (current && sessionsById.has(current)) commands.push({ kind: 'action', label: pinLabel(current), run: () => togglePin(current) });
@@ -648,7 +656,11 @@ function paletteItems(q) {
     sub: [s.project, sessionIndicator(s).label, fmtAgo(s.last_activity)].filter(Boolean).join(' / '),
     run: () => navigate(`session?id=${encodeURIComponent(s.id)}`),
   }));
-  return [...rows, ...commands.filter(c => c.label.toLowerCase().includes(needle))];
+  const chats=palDesktop.filter(s=>sessionMatch({title:s.title,project:s.project,tool:'chatgpt',id:s.id,
+    execution_node:s.mac,status:desktopState(s)==='Generating'?'working':'linked'},needle))
+    .slice(0,needle?50:3).map(s=>({kind:'ChatGPT',label:s.title,sub:[s.project,s.mac,desktopState(s)].filter(Boolean).join(' / '),
+      run:()=>navigate(desktopURL(s.device,s.id))}));
+  return [...rows,...chats,...commands.filter(c => c.label.toLowerCase().includes(needle))];
 }
 function renderPalette() {
   const input = $('#dk-palette-q');
@@ -713,6 +725,7 @@ function openPalette() {
   if (!$('#dk-palette') || $('#dk-launch')) return;
   palOrigin = document.activeElement;
   palSessions = jumpOrder(home.sessions, pins);
+  palDesktop = desktopRows();
   $('#dk-palette').hidden = false;
   $('#dk-palette-q').value = '';
   renderPalette();
@@ -722,7 +735,7 @@ function closePalette() {
   const dialog = $('#dk-palette');
   if (!dialog || dialog.hidden) return;
   dialog.hidden = true;
-  palSessions = []; palResults = [];
+  palSessions = []; palDesktop = []; palResults = [];
   $('#dk-palette-list').replaceChildren();
   if (palOrigin?.isConnected) palOrigin.focus({ preventScroll: true });
   palOrigin = null;
@@ -822,6 +835,10 @@ export async function openLaunch(opts = {}) {
   m.innerHTML = `
     <div class="dk-palette-box dk-launch-box">
       <div id="nl-heading" class="dk-launch-h">${review ? `Independent review with ${esc(reviewer.label || reviewer.id)}` : handoff ? 'Hand off to a new session' : 'New session'}</div>
+      ${canChooseAgent?`<section class="nl-general" aria-label="General">
+        <span>General</span><div><button type="button" id="nl-chatgpt">ChatGPT Desktop</button>
+        <button type="button" id="nl-import">Import session</button></div>
+      </section>`:''}
       ${handoff ? '<p class="dk-review-note">Check the brief before launch. This sends text only, not the original chat or working files.</p>' : ''}
       ${review ? `<p class="dk-review-note">New session in the same project. Only the task below is passed on, not your chat or uncommitted edits. Check that the target is available on the selected device. Ask mode requests permission; it is not a read-only sandbox.</p>` : ''}
       <label class="dk-field" ${devices.length < 2 && !review && !opts.tool ? 'hidden' : ''}>Run on
@@ -931,8 +948,27 @@ export async function openLaunch(opts = {}) {
     }else if(prior?.model!==current.model || prior?.defaultEffort!==current.defaultEffort)picker.set(current);
   }
   drawAgents(tools);
+  function desktop(mode){
+    if(!m.isConnected || opts.signal?.aborted)return;
+    openDesktopSetup({host:m,mode,device:device.value,signal:opts.signal,onDone({device}){
+      if(!m.isConnected)return;
+      closeLaunch();
+      navigate(desktopURL(device));
+    },onOpen(result){
+      if(!m.isConnected)return;
+      const {device,session}=result;
+      keepDesktopDraft(device,session.id,q('#nl-task').value);
+      closeLaunch();
+      navigate(desktopURL(device,session.id));
+    }});
+  }
+  if(canChooseAgent) {
+    q('#nl-chatgpt').onclick=()=>desktop('new');
+    q('#nl-import').onclick=()=>desktop('import');
+  }
   if(canChooseAgent)q('#nl-add-agent').onclick=()=>openAgentSetup({
     host:m,tools,device:device.value,
+    onDesktop:()=>desktop(q('#nl-task').value?'new':'setup'),
     onTools(next){
       if(!m.isConnected)return;
       drawAgents(next);
@@ -1241,6 +1277,15 @@ export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
   }
   const sessPlus = $('#dk-sess-plus'); // the "+" on the Sessions nav opens the launcher (don't navigate)
   if (sessPlus) sessPlus.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openLaunch(); };
+  const importSession=$('#dk-import-session');
+  if(importSession){
+    importSession.onclick=()=>{setDrawer(false);openDesktopSetup({mode:'import'});};
+    window.addEventListener('aios:desktop-links',renderChatGPTLinks);
+    const reload=async()=>loadDesktopLinks((await getLaunchOptions())?.executionDevices||[]);
+    void reload();
+    window.addEventListener('execution-devices-changed',reload);
+    window.addEventListener('focus',()=>{if(!document.hidden && !document.querySelector('dialog.dc-connect'))void reload();});
+  }
   // Prefetch a session's story on hover so opening it paints instantly (delegated — the list re-renders).
   const sessBox = $('#dk-sessions');
   if (sessBox) {

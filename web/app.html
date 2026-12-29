@@ -113,11 +113,15 @@
         <button class="rail-icon" type="button" data-rail-menu aria-controls="rail-filter-menu" aria-expanded="false" aria-label="Filter sessions" title="Filter sessions">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6h4m4 0h8M2 14h8m4 0h4"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg>
         </button>
+        <button class="rail-icon" id="dk-import-session" type="button" title="Import session from ChatGPT" aria-label="Import session">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 12v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4"/></svg>
+        </button>
         <button class="rail-icon" id="dk-sess-plus" type="button" title="New session" aria-label="New session">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6M8 9l7.5-7.5 3 3L11 12l-4 1z"/></svg>
         </button>
       </div>
       <div id="rail-scroll">
+        <div class="dc-linked dc-rail-links" id="dk-desktop-sessions" hidden></div>
         <div class="dk-sessions" id="dk-sessions" data-dk-sessions></div>
         <button id="dk-proj-plus" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14"/></svg>Add project</button>
       </div>

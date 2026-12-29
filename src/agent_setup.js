@@ -1,10 +1,11 @@
-import { designers } from '../web/agent-identity.js';
+import { designers,chatGPTAgent } from '../web/agent-identity.js';
 import { codingAgents } from './agent_runtime.js';
 import { migrationError } from './execution_identity.js';
 import { fleetBody, fleetFetch, fleetOrigin } from './fleet_transport.js';
 import { HELPER_MODEL } from './helper_model.js';
 import { fleetKey } from './model_catalog.js';
 
+// The desktop adapter has its own authorized setup and no terminal runtime.
 const catalog=[...designers,...codingAgents];
 const invalid=(message,status=400)=>migrationError(message,'agent-setup',status);
 const capabilities=entries=>entries.map(({id,label,role,description})=>({id,label,role,description}));
@@ -49,12 +50,14 @@ async function makePlan(entries,intent,model){
 }
 
 export function agentSetup({profiles,defaults,model=setupModel,connectCode,authorize,device}){
-  const snapshot=()=>({catalog,tools:defaults.tools()});
+  const snapshot=()=>({catalog:[...catalog,chatGPTAgent],tools:defaults.tools()});
   async function submit(body){
     if(!body || typeof body!=='object'||Array.isArray(body))throw invalid('Choose an agent.');
     const {action,ids,intent}=body;
     if(action==='find'){
       if(typeof intent!=='string'||!intent.trim()||intent.length>320)throw invalid('Describe the role in up to 320 characters.');
+      if(/chat[ -]?gpt|\bgeneral\b|通用(?:工作|助手|智能体)?|桌面助手|写报告|研究报告/i.test(intent))
+        return {ids:[chatGPTAgent.id],planned:false};
       const {agents,planned}=await makePlan(catalog,intent.trim(),model);
       return {ids:agents.map(a=>a.id),planned};
     }
