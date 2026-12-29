@@ -77,7 +77,12 @@ const run=async req=>{
   events.push(label);
   if(req.op==='type')state.draft=req.text;
   else if(req.op==='dismiss'){ if(!state.escapeIgnored)state.menu=''; }
-  else if(req.op==='older'){state.turns=[['user','Earlier prompt']];state.latest=true;state.older=false;}
+  else if(req.op==='older'){
+    assert.equal(n.AXRole,'AXHeading');
+    if(state.virtualPages)state.turns=state.virtualPages.shift() || state.turns;
+    else state.turns=[['user','Earlier prompt']];
+    state.latest=true;state.older=false;
+  }
   else if(label==='Scroll to bottom'){state.turns=[['user','Build a report'],['assistant','Report ready']];state.latest=false;}
   else if(req.op==='more')state.power++;
   else if(label==='Fast')state.fast=!state.fast;
@@ -195,6 +200,28 @@ assert.equal(walk.messages.length,3);
 assert.equal(walk.gaps,1);
 assert.equal(walk.atLatest,true);
 assert.equal(walk.fileCount,1);
+// The Mac can discard its loading placeholder once the thread is cached.
+// Reading stays passive. Only a scan bound to the verified header can probe
+// earlier headings, and an unchanged page stops it without repeating files.
+const snapshot=await call('read');
+assert.equal(snapshot.session.older,false);
+assert.equal(snapshot.session.canProbeEarlier,true);
+const seenEvents=events.length;
+const probe={probe:true,revision:snapshot.session.revision};
+await assert.rejects(call('older',probe),/No older messages/);
+await assert.rejects(call('older',{...probe,header:'wrong'}),/No older messages/);
+assert.equal(events.length,seenEvents);
+state.virtualPages=[[['user','First'],['assistant','First file'],...state.turns]];
+const virtual=await history({id},submit);
+assert.equal(virtual.pages,2);
+assert.equal(virtual.messages.length,4);
+assert.equal(virtual.fileCount,2);
+assert.equal(virtual.gaps,0);
+assert.equal(virtual.atLatest,true);
+assert.equal(virtual.reason,undefined);
+assert.equal(events.slice(seenEvents).filter(x=>x==='You said:').length,2);
+assert.equal(state.latest,false);
+delete state.virtualPages;
 const pages=[['B','C','D'],['A','B','C']];
 let page=0;
 const historyResult=await history({id},async ({action})=>{

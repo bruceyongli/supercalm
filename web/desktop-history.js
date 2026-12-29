@@ -27,11 +27,13 @@ function mergeFiles(a,b) {
   a.files.push(...remaining);
 }
 
-export async function history({id,maxPages=16},request,{cancelled=()=>false,locate}={}) {
-  if(!Number.isInteger(maxPages) || maxPages<1 || maxPages>40) throw issue('Choose 1–40 history pages.');
+export const historyPageLimit=40;
+export async function history({id,maxPages=historyPageLimit},request,{cancelled=()=>false,locate}={}) {
+  if(!Number.isInteger(maxPages) || maxPages<1 || maxPages>historyPageLimit) throw issue('Choose 1–'+historyPageLimit+' history pages.');
   let session,header;
   async function visit(action) {
-    const result=await request({action,id,requestId:crypto.randomUUID(),revision:session?.revision,header});
+    const probe=action==='older' && !session.older && session.canProbeEarlier && !!header;
+    const result=await request({action,id,requestId:crypto.randomUUID(),revision:session?.revision,header,...(probe?{probe:true}:{})});
     if(action==='read' && result.away && header && !cancelled()) return visit('recheck');
     if(result.session?.id!==id || !result.session.url || result.session.status!=='ready' || result.session.hasDraft ||
         header && result.session.header!==header)
@@ -46,7 +48,7 @@ export async function history({id,maxPages=16},request,{cancelled=()=>false,loca
   const located=()=>locate && session.messages.some(m=>m.role===locate.role && m.text===locate.text);
   if(located())return {located:true};
   try {
-    while(session.older) {
+    while(session.older || session.canProbeEarlier && header) {
       if(cancelled()) {reason='Scan stopped';break;}
       if(pages>=maxPages) {reason='page limit';break;}
       if(new TextEncoder().encode(JSON.stringify(messages)).length>16*1024*1024) {reason='size limit';break;}
@@ -64,11 +66,14 @@ export async function history({id,maxPages=16},request,{cancelled=()=>false,loca
           await visit('older');
         } else if(!session.latest || !overlap(pageOf(session),messages))throw error;
       }
-      pages++;
       if(located())return {located:true};
       const earlier=pageOf(session),count=overlap(earlier,messages);
       for(let i=0;i<count;i++)mergeFiles(messages[i],earlier[earlier.length-count+i]);
-      if(count===earlier.length) {reason='no earlier messages exposed';break;}
+      if(count===earlier.length) {
+        if(session.older)reason='no earlier messages exposed';
+        break;
+      }
+      pages++;
       if(!count)gaps++;
       messages=[...earlier.slice(0,earlier.length-count),...messages];
     }
@@ -78,7 +83,7 @@ export async function history({id,maxPages=16},request,{cancelled=()=>false,loca
     reason=error.code==='desktop-chatgpt'?error.message:'ChatGPT became unavailable';
   }
   let atLatest=!session.latest;
-  if(!atLatest || reason && session.older) {
+  if(!atLatest || reason && (session.older || session.canProbeEarlier)) {
     try {
       await visit('read');
       if(session.latest) {

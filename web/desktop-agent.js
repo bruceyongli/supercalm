@@ -2,7 +2,7 @@
 // switches the app. A separate Open action is required to bring it back.
 import { api, escapeHtml as esc } from './common.js';
 import { navigate } from './navigation.js';
-import { history as collectHistory } from './desktop-history.js';
+import { history as collectHistory, historyPageLimit } from './desktop-history.js';
 
 import {desktopRequest,rememberDevices,takeDesktopDraft} from './desktop-client.js';
 import {openDesktopSetup} from './desktop-setup.js';
@@ -306,7 +306,7 @@ export function mountDesktop(host,header,params,signal) {
     const term=q('[data-query]').value.trim().toLowerCase();
     const filesOnly=q('[data-only-files]').checked;
     if(!catalog) {
-      summary.textContent='Scan up to 16 pages, then return to the latest reply.';
+      summary.textContent='Scan up to '+historyPageLimit+' pages, then return to the latest reply.';
       return;
     }
     const {messages,reason,gaps,fileCount,pages}=catalog;

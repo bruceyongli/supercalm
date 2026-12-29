@@ -86,6 +86,10 @@ function sameHeader(v,next) {
 // cannot open a sidebar item or stand in for URL verification.
 const headerKey=(v,id)=>v.desktop && v.heading?.row.AXDOMIdentifier
   ?key([id,v.shot.pid,v.title,v.heading.row.AXDOMIdentifier]):null;
+// Desktop virtualizes even a previously loaded thread. Its "Loading older
+// messages" row can disappear while more turns are still above the viewport.
+// An explicit history scan may scroll the verified chat's first heading.
+const canProbeEarlier=(v,id)=>!!(v.active===id && headerKey(v,id) && v.first && !v.conflict);
 function powerToggle(v) {
   if (!v.power || !v.fast || ![0,1,false,true].includes(v.fast.row.AXValue)) return null;
   return v.fast.row.AXValue?'Turn Fast off':'Turn Fast on';
@@ -134,7 +138,7 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     return {...catalog(v),session:{id,title,url:v.active?chatUrl(id):null,project:v.project?.title,
       status:v.status,turn:turnKey(v),header:headerKey(v,id),observedAt:Date.now(),revision:revision(v),messages:v.messages,config:configOf(v),
       files:v.files.map(({id,name,message,downloadable,preview})=>({id,name,message,downloadable,preview})),
-      older:v.older && !!v.first,latest:!!v.bottom,hasDraft:!!v.value || !!v.send?.enabled,
+      older:v.older && !!v.first,canProbeEarlier:canProbeEarlier(v,id),latest:!!v.bottom,hasDraft:!!v.value || !!v.send?.enabled,
       canReply:!!v.composer?.enabled && !v.value && !v.send?.enabled && !v.stop && !v.items.length && !v.bottom && !v.viewer,
       canStop:!!v.stop?.enabled}};
   }
@@ -177,9 +181,10 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     if(menu.projectInMenu)next.project={id:'project-'+key(menu.projectInMenu),title:menu.projectInMenu};
     return next;
   }
-  async function scroll(v,id,older) {
+  async function scroll(v,id,older,probe=false) {
     if (v.items.length || v.viewer || v.stop || v.value || v.send?.enabled) throw issue('Finish the current draft or action before scrolling.');
-    if (older && (!v.older || !v.first)) throw issue('No older messages are available.');
+    const probing=older && !v.older && probe && canProbeEarlier(v,id);
+    if (older && (!v.first || !v.older && !probing)) throw issue('No older messages are available.');
     if (!older && !v.bottom) return v;
     await use(v,older?v.first:v.bottom,null,older?'older':'press');
     // ChatGPT virtualizes the transcript. A previous page can contain fewer
@@ -193,6 +198,7 @@ export function desktopSessions({index, run=native, check=setup, download=collec
       const now=windowKey(view);
       stable=now===last?stable+1:0;
       last=now;
+      if (probing && stable>=4 && view.messages.length) return true;
       return view.messages.length && stable>=2 && (older?now!==initial:!view.bottom);
     },issue('The transcript did not move. Check ChatGPT and refresh.'),12);
     if(matches(next,id)) return next;
@@ -337,7 +343,8 @@ export function desktopSessions({index, run=native, check=setup, download=collec
       return snapshot(matches(v,id)?v:await verify(v,id),id);
     }
     if (!matches(v,id) || (body.revision!==revision(v) && !(action==='stop' && body.turn===turnKey(v)))) throw changed();
-    if (action==='older' || action==='latest') return snapshot(await scroll(v,id,action==='older'),id);
+    if (action==='older' || action==='latest') return snapshot(await scroll(v,id,action==='older',
+      body.probe===true && !!body.header && body.header===headerKey(v,id)),id);
     if (action==='dismiss') {
       return snapshot(await dismiss(v,id),id);
     }
