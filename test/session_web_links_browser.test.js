@@ -16,6 +16,7 @@ const session = { id: 's_web_links_fixture', tool: 'claude', toolLabel: 'Claude'
   project: { name: 'Fixture', path: '/fixture' }, composer_history: [] };
 let base, body;
 const fileRequests = [], webRequests = [], mutations = [];
+const htmlPath = '/Users/example/session-artifacts/s_web_links_fixture/base672/报告 + 100%20/index.html';
 const attachment = '/fixture/.aios/attachments/s_web_links_fixture/123-u_abcd-iteration-49-brief.md';
 const laterAttachment = '/fixture/.aios/attachments/s_web_links_fixture/456-u_abcd-iteration-49-brief.md';
 const spacedAttachment = '/fixture/.aios/attachments/s_web_links_fixture/789-u_abcd-计划 (最终).md';
@@ -43,10 +44,13 @@ const server = createServer((req, res) => {
       return res.end(data);
     }
     fileRequests.push(file);
+    if (file === htmlPath) return json(res, { name: 'index.html', path: file, contentKind: 'text',
+      renderInline: true, renderUrl: '/aios/render-fixture/index.html', viewUrl: '/aios/fixture-source.txt' });
     if (file.endsWith('.zip')) return json(res, { path: file, contentKind: 'binary', binary: true,
       bytes: zip.length, downloadUrl: req.url + '&raw=1&download=1', viewUrl: req.url + '&raw=1' });
     return json(res, { path: 'report.md', contentKind: 'text', viewUrl: '/aios/fixture-source.txt', downloadUrl: '/aios/fixture-source.txt' });
   }
+  if (path === '/aios/render-fixture/index.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<h1>Rendered report</h1>'); }
   if (path === '/aios/fixture-source.txt') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('Local preview still works.'); }
   if (path === '/aios/api/phone/home') return json(res, { sessions: [], counts: {} });
   if (path === '/aios/api/launch-options') return json(res, { projects: [], tools: [] });
@@ -67,6 +71,7 @@ const server = createServer((req, res) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 base = `http://127.0.0.1:${server.address().port}`;
 const report = base + '/morph-data/it41/report.html';
+const fileLink = base + '/aios/api/session/' + session.id + '/file?path=' + encodeURIComponent(htmlPath);
 body = `## Update
 
 Bare: ${report}
@@ -88,14 +93,19 @@ Bare: ${report}
 <${base}/docs/plan.md>
 
 [Local file](/tmp/report.md)
+
+[Local file HTML](${fileLink}&raw=1) · [Local file copy](${fileLink}&open=1) · [Local file save](${fileLink}&raw=1&download=1)
 `;
 const browser = await chromium.launch({ headless: true });
 try {
   for (const width of [1440, 820, 390]) for (const tool of ['claude', 'codex']) {
     session.tool = tool; session.toolLabel = tool === 'claude' ? 'Claude' : 'Codex';
     fileRequests.length = 0; webRequests.length = 0; mutations.length = 0;
+    // Playwright's serviceWorkers: 'block' injects navigator.serviceWorker
+    // access into every frame, which throws in the opaque report sandbox.
     const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch: width < 1000,
-      isMobile: width < 600, serviceWorkers: 'block' });
+      isMobile: width < 600 });
+    await page.route('**/sw.js', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.route('https://fonts.**/*', route => route.abort());
     await page.addInitScript(() => {
@@ -151,11 +161,26 @@ try {
 
     const cards = page.locator('[data-kind=note] .story-file');
     assert.deepEqual(await cards.locator('strong').allTextContents(), ['单题复测.html', 'qwen.json', '单题复测.zip']);
-    assert.equal(await page.locator('[data-kind=report] .story-file').count(), 1, 'exclude hosted links');
+    assert.deepEqual(await page.locator('[data-kind=report] .story-file strong').allTextContents(),
+      ['report.md', 'index.html'], 'exclude hosted links and deduplicate file URLs');
     assert.equal(await page.locator('[data-kind=note] .story-body a').count(), 4);
     assert.equal(await page.locator('[data-kind=note] .story-body a[download]').count(), 2);
     assert.ok(await cards.evaluateAll(els => els.every(el => el.getBoundingClientRect().right <= innerWidth)));
     const activate = link => width < 1000 ? link.tap() : link.click();
+    const htmlCard = page.locator('[data-kind=report] .story-file').last();
+    const htmlLink = page.getByRole('link', { name: 'Local file HTML', exact: true });
+    for (const link of [htmlLink, htmlCard.locator('.story-file-view')]) {
+      assert.equal(await link.evaluate(a => a.href), fileLink + '&open=1');
+      if (tool === 'codex') {
+        await activate(link);
+        await page.frameLocator('.file-render-frame').getByRole('heading', { name: 'Rendered report' }).waitFor();
+        assert.equal(fileRequests.pop(), htmlPath, 'one decode, one in-app preview');
+        await page.keyboard.press('Escape');
+      }
+    }
+    for (const link of [page.getByRole('link', { name: 'Local file save' }), htmlCard.locator('.story-file-save')]) {
+      assert.equal(await link.evaluate(a => a.hasAttribute('download') && a.href), fileLink + '&raw=1&download=1');
+    }
     await activate(cards.last().locator('.story-file-view'));
     await page.locator('[data-file-body] pre').filter({ hasText: '单题复测/<b>.json' }).waitFor();
     assert.equal(await page.locator('[data-file-body] b').count(), 0, 'archive names stay inert');

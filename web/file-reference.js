@@ -79,16 +79,46 @@ export function hasKnownFileExtension(raw) {
   return FILE_TOKEN_EXTS.has(ext);
 }
 
+const SESSION_FILE_ROUTE = /^(?:((?:https?:)?\/\/[^/?#]+)\/|(?:\.?\/)?)(?:aios\/)?api\/session\/([\w-]+)\/file\?/;
+
 export function isFileReference(value, currentHostname = globalThis.location?.hostname || '') {
   const ref = cleanFileReference(value);
   if (!ref || ref.startsWith('#')) return false;
   const path = localFilePath(ref, currentHostname);
   // Rendered URLs and API downloads already ARE web routes, not paths on disk.
-  if (!path || /^(?:\/aios(?:\/|$)|\/?api\/)/i.test(path)) return false;
+  if (!path || /^(?:\/aios(?:\/|$)|\/?api\/)/i.test(path) || SESSION_FILE_ROUTE.test(ref)) return false;
   if (/^(?:https?:)?\/\//i.test(ref)) return hasKnownFileExtension(path) || /^\/(?:private\/)?tmp\//.test(path);
   if (/^[a-z][a-z\d+.-]*:/i.test(ref) && !/^(?:file:\/\/|sandbox:\/)/i.test(ref)
     && !(/^[^:]+:\d+(?::\d+)?$/.test(ref) && hasKnownFileExtension(withoutSourceLocation(ref)))) return false;
   return path.includes('/') || hasKnownFileExtension(path) || /^(?:README|LICENSE|Dockerfile|Makefile|\.env|\.gitignore)$/i.test(path);
+}
+
+// A link back to the current session's file endpoint can stand in for a
+// filesystem path in a report. Never unwrap arbitrary web routes, render
+// grants or another session's links. URLSearchParams decodes the path once.
+export function sessionFileLink(value, sessionId, host = globalThis.location?.host) {
+  if (!sessionId || !value?.includes('/file?')) return null;
+  const ref = value.trim();
+  const match = ref.match(SESSION_FILE_ROUTE);
+  if (!match || match[2] !== sessionId || /[\\\x00-\x1f\x7f]/.test(ref)) return null;
+  if (match[1]) {
+    try {
+      const url = new URL(match[1], globalThis.location?.origin || 'https://localhost');
+      if (!host || url.host !== host.toLowerCase() || url.username || url.password
+        || (globalThis.location && url.origin !== globalThis.location.origin)) return null;
+    } catch { return null; }
+  }
+  const params = new URLSearchParams(ref.slice(match[0].length).split('#', 1)[0].replaceAll('&amp;', '&'));
+  if (params.getAll('path').length !== 1 || params.has('sharedFile')) return null;
+  const path = params.get('path');
+  if (!path?.trim() || /[\\\x00-\x1f\x7f]|^\/\/|^[a-z][\w+.-]*:|^(?:\.?\/)?(?:aios\/)?api\//i.test(path)
+    || path.split('/').includes('..')) return null;
+  return { path, download: params.get('download') === '1' };
+}
+
+export function sessionFileHref(sessionId, path, download = false) {
+  const base = 'api/session/' + encodeURIComponent(sessionId) + '/file?path=' + encodeURIComponent(path);
+  return base + (download ? '&raw=1&download=1' : '&open=1');
 }
 
 // Finder paths in reports often use the localized folder name and arrows.
@@ -113,8 +143,9 @@ export function fileReferences(value) {
     const clean = cleanFileReference(raw);
     const destination = target || clean;
     if (/^(?:license|readme)$/i.test(clean) && clean !== clean.toUpperCase()) return;
-    if (!clean || (!/^(?:https?:|file:)?\/\//i.test(destination) && !isFileReference(destination))) return;
-    if (!/^(?:https?:|file:)?\/\//i.test(destination) && !hasKnownFileExtension(destination)
+    const web = /^(?:https?:|file:)?\/\//i.test(destination) || SESSION_FILE_ROUTE.test(destination);
+    if (!clean || !web && !isFileReference(destination)) return;
+    if (!web && !hasKnownFileExtension(destination)
       && !/^(?:README|LICENSE|Dockerfile|Makefile|\.env|\.gitignore)$/i.test(destination.split('/').pop())) return;
     if (found.some(ref => index < ref.index + ref.text.length && index + clean.length > ref.index)) return;
     found.push({ text: clean, index: index + raw.indexOf(clean), ...(target ? { target } : {}) });
@@ -130,7 +161,7 @@ export function fileReferences(value) {
     const target = cleanFileReference(m[0]).replace(/\/\s+/g, '/');
     add(m[0], m.index, target);
   }
-  const rx = /(?:https?:\/\/|file:\/\/|sandbox:\/|\/\/)[^\s\x00<>"'`|]+|(?:\$(?:AIOS_SESSION_ARTIFACTS|\{AIOS_SESSION_ARTIFACTS\}))?[~\p{L}\p{N}_./@%+-][~\p{L}\p{N}_./@%+()-]*(?::\d+(?::\d+)?)?(?:#L\d+(?:C\d+)?)?/giu;
+  const rx = /(?:https?:\/\/|file:\/\/|sandbox:\/|\/\/|(?:\.?\/)?(?:aios\/)?api\/session\/[\w-]+\/file\?)[^\s\x00<>"'`|]+|(?:\$(?:AIOS_SESSION_ARTIFACTS|\{AIOS_SESSION_ARTIFACTS\}))?[~\p{L}\p{N}_./@%+-][~\p{L}\p{N}_./@%+()-]*(?::\d+(?::\d+)?)?(?:#L\d+(?:C\d+)?)?/giu;
   for (const m of text.matchAll(rx)) {
     if (m.index && /[\p{L}\p{N}_:$]/u.test(text[m.index - 1])) continue;
     add(m[0], m.index);

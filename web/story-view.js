@@ -3,7 +3,7 @@
 // verify_story_view.mjs asserts them. Events come from GET api/session/:id/story (src/story.js).
 import { api, createPreview, mediaPager, renderMarkdown, renderLinkedText } from './common.js';
 import { markdownChartValues, markdownCodeHtml } from './markdown-inline.js';
-import { localFilePath, isFileReference } from './file-reference.js';
+import { localFilePath, isFileReference, sessionFileLink, sessionFileHref } from './file-reference.js';
 import { unlockAudio, textForTts, newPlayback } from './tts-player.js';
 import { requestStory, interruptedStoryRequest } from './story-request.js';
 import { providerIssue, providerIssueInfo, PROVIDER_CONTINUE_TEXT } from './provider-issue.js';
@@ -1069,12 +1069,13 @@ function eventHtml(ev, i, previewVideo = false) {
     : '';
   const linkedUploads = new Set();
   const files = new Set();
-  const fileHref = (path, download = false) => `api/session/${encodeURIComponent(sid)}/file?path=${encodeURIComponent(path)}&${download ? 'raw=1&download=1' : 'open=1'}`;
+  const fileHref = (path, download) => sessionFileHref(sid, path, download);
   const linkHref = (href, { explicit, label, sandbox }) => {
-    if (!isFileReference(href)) return href;
+    const file = sessionFileLink(href, sid);
+    if (!file && !isFileReference(href)) return href;
     if (feedSource) return null;
-    const path = localFilePath(href);
-    const matches = (ev.attachments || []).filter(a => a.path === path || a.name === path.replace(/^\.\//, ''));
+    const path = file?.path ?? localFilePath(href);
+    const matches = (ev.attachments || []).filter(a => a.path === path || !file && a.name === path.replace(/^\.\//, ''));
     const upload = matches.length === 1 ? matches[0] : null;
     if (upload) linkedUploads.add(upload.path);
     const destination = upload?.path || path;
@@ -1082,11 +1083,13 @@ function eventHtml(ev, i, previewVideo = false) {
       videoPaths.add(destination);
     }
     // Avoid turning incidental mentions of source files in prose into cards.
-    if (rich && (explicit || sandbox || /\/(?:session-artifacts|artifacts)\//.test(destination))
-        && /\.[a-z0-9]{1,10}$/i.test(destination)) {
+    const linkedOutput = (explicit || sandbox || /\/(?:session-artifacts|artifacts)\//.test(destination))
+      && /\.[a-z0-9]{1,10}$/i.test(destination);
+    if (rich && (file ? !destination.endsWith('/') : linkedOutput)) {
       files.add(destination);
       if (explicit && /^(?:<strong>)?\s*(?:下载|下載|download\b)/i.test(label)) return { download: fileHref(destination, true) };
     }
+    if (file?.download) return { download: fileHref(destination, true) };
     return fileHref(destination);
   };
   const linkedBody = ev.kind === 'you' && ev.replyAnswers?.length

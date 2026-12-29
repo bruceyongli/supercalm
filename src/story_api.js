@@ -356,7 +356,7 @@ route('GET', '/api/session/:id/report.zip', async (req, res, { id }, url) => {
     const story = await reportForExport(options=>storyFor(id,options), ts, key, ()=>res.destroyed);
     if (res.destroyed) return;
     if (!story) return json(res, 404, { error: 'Report not found. Refresh Story and retry.' });
-    await sendReportZip(res, { session, story, resolveFile: resolveSessionFile, types: renderedTypes });
+    await sendReportZip(res, { session, story, host: req.headers.host, resolveFile: resolveSessionFile, types: renderedTypes });
   } catch (error) {
     if (res.headersSent) return res.destroy();
     return json(res, error.status || 500, { error: error.status === 413 ? error.message : 'Unable to export this report.' });

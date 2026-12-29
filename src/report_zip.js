@@ -9,7 +9,7 @@ import { realpath } from 'node:fs/promises';
 import { fileDisposition } from './util.js';
 import { storedFileInfo, storedFileRead, storedFileStream } from './stored_file.js';
 import { escapeHtml, renderMarkdown } from '../web/common.js';
-import { isFileReference, localFilePath, hasKnownFileExtension } from '../web/file-reference.js';
+import { isFileReference, localFilePath, hasKnownFileExtension, sessionFileLink } from '../web/file-reference.js';
 
 const MAX_BYTES = 2 ** 31, MAX_ENTRIES = 512, MAX_DOCUMENT = 8 * 1024 ** 2;
 const markdown = /\.(md|markdown)$/i;
@@ -114,7 +114,7 @@ function dependencies(text, ext) {
 
 // The same extension list and real-directory boundary as rendered previews.
 // Top-level references come from a server-read Story event or a verified grant.
-export async function sendReportZip(res, { session, story, resolveFile, entry, types }) {
+export async function sendReportZip(res, { session, story, host, resolveFile, entry, types }) {
   const entries = new Map(), seen = new Map(), roots = new Map(), destinations = new Map();
   const docs = [], skipped = new Set();
   let total = 0, scanned = 0, lookups = 0;
@@ -147,12 +147,15 @@ export async function sendReportZip(res, { session, story, resolveFile, entry, t
   if (story) {
     const refs = new Set();
     renderMarkdown(story, { linkHref(href, { explicit }) {
-      if (!/^(?:https?:)?\/\//i.test(href) && isFileReference(href) && !href.endsWith('/') && (explicit || hasKnownFileExtension(href))) refs.add(localFilePath(href));
+      const file = sessionFileLink(href, session.id, host);
+      if (file) {
+        if (!file.path.endsWith('/')) refs.add(file.path);
+      } else if (!/^(?:https?:)?\/\//i.test(href) && isFileReference(href) && !href.endsWith('/') && (explicit || hasKnownFileExtension(href))) refs.add(localFilePath(href));
       return href;
     } });
     if (refs.size > MAX_ENTRIES) tooLarge();
     for (const ref of refs) {
-      const resolved = await resolveFile(session, ref);
+      const resolved = await resolveFile(session, ref, { host });
       if (!resolved) { skipped.add(ref); continue; }
       const path = resolved.target;
       const node = await add(path, dirname(path), null, resolved.ownerId);
@@ -177,8 +180,9 @@ export async function sendReportZip(res, { session, story, resolveFile, entry, t
     }
   }
   const offline = (text, links, base) => renderMarkdown(text, { linkHref(href) {
-    if (!isFileReference(href)) return href;
-    const node = links.get(localFilePath(href));
+    const file = links === destinations && sessionFileLink(href, session.id, host);
+    if (!file && !isFileReference(href)) return href;
+    const node = links.get(file ? file.path : localFilePath(href));
     if (!node) return null;
     return urlPath(relative(base, node.name + (markdown.test(node.name) ? '.html' : ''))) + (href.match(/#.*$/)?.[0] || '');
   } });

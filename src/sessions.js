@@ -2,7 +2,7 @@ import { reportPage } from './report_theme.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { stat, open, writeFile, readdir, mkdir, readFile, realpath } from 'node:fs/promises';
-import { downloadBreadcrumbs } from '../web/file-reference.js';
+import { cleanFileReference, downloadBreadcrumbs, sessionFileLink } from '../web/file-reference.js';
 import { artifactReference, assistantText, canReference, listedSibling, normalizeSessionFileRequest, relocatedPath } from './artifact_locations.js';
 import { withSessionArchiveLock } from './archive_lock.js';
 import { remoteSession, EXECUTION_NODE } from './execution_identity.js';
@@ -192,6 +192,7 @@ copy to Downloads, save the same folder under $AIOS_SESSION_ARTIFACTS/Downloads/
 Story link pointed at the session artifact. Include the link in progress updates too, even when
 also describing a Finder path with arrows. For HTML reports, keep
 relative assets with the page in a dedicated subfolder and link the entry page.
+For a browser link to a session file use open=1. The raw=1 endpoint is for reading source bytes.
 Use a dark background by default for reports, HTML pages and visual deliverables unless the user
 or business requirements call for another theme. Set color-scheme: dark and inline dark html/body
 backgrounds before loading assets, including during loading and overscroll. Keep text readable.
@@ -858,7 +859,7 @@ async function registeredProjectWorktreeContaining(s, target) {
 // Shared with the Voice Assistant's source-grounding layer. Keep every caller behind this one
 // resolver so a document mentioned in a report gets exactly the same project/worktree/transcript
 // authorization as the interactive file viewer.
-export async function resolveSessionFile(s, rawRequested, { shared = false } = {}) {
+export async function resolveSessionFile(s, rawRequested, { shared = false, host } = {}) {
   let requested = normalizeSessionFileRequest(rawRequested);
   if (!requested) return null;
   if (artifactPrefix.test(requested)) return relativeArtifact(s, requested, sessionMentionsFile);
@@ -895,9 +896,19 @@ export async function resolveSessionFile(s, rawRequested, { shared = false } = {
     if (!pathInside(artifacts,requested) || target && target !== expectedStoragePath(requested)) return null;
     const name = relative(artifacts,requested);
     const aliases = locations.filter(m => m.artifacts).map(m => join(m.artifacts,name));
-    const matches = [requested,...aliases].flatMap(path=>[reportedPath(path),listedSibling(path)]);
+    const names = new Set([requested, ...aliases]);
+    const matches = [...names].flatMap(path=>[reportedPath(path),listedSibling(path)]);
     const relativeMention = name && artifactMention(name);
-    const mention = text => matches.some(test => test(text)) || relativeMention && relativeMention(text);
+    const mention = text => {
+      if (matches.some(test => test(text)) || relativeMention && relativeMention(text)) return true;
+      // A report may contain only a percent-encoded link. Match the complete
+      // query path against this session's verified output and migration aliases.
+      if (!text.includes('/session/' + s.id + '/file?')) return false;
+      for (const [, href] of text.matchAll(/(?:^|[\s(<"'\x60])([^\s(<>?"'\x60\\]*\/file\?[^\s<>"'\x60\\]+)/g)) {
+        if (names.has(sessionFileLink(cleanFileReference(href), s.id, host)?.path)) return true;
+      }
+      return false;
+    };
     if ((target || shared) && !await sessionMentionsFile(s, evidenceRequested, target || requested, mention)
         && !aliases.some(a => hasApprovedRenderedEntry(s.id,a)) && !await verifiedMigrationReceipt(s,target,aliases)) return null;
     return {target:target || requested,displayPath:requested,scope:'session-artifact',
@@ -4285,7 +4296,7 @@ route('GET', '/api/session/:id/file', async (req, res, { id }) => {
   const raw = u.searchParams.get('raw') === '1';
   const download = u.searchParams.get('download') === '1';
   if (!rel) return json(res, 400, { error: 'path required' });
-  const resolved = await resolveSessionFile(s, rel, {shared:u.searchParams.has('sharedFile')});
+  const resolved = await resolveSessionFile(s, rel, { shared: u.searchParams.has('sharedFile'), host: req.headers.host });
   if (!resolved) return json(res, 403, { error: 'path is outside the session file scope' });
   const sid = resolved.ownerId || id;
   const { target, displayPath } = resolved;
@@ -4322,7 +4333,13 @@ route('GET', '/api/session/:id/file', async (req, res, { id }) => {
 
   const workbook = ext === '.xlsx';
   const previewUrl = (workbook || ext === '.csv' || ext === '.tsv') && 'workbook.html?session=' + encodeURIComponent(sid) + '&path=' + encodeURIComponent(rel);
-  if (u.searchParams.get('open') === '1' && !raw) {
+  // Older reports shared the source URL. Only a top-level browser navigation
+  // to HTML should follow it into the sandbox. Fetch, Source and downloads
+  // must keep getting the original bytes, including after a cached preview.
+  const rawHtml = raw && !download && (ext === '.html' || ext === '.htm');
+  if (rawHtml) res.setHeader('vary', 'Sec-Fetch-Dest');
+  if ((u.searchParams.get('open') === '1' && !raw)
+    || (rawHtml && req.headers['sec-fetch-dest'] === 'document' && !req.headers.range)) {
     const rendered = renderedFileMeta(sid, file.canonicalTarget || target, st.size);
     const destination = previewUrl || rendered.renderInline !== false && rendered.renderUrl || `${viewBase}&raw=1`;
     res.writeHead(303, { location: `/aios/${destination}`, 'cache-control': 'no-store' });
@@ -4348,7 +4365,7 @@ route('GET', '/api/session/:id/file', async (req, res, { id }) => {
       ...(previewUrl && { previewUrl }),
       storage: file.archive ? 'archive' : 'local',
       truncated: kind === 'text' && st.size > FILE_VIEW_MAX_BYTES,
-      viewUrl: `${viewBase}&raw=1`, downloadUrl: `${viewBase}&raw=1&download=1`,
+      openUrl: `${viewBase}&open=1`, viewUrl: `${viewBase}&raw=1`, downloadUrl: `${viewBase}&raw=1&download=1`,
       ...renderedFileMeta(sid, file.canonicalTarget || target, st.size),
     });
   }

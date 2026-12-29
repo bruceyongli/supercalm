@@ -1,9 +1,28 @@
 import assert from 'node:assert/strict';
-import { fileReferences, isFileReference, localFilePath } from '../web/file-reference.js';
+import { fileReferences, isFileReference, localFilePath, sessionFileLink } from '../web/file-reference.js';
 import { renderMarkdown, renderLinkedText } from '../web/common.js';
 import { safeLinkHref } from '../web/markdown-inline.js';
 
 const host = 'box.example.test';
+const sid = 's_report';
+const output = '/Users/example/data/session-artifacts/s_report/报告 + 100%20/index.html';
+const endpoint = 'api/session/s_report/file?path=' + encodeURIComponent(output);
+for (const prefix of ['', './', '/', '/aios/', 'https://' + host + '/aios/', '//' + host + '/aios/']) {
+  for (const query of ['', '&raw=1', '&open=1', '&amp;raw=1&amp;download=1']) {
+    const href = prefix + endpoint + query;
+    assert.deepEqual(sessionFileLink(href, sid, host), { path: output, download: query.includes('download') });
+    assert.equal(isFileReference(href, host), false, 'requires a session match before unwrapping');
+    assert.deepEqual(fileReferences('See ' + href).map(ref => ref.text), [href], 'one token including the query string');
+  }
+}
+for (const bad of ['https://elsewhere.test/' + endpoint, 'https://' + host + ':444/' + endpoint,
+  'https://user@' + host + '/' + endpoint, 'https://' + host + '/other/' + endpoint,
+  endpoint.replace(sid, 's_other'), endpoint + '&path=x', endpoint + '&sharedFile=1',
+  'api/session/s_report/render/token/page.html', 'api/session/s_report/file?path=',
+  ...['../a.md','//remote/a.md','file:///a.md','api/session/s_other/file?path=a.md','/tmp/a\x00.md']
+    .map(path => 'api/session/s_report/file?path=' + encodeURIComponent(path))]) {
+  assert.equal(sessionFileLink(bad, sid, host), null, bad);
+}
 for (const [reference, path] of [
   ['sandbox:/Users/apple/单题复测/qwen.json', '/Users/apple/单题复测/qwen.json'],
   ['sandbox:/tmp/报告%20(最终).html#summary', '/tmp/报告 (最终).html'],

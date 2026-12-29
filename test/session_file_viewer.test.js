@@ -401,6 +401,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     </script>`);
   const meta = await (await fileRequest('dashboard/index.html')).json();
   assert.equal(meta.renderInline, true);
+  assert.match(meta.openUrl, /&open=1$/);
   assert.equal((await (await fileRequest('dashboard/index.html')).json()).renderUrl, meta.renderUrl, 'stable rendered URL');
   const url = `${base}/${meta.renderUrl}`;
   const rendered = await fetch(url);
@@ -724,6 +725,10 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     const openResponse = await fileRequest('dashboard/index.html', '&open=1');
     assert.equal(openResponse.status, 200);
     assert.equal(await openResponse.text(), dashboard, 'direct open redirects through authorized rendered hosting');
+    const legacy = await tab.goto(base + '/aios/' + meta.viewUrl);
+    assert.equal(legacy.url(), base + '/aios/' + meta.renderUrl, 'old raw link opens the sandbox when navigated to');
+    assert.match(legacy.headers()['content-security-policy'], /sandbox allow-scripts/);
+    await tab.getByRole('heading', { name: 'Rendered dashboard' }).waitFor();
     const svg = await (await fileRequest('diagram.svg')).json();
     await page.evaluate(meta => window.mountPreview(meta), svg);
     await page.frameLocator('.file-render-frame').locator('svg text').waitFor();

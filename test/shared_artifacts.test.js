@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { previousLocations } from '../src/artifact_locations.js';
+import { zipDirectory } from '../web/zip-directory.js';
 
 const dir = await realpath(await mkdtemp(join(tmpdir(),'shared-output-')));
 const port = createServer();
@@ -70,6 +71,30 @@ try {
   const oldToken=renderedFileMeta(owner,old).renderUrl;
   const file=(id,path,params='')=>fetch(base+'api/session/'+id+'/file?path='+encodeURIComponent(path)+params);
   const message=(id,text)=>store.addMessage(id,'out','reply',text);
+  // The only mention is an encoded file URL from the previous device.
+  // Include its referenced script once and keep external URLs as links.
+  const linked = join(first, 'demo', '图 + 100%20.html');
+  const local = base + 'api/session/' + owner + '/file?path=' + encodeURIComponent(linked);
+  const external = local.replace(new URL(base).host, 'elsewhere.invalid');
+  await writeFile(join(current, 'demo', '图 + 100%20.html'), '<h1>Linked</h1><script src="app.js"></script>');
+  assert.equal((await file(owner, linked)).status, 403);
+  message(owner, '[External](' + external + '&raw=1) [Other](' + local.replace('/s_owner/', '/s_other/') + '&raw=1)');
+  assert.equal((await file(owner, linked)).status, 403);
+  message(owner, '[View](' + local + '&raw=1) [Download](' + local + '&raw=1&download=1) [Hosted](' + external + ')');
+  const events = (await (await fetch(base+'api/session/'+owner+'/story')).json()).events;
+  const item = events.find(e=>e.kind==='report' && (e.body || e.text)?.includes('[View]'));
+  assert.ok(item);
+  const exported = await fetch(base+'api/session/'+owner+'/report.zip?ts='+item.ts+'&key='+encodeURIComponent(item.reportKey || ''));
+  assert.equal(exported.status, 200);
+  const archive = await exported.arrayBuffer();
+  const entries = zipDirectory(new DataView(archive), 0, 10).entries;
+  assert.deepEqual(entries.map(e=>e.name), ['files/1/图 + 100%20.html','files/1/app.js','index.html']);
+  const index = entries.at(-1), offset = index.offset + 30 + index.name.length;
+  const offline = Buffer.from(archive, offset, index.size).toString();
+  assert.ok(offline.includes('href="files/1/' + encodeURIComponent('图 + 100%20.html') + '"'));
+  assert.ok(offline.includes('href="' + external + '"'));
+  assert.ok(!offline.includes(local));
+  assert.match(await (await file(owner,linked,'&open=1')).text(), /Linked/);
   message(owner,old+'\n'+join(second,'unshared.md')+'\n'+join(second,'escape.md'));
   message('s_other',old);
   message('s_from',[`[Report](${old})`,join(current,'private.md'),join(second,'escape.md'),

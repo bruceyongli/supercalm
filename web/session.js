@@ -10,7 +10,7 @@ import { stopAllPlayback as stopStoryVoice } from './tts-player.js'; // stop rep
 import { isStaleSessionPatch, mergeSessionPatch } from './session-state.js';
 import { createSessionRequestScope, isSessionAbort } from './session-request-scope.js';
 import { requestInputJson } from './input-request.js';
-import { cleanFileReference, localFilePath, isFileReference } from './file-reference.js';
+import { cleanFileReference, localFilePath, isFileReference, sessionFileLink, sessionFileHref } from './file-reference.js';
 import { terminalFileReferences, installTerminalLinkTaps } from './terminal-file-links.js';
 import { fitTerminalGrid } from './terminal-layout.js';
 import { installTerminalScrolling, terminalScrollMode, terminalHasNativeLatest, terminalLatestVisible } from './terminal-scroll.js';
@@ -3568,8 +3568,9 @@ function openUrlInNewTab(raw) {
   if (tab) tab.opener = null;
 }
 let fileViewerBusy = false;
-async function openFileViewer(rawPath, origin) {
-  const rel = localFilePath(rawPath);
+// Callers pass a decoded path. A second decode would change literal percent
+// sequences in filenames already read from URLSearchParams.
+async function openFileViewer(rel, origin) {
   if (!rel || fileViewerBusy) return;
   const requestToken = requestScope.capture();
   fileViewerBusy = true;
@@ -3647,13 +3648,12 @@ shell.addEventListener('click', (e) => {
   const href = link.getAttribute('href');
   // Story anchors have a real session-scoped destination for copy/open-in-tab,
   // while an ordinary tap still opens the shared in-app rendered preview.
-  const url = new URL(href, document.baseURI);
-  const fileEndpoint = new URL(`api/session/${encodeURIComponent(id)}/file`, document.baseURI);
-  if (url.origin === fileEndpoint.origin && url.pathname === fileEndpoint.pathname && url.searchParams.get('open') === '1') {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const file = sessionFileLink(href, id);
+  if (file) {
+    if (file.download || link.hasAttribute('download') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     e.stopPropagation();
-    openFileViewer(url.searchParams.get('path'), link);
+    openFileViewer(file.path, link);
     return;
   }
   const path = localFilePath(href);
@@ -3665,8 +3665,19 @@ shell.addEventListener('click', (e) => {
 
 // Underline path-like tokens in the terminal and open the viewer on click. Works on the alt screen too.
 function activateTerminalReference(raw, event) {
+  const file = sessionFileLink(raw, id);
+  if (file) {
+    event.preventDefault();
+    if (file.download) {
+      const link = document.createElement('a');
+      link.href = sessionFileHref(id, file.path, true);
+      link.download = '';
+      link.click();
+    } else openFileViewer(file.path);
+    return;
+  }
   const path = localFilePath(raw);
-  if (shouldUseFileViewer(raw, path)) { event.preventDefault(); openFileViewer(raw); }
+  if (shouldUseFileViewer(raw, path)) { event.preventDefault(); openFileViewer(path); }
   else if (isUrlReference(raw)) { event.preventDefault(); openUrlInNewTab(raw); }
 }
 const terminalLinkInput = installTerminalLinkTaps({ element: termEl, term, signal: _sig,
@@ -3680,7 +3691,7 @@ if (typeof term.registerLinkProvider === 'function') {
       for (const reference of terminalFileReferences(term, bufferLineNumber)) {
         const raw = reference.text;
         const path = localFilePath(cleanFileReference(raw));
-        const fileLink = shouldUseFileViewer(raw, path);
+        const fileLink = !!sessionFileLink(raw, id) || shouldUseFileViewer(raw, path);
         const webLink = isUrlReference(raw) && !fileLink;
         if (!fileLink && !webLink) continue;
         links.push({
