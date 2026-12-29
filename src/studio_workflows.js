@@ -1,5 +1,6 @@
 // A workflow owns its decisions and the exact outputs handed downstream.
 // Sessions keep their own lifecycle. Waiting, dismissal and exit never imply acceptance.
+import { designerById } from '../web/design-identity.js';
 import { applyMigrations } from './migrations.js';
 import { migrationError } from './execution_identity.js';
 import { questionProjection } from './codex_question.js';
@@ -16,7 +17,7 @@ function field(value, max, optional=false) {
 function sessionInfo(s) {
   const {id,title,status,category,stage,tool,model,effort,execution_node,branch,last_activity,started_at,revision,status_reason} = s;
   const q = questionProjection(s);
-  return {id,title,status,category,stage,tool,model,effort,execution_node,branch,last_activity,started_at,revision,status_reason,
+  return {id,title,status,category,stage,tool:s.agent_profile || tool,model,effort,execution_node,branch,last_activity,started_at,revision,status_reason,
     provider_issue:providerIssue(s.provider_issue), pending_input:q.pending_input,
     question:String(q.question || s.question || '').slice(0,1200), summary:String(s.summary || '').slice(0,1200)};
 }
@@ -85,7 +86,7 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
     const row=uuid(id) && design.get(projectId,id);
     if (!row) throw bad('Design unavailable in this project.');
     const {design:raw,...v}=row, {checks,engine,model,skill}=JSON.parse(raw);
-    return {...v,checks,engine,model,skill};
+    return {...v,checks,engine,model,skill,sessionId:designs.owner?.(v.root)};
   }
   // Rework may take several turns and canvas edits. Versions increase within
   // a thread, but a later version can be on a sibling branch.
@@ -165,7 +166,7 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
         throw bad('Choose earlier steps as inputs. Design workflows require design approval.',400);
       const s={id:'n'+i,name:field(name,50),kind,needs,task:field(task,3000),checks:field(checks,1200,true)};
       if (kind==='agent') {
-        if (!['codex','claude','pi','agy'].includes(tool)) throw bad('Unknown tool.',400);
+        if (!['codex','claude','pi','agy'].includes(tool) && !designerById(tool)) throw bad('Unknown tool.',400);
         Object.assign(s,{tool,model:field(model,128,true),effort:field(effort,30,true)});
       }
       if (sid) {
@@ -251,7 +252,7 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
   function claim(projectId,body,settings) {
     project(projectId);
     const {f,s,node}=current({...body.studioFlow,projectId});
-    if (node.state!=='ready' || s.tool!==body.tool || (f.designId || null)!==(body.studioDesign || null) ||
+    if (node.state!=='ready' || s.tool!==(body.profile || body.tool) || (f.designId || null)!==(body.studioDesign || null) ||
       (s.model && settings.model!==s.model) || (s.effort && settings.effort!==s.effort))
       throw bad('Check the step, tool, model and required inputs before launch.');
     saving.add(f.id);

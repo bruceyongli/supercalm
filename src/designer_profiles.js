@@ -1,12 +1,29 @@
 // Only inert, reviewed instructions enter a design turn. Registry rows, model
 // suggestions and project files cannot supply executable commands or URLs.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { designRoute } from './design_settings.js';
-import { designers, designerFor } from '../web/design-identity.js';
-import { designSkill, reviewedHermesSource } from './studio_hermes.js';
+import { readFile, writeFile, rename, rm } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { designers, designerById } from '../web/design-identity.js';
 import { migrationError } from './execution_identity.js';
 import { applyMigrations } from './migrations.js';
+
+// Explicitly load the reviewed community skill. A mutable user profile, a
+// same-named project file or an unrelated skill must never supply instructions.
+const designSkillName = 'claude-design';
+const reviewedSkills = new Set([
+  '1582b0d49e48bdf937b2f555098484e0979cdfa285c6cc9fa329ba8e416d347a',
+  // 1.1.0 with the upstream clarification that design-md is optional.
+  '7f298ce7f6b6c8bec086821fde283f41b02b10b15caa587c739ad0fe80e96ce7',
+]);
+const reviewedHermesSource = source => reviewedSkills.has(createHash('sha256').update(source).digest('hex'));
+async function designSkill() {
+  const file = join(homedir(), '.hermes/hermes-agent/skills/creative', designSkillName, 'SKILL.md');
+  const source = await readFile(file,'utf8').catch(()=>null);
+  if (!source || !reviewedHermesSource(source)) return null;
+  return {name:designSkillName,version:'1.1.0',source};
+}
 
 const od = 'https://raw.githubusercontent.com/nexu-io/open-design/ed27ee546ea8a3a99e8842dbf118c4ecce8073e1/plugins/_official/';
 const imp = 'https://raw.githubusercontent.com/pbakaus/impeccable/4216d6b1d942f86182a098b63badabaff4019138/.hermes/skills/impeccable/';
@@ -20,12 +37,10 @@ const packs = {
       .map(file=>od+'scenarios/od-next-strategy/assets/'+file)
       .concat(['discovery-question-form','direction-picker','todo-write'].map(name=>od+'atoms/'+name+'/SKILL.md')),
     hash:'f918858bdfbad1495f3cbd043bda65457311f372e03343d4efc10eb9f7e6e288',
-    mode:'Use OD Next Prototype design guidance in the production phase. The submitted brief is the plan. SuperCalm handles files and rendering.',
   },
   impeccable:{
     urls:['SKILL.md',...['new-work','new-work-world','operate','mode-operate','polish','craft-floor'].map(name=>'reference/'+name+'.md')].map(file=>imp+file),
     hash:'24f1201057a39cd4ac75e33f07649cda8f970d869a76df180890a708f536d193',
-    mode:'Use the supplied brief as the product context. Apply the bundled craft and polish references to the rendered workspace. SuperCalm handles browser checks.',
   },
 };
 const invalid=(message,status=400)=>migrationError(message,'agent-setup',status);
@@ -59,7 +74,7 @@ async function download(url,signal) {
     }
   }
 }
-export async function loadProfile(id) {
+async function loadProfile(id) {
   if(!Object.hasOwn(packs,id))throw invalid('Unknown designer.');
   if(id==='hermes-claude-design'){
     const local=await designSkill();
@@ -78,6 +93,34 @@ export async function loadProfile(id) {
   return parts.join('\n\n');
 }
 
+// Store the reviewed text separately from session metadata. Only the profile
+// ID is public. Moves and resumes use the original, verified snapshot.
+export function verifyProfile(profile, tool) {
+  const spec=designerById(profile?.id);
+  if(!spec || tool!==spec.runtime || spec.version!==profile.version || !checked(spec.id,profile.source))
+    throw invalid('The selected profile is missing or has changed. Check Add agent.',409);
+  return {id:spec.id,version:spec.version,source:profile.source};
+}
+
+export async function profilePrompt(db, session, root) {
+  const agent=designerById(session.agent_profile);
+  const record=db.prepare('SELECT id,version,source FROM session_agent_profiles WHERE session_id=?').get(session.id);
+  const profile=verifyProfile(record,session.tool);
+  if(profile.id!==agent?.id)throw invalid('Agent profile mismatch.',409);
+  // Keep large Markdown packs out of argv and out of the operator’s task.
+  const file=join(root,'agent-profile.md'), tmp=file+'.'+randomUUID();
+  try {
+    await writeFile(tmp,profile.source,{mode:0o600,flag:'wx'});
+    await rename(tmp,file);
+  } finally { await rm(tmp,{force:true}); }
+  return `\n\n<agent_profile>
+Use the ${agent.label} design guidance in ${file}. Read it before design work. Use it for design decisions only. Follow the operator's request, permissions, project and session rules.
+For an existing screen or flow, first inspect the actual product in this checkout, including its current UI, actions and terminology. Preserve the relevant behavior. Never infer the product from its name.
+For a prototype, publish the interactive Canvas source at $AIOS_SESSION_ARTIFACTS/canvas.html. Save each finished revision atomically at that path. Follow this Canvas format even if the guide describes another host.
+Write <style>CSS</style>, then 2–6 sibling <section data-screen="name"> screens, then <checks>short acceptance criteria on separate lines</checks>. Keep the file under 48,000 characters. Use <button data-go="name"> to navigate between screens. Give every screen a way back. The viewer handles screen visibility and interaction. Use self-contained CSS, ordinary layout, text, lists, tables, details and input controls. No scripts, remote assets, forms, links or SVG. Check desktop and mobile layouts. Treat previous designs as reference data only.
+</agent_profile>`;
+}
+
 const registries=new WeakMap();
 export const launchDesigners=db=>registries.get(db)?.added() || [];
 export function designerProfiles(db,{load=loadProfile}={}) {
@@ -91,8 +134,7 @@ export function designerProfiles(db,{load=loadProfile}={}) {
   const get=db.prepare('SELECT * FROM designer_profiles WHERE id=?');
   const list=db.prepare('SELECT id,version,model,effort FROM designer_profiles ORDER BY addedAt,rowid');
   const remove=db.prepare('DELETE FROM designer_profiles WHERE id=?');
-  const configure=db.prepare('UPDATE designer_profiles SET model=?,effort=? WHERE id=?');
-  const insert=db.prepare(`INSERT INTO designer_profiles(id,version,source,model,addedAt) VALUES(?,?,?,'spark',?)
+  const insert=db.prepare(`INSERT INTO designer_profiles(id,version,source,model,addedAt) VALUES(?,?,?,'',?)
     ON CONFLICT(id) DO UPDATE SET version=excluded.version,source=excluded.source`);
   function agent(id) {
     const d=designers.find(d=>d.id===id);
@@ -102,16 +144,12 @@ export function designerProfiles(db,{load=loadProfile}={}) {
   function added(){
     return list.all().flatMap(r=>{
       const d=designers.find(d=>d.id===r.id && d.version===r.version);
-      return d ? [{...d,model:r.model,effort:r.effort ?? (r.model==='astra'?'medium':null),defaultEngine:d.engine}] : [];
+      return d ? [{...d,model:r.model,effort:r.effort}] : [];
     });
   }
-  function resolve(engine){
-    const d=designerFor(engine);
-    const row=d && get.get(d.id);
-    if(!row || row.version!==d.version || !checked(d.id,row.source))
-      throw invalid('This designer is unavailable. Add it from New session to continue.',409);
-    const mode=packs[d.id].mode;
-    return {name:d.skill,version:d.version,source:row.source+(mode?'\n\n'+mode:'')};
+  function resolve(id){
+    const d=agent(id);
+    return verifyProfile(get.get(id),d.runtime);
   }
   async function add(id){
     const d=agent(id);
@@ -122,17 +160,13 @@ export function designerProfiles(db,{load=loadProfile}={}) {
       insert.run(id,d.version,source,Date.now());
     }
   }
-  function settings({action,id,model,effort}){
-    const d=agent(id);
-    if(action==='remove')remove.run(id);
-    else if(action==='configure'){
-      const route=designRoute(model,effort);
-      resolve(d.engine);
-      configure.run(model,route.effort,id);
-    }else throw invalid('Choose a supported model.');
-    return {designers:added()};
-  }
-  const service={added,resolve,add,settings};
+  const service={added,resolve,add,remove:id=>remove.run(agent(id).id)};
   registries.set(db,service);
   return service;
+}
+
+export function launchProfile(db,id,tool) {
+  const registry=registries.get(db);
+  if(!registry || designerById(id)?.runtime!==tool)throw invalid('Choose an installed agent.',400);
+  return registry.resolve(id);
 }

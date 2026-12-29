@@ -183,7 +183,7 @@ function renderInbox(home) {
       return { key: s.id, html: `<a class="dk-status-result" data-status-result data-sid="${esc(s.id)}" href="session?id=${esc(s.id)}">
         <i class="dk-dot ${indicator.dot}" role="img" aria-label="${esc(indicator.detail)}"></i>
         <span class="dk-status-result-body">
-          <span class="dk-status-result-context">${esc(s.project || s.id)} · ${esc(s.tool || 'agent')} · ${fmtAgo(s.last_activity)} ago${s.dismissed ? ' · Report dismissed' : ''}</span>
+          <span class="dk-status-result-context">${esc(s.project || s.id)} · ${esc(s.toolLabel || s.tool || 'agent')} · ${fmtAgo(s.last_activity)} ago${s.dismissed ? ' · Report dismissed' : ''}</span>
           <strong class="dk-status-result-title">${esc(fullTitle(s).replace(/^#+\s*/, ''))}</strong>
           <span class="dk-status-result-detail">${esc(String(detail).slice(0, 240))}</span>
         </span><span class="dk-status-result-arrow" aria-hidden="true">›</span>
@@ -212,7 +212,7 @@ function renderInbox(home) {
     <div class="dk-card" data-dk-card data-sid="${esc(s.id)}" style="--strip:${bcolor}">
       <div class="dk-card-top">
         <span class="dk-card-kind" style="color:${bcolor}">${blabel}</span>
-        <span class="dk-card-context">${esc(s.project || s.id)} · ${esc(s.tool || 'agent')}</span>
+        <span class="dk-card-context">${esc(s.project || s.id)} · ${esc(s.toolLabel || s.tool || 'agent')}</span>
         <span class="dk-card-meta">${fmtAgo(s.last_activity)} ago</span>
       </div>
       ${parentContextHtml(s, home.sessions || [])}
@@ -223,7 +223,7 @@ function renderInbox(home) {
       <div class="dk-card-actions">${handledReview
         ? `<a class="dk-inspect-btn" href="session?id=${esc(s.id)}">Review result</a><button class="dk-reply-btn" data-dk-reply>Request changes</button>`
         : `${questions[0]?.askMode === 'async' && needsSubmit(questions) ? '' : '<button class="dk-reply-btn" data-dk-reply>Reply</button>'}<a class="dk-inspect-btn" href="session?id=${esc(s.id)}">Open session</a>`}<button class="dk-dismiss-btn" data-dk-dismiss title="Remove this report from Needs you">Dismiss</button></div>
-      <div class="dk-reply" hidden><textarea rows="2" placeholder="Reply to ${esc(s.tool || 'agent')}…" aria-label="Reply to ${esc(fullTitle(s))}"></textarea><button class="dk-send" data-dk-send aria-label="Send reply" title="Send reply (⌘ / Ctrl + Enter)">➤</button></div>
+      <div class="dk-reply" hidden><textarea rows="2" placeholder="Reply to ${esc(s.toolLabel || s.tool || 'agent')}…" aria-label="Reply to ${esc(fullTitle(s))}"></textarea><button class="dk-send" data-dk-send aria-label="Send reply" title="Send reply (⌘ / Ctrl + Enter)">➤</button></div>
     </div>` };
   };
   const cardSpecs = recentCards.map(cardSpec);
@@ -280,7 +280,7 @@ function renderInbox(home) {
   const all = home.sessions || [];
   const row = (s) => `
     <a class="dk-row" href="session?id=${esc(s.id)}" data-dk-row data-sid="${esc(s.id)}">
-      <i class="dk-dot ${sessionIndicator(s).dot}" role="img" aria-label="${esc(sessionIndicator(s).detail)}" title="${esc(sessionIndicator(s).detail)}"></i>${agentChip(s.tool)}
+      <i class="dk-dot ${sessionIndicator(s).dot}" role="img" aria-label="${esc(sessionIndicator(s).detail)}" title="${esc(sessionIndicator(s).detail)}"></i>${agentChip(s.tool,s.toolLabel)}
       <b class="dk-row-name">${esc(fullTitle(s))}</b>
       <span class="dk-row-task">${esc((s.summary || s.title || '').slice(0, 90))}</span>
       <span class="dk-status ${sessionIndicator(s).state}">${sessionIndicator(s).label}</span>

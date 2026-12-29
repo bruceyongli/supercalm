@@ -93,7 +93,9 @@ try {
   store.createProject({id:'p_device_fixture',name:'Device fixture',path:source});
   store.db.exec('CREATE TABLE IF NOT EXISTS release_targets(project_id TEXT PRIMARY KEY,source_dir TEXT,source_branch TEXT,auto_release INTEGER,release_scripts TEXT)');
   store.db.prepare('INSERT INTO release_targets VALUES(?,?,?,?,?)').run('p_device_fixture',source,'main',1,'["bin/release"]');
-  store.createSession({id:sid,project_id:'p_device_fixture',tool:'codex',tmux:'fixture-source',status:'exited',autonomy:'full',model:'gpt-6.1-sol',effort:'xhigh'});
+  const profile=process.env.AIOS_TEST_PROFILE_SOURCE ? {id:'hermes-claude-design',version:'1.1.0',
+    source:await readFile(process.env.AIOS_TEST_PROFILE_SOURCE,'utf8')} : undefined;
+  store.createSession({id:sid,profile,project_id:'p_device_fixture',tool:'codex',tmux:'fixture-source',status:'exited',autonomy:'full',model:'gpt-6.1-sol',effort:'xhigh'});
   store.updateSession(sid,{worktree_path:source,branch:'old-registration',codex_uuid:uuid,desired_status:'exited',runtime_status:'exited',status_reason:'operator-stop'});
   store.addMessage(sid,'in','task','Keep the original task.'); store.addMessage(sid,'out','detect','Original report');
   attention.dismissAttention(sid);
@@ -108,6 +110,9 @@ try {
   const spec = {...state.exportExecutionState(sid),kind:'move',git:evidence,native:{uuid,name:native.split('/').at(-1)},manifest:{},sourcePath:source,deviceUploads:uploads};
   assert.equal(spec.projectTables.release_targets[0].source_dir,source);
   assert.equal((await request(`/api/execution/import/${op}`)).phase,'absent');
+  const invalidProfile={...spec,session:{...spec.session,agent_profile:'hermes-claude-design'},tables:{...spec.tables,
+    session_agent_profiles:[{session_id:sid,id:'hermes-claude-design',version:'1.1.0',source:'unverified'}]}};
+  await assert.rejects(request(`/api/execution/import/${op}/prepare`,invalidProfile),/profile/);
   assert.equal((await request(`/api/execution/import/${op}/prepare`,spec)).phase,'receiving');
   await assert.rejects(request(`/api/execution/import/${op}/prepare`,{...spec,git:{...spec.git,head:'f'.repeat(40)}}),/identity conflict/);
   assert.equal((await request(`/api/execution/import/${op}/prepare`,{...spec,migrationVersion:1})).phase,'receiving', 'an exact old operation upgrades in place');
@@ -139,6 +144,15 @@ try {
   for (const path of ['attachment/'+photo,'file?raw=1&path='+encodeURIComponent(join(uploads,photo))]) {
     const response=await fetch(base+'/api/session/'+sid+'/'+path);
     assert.equal(response.status,200);assert.equal(await response.text(),'device upload bytes');
+  }
+  if(profile){
+    const header=await request('/api/session/'+sid+'?surface=header');
+    assert.equal(header.agent_profile,profile.id);
+    assert.equal(header.workspace,'canvas');
+    assert.equal(header.tool,'codex');
+    const canvas=await request('/api/execution/canvas/'+sid);
+    assert.equal(canvas.projectId,header.project_id);
+    assert.equal(canvas.source,null);
   }
   const release = (await request(`/api/session/${sid}/release-context`)).context;
   assert.equal(release.source_dir,source,'release source is preserved, never redirected to worker checkout');

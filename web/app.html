@@ -55,7 +55,7 @@
   <link rel="modulepreload" href="voice-input.js" />
   <link rel="modulepreload" href="voice-interruption.js" />
   <script>
-    if (/\/session(?:\.html)?$/.test(location.pathname) && !new URLSearchParams(location.search).get('id')?.startsWith('d_')) {
+    if (/\/session(?:\.html)?$/.test(location.pathname)) {
       const assetPrefix = document.querySelector('meta[name="aios-assets"]')?.content || '';
       for (const href of ['views/session-view.js', 'session.js', 'story-view.js', 'agents/host.js',
         'session-request-scope.js', 'terminal-layout.js', 'terminal-scroll.js', 'terminal-file-links.js',
@@ -84,7 +84,7 @@
   <link rel="stylesheet" href="story-reading.css" />
   <link rel="stylesheet" href="workspace.css" />
   <link rel="stylesheet" href="workspace-sidebar.css" />
-  <link rel="stylesheet" href="designer.css" />
+  <link rel="stylesheet" href="canvas.css" />
   <link rel="stylesheet" href="scratch-review.css" />
   <link rel="stylesheet" href="system-pages.css" />
 </head>

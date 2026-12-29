@@ -69,7 +69,7 @@ export async function init(host, params, navigation = {}) {
 // This keeps the document/sidebar while giving every session its own immutable identity and async scope.
 export function update(params) {
   const nid = params && params.id ? params.id : '';
-  if (!nid || nid === curId) return;
+  if (!nid || (nid === curId && !params.version)) return;
   curId = nid;
   try {
     mod?.destroySession();

@@ -13,6 +13,7 @@ import { DATA_DIR, VERSION, COMMIT_SHA } from './config.js';
 import * as store from './store.js';
 import { EXECUTION_NODE, migrationError } from './execution_identity.js';
 import { validateArchive, assertLocalCheckout, gitEvidence, hashFile, assertNativeIdentity, gitBundle } from './execution_bundle.js';
+import { verifyProfile } from './designer_profiles.js';
 import { importExecutionState } from './execution_state.js';
 import { writeManifest } from './launch_contract.js';
 import { previousLocations } from './artifact_locations.js';
@@ -73,6 +74,12 @@ async function prepareImport(op, spec) {
     || !(spec.historyOnly === true && spec.kind === 'move' || ['claude', 'codex'].includes(spec.session?.tool)
       || spec.kind === 'launch' && spec.session?.tool === 'pi' && spec.session.autonomy === 'full' && !spec.native && !spec.historyOnly)
     || !['launch','move'].includes(spec.kind)) throw migrationError('Invalid session import');
+  const profiles=spec.tables?.session_agent_profiles || [];
+  if (spec.session.agent_profile || profiles.length) {
+    if (profiles.length!==1 || profiles[0].session_id!==spec.session.id || profiles[0].id!==spec.session.agent_profile)
+      throw migrationError('Invalid agent profile identity');
+    verifyProfile(profiles[0],spec.session.tool);
+  }
   if (spec.historyOnly && spec.native) throw migrationError('A historical import cannot discard a native conversation');
   if ((spec.localLaunch || spec.committedLaunch) && (spec.kind !== 'launch' || spec.historyOnly || spec.native || !commitId(spec.git?.head)
     || spec.session.project_id !== spec.project.id || spec.git.branch !== branchFor(spec.project,spec.session.id))) throw migrationError('Invalid committed launch identity');
@@ -91,12 +98,12 @@ async function prepareImport(op, spec) {
     if (spec.localLaunch && !existing.spec.localLaunch) {
       const old = existing.spec;
       if (existing.phase !== 'receiving' || store.getSession(spec.session.id) || old.kind !== 'launch' ||
-        old.session.id !== spec.session.id || old.session.tool !== spec.session.tool || old.project.id !== spec.project.id ||
+        old.session.id !== spec.session.id || old.session.tool !== spec.session.tool || old.session.agent_profile !== spec.session.agent_profile || old.project.id !== spec.project.id ||
         old.git?.head !== spec.git.head || old.git?.branch !== spec.git.branch || old.native) throw migrationError('Existing launch cannot change workspace');
       existing.spec = spec; await save(op,existing);
     }
     if (!!spec.localLaunch !== !!existing.spec.localLaunch || !!spec.committedLaunch !== !!existing.spec.committedLaunch) throw migrationError('Launch method conflict');
-    const identity = value => JSON.stringify([value.session.id, value.project.id, value.session.tool, value.kind,
+    const identity = value => JSON.stringify([value.session.id, value.project.id, value.session.tool, value.session.agent_profile, value.kind,
       value.native?.uuid || null, value.sourcePath || null, value.git?.head || null, value.git?.statusHash || null, !!value.historyOnly]);
     if (identity(existing.spec) !== identity(spec)) throw migrationError('Handoff identity conflict');
     if (!spec.localLaunch && ['receiving','unpacking'].includes(existing.phase) && existing.spec.git?.head && existing.parts.git) {

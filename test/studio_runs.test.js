@@ -7,7 +7,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { designers, designerFor } from '../web/design-identity.js';
+import { designers, designerById } from '../web/design-identity.js';
 
 const scratch = await mkdtemp(join(tmpdir(), 'studio-runs-'));
 const repo = join(scratch, 'repo');
@@ -16,7 +16,6 @@ process.env.AIOS_ENV_FILE = join(scratch, 'absent');
 process.env.AIOS_EXECUTION_NODE = 'local';
 process.env.AIOS_WORKTREE_ROOT = join(scratch, 'worktrees');
 const { studioRuns, resolveRunBase, getRunBase } = await import('../src/studio_runs.js');
-const { studioDesigns } = await import('../src/studio_designs.js');
 const { db: appDb, addEvent } = await import('../src/store.js');
 const { isolatedWorktreeForLaunch } = await import('../src/worktrees.js');
 const db = new DatabaseSync(':memory:');
@@ -44,7 +43,7 @@ try {
       const wt = await isolatedWorktreeForLaunch({ repoPath: repo, project: row, sid: studio.sid, baseBranch: studio.base });
       assert.equal(device, 'local');
       assert.equal(git(wt.path, 'rev-parse', 'HEAD'), studio.base);
-      const session = { id: studio.sid, tool, project_id: row.id, ...wt };
+      const session = { id: studio.sid, tool, agent_profile:args.profile?.id, project_id: row.id, ...wt };
       sessions.set(session.id, session);
       return session;
     },
@@ -96,75 +95,54 @@ try {
   assert.throws(() => runs.recoverTask(first.id), /no recoverable/);
   assert.equal(invoked.length, 3, 'recovering text must never launch a session');
 
-  // Real canvas reservations and design queue, with only generation stubbed.
-  // A design-only batch must not require a checkout, CLI, or even an online worker.
-  const added = new Set(designers.map(d=>d.id)), turns=[];
-  const profiles={added:()=>designers.filter(d=>added.has(d.id)), resolve(engine) {
-    const d=designerFor(engine);
-    if(!d || !added.has(d.id)) throw Error('Designer removed');
-    return {name:d.skill,version:d.version};
+  // All three profile choices use the same project, base, device and
+  // permissions as their host. Each lane keeps its own session and branch.
+  const added=new Set(designers.map(d=>d.id));
+  const profiles={resolve(id){
+    if(!added.has(id))throw Error('Profile removed');
+    return {id,version:designerById(id).version};
   }};
-  const canvases = studioDesigns({db,getProject:deps.getProject,profiles,host:async()=>({level:'healthy'}),
-    generate:async({engine,brief,profile,modelKey,effort,context,projectContext})=>{
-      turns.push([engine,brief,modelKey,effort,context,projectContext?.name]);
-      return {engine,skill:profile.name,model:'Fixture',html:'',css:'',checks:''};
-    }});
-  const offline = studioRuns({...deps,devices:()=>assert.fail(),baseFor:()=>assert.fail(),checkTools:()=>assert.fail(),dispatch:()=>assert.fail()});
-  const visual={id:randomUUID(),projectId:project.id,tools:designers.map(d=>d.id),designModel:'astra',designEffort:'high',context:'Include an overview',task:'Design an activity chart.'};
-  for(const patch of [{tools:['opendesign']},{tools:['opendesign','opendesign']},{tools:['opendesign','spark']},
-    {designModel:'unknown'},{task:'x'.repeat(3001)}]) {
-    await assert.rejects(offline.createRun({...visual,...patch},canvases),{status:400});
-  }
+  const visual={...source,id:randomUUID(),tools:[...added],task:'Redesign New session. '+ 'x'.repeat(3001)};
+  for(const patch of [{device:undefined},{device:'unknown'},{tools:['opendesign']},{tools:['opendesign','opendesign']},{tools:['opendesign','spark']},{task:'--command'}])
+    await assert.rejects(runs.createRun({...visual,...patch},null,profiles),{status:400});
   added.delete('impeccable');
-  await assert.rejects(offline.createRun(visual,canvases),/removed/);
-  assert.equal(db.prepare('SELECT count(*) n FROM designer_threads').get().n,0,'no partial batch for missing agents');
+  await assert.rejects(runs.createRun(visual,null,profiles),/removed/);
+  assert.equal(dispatched.length,2,'missing profile cannot launch a partial run');
   added.add('impeccable');
-  const batch=await offline.createRun(visual,canvases);
-  assert.equal(batch.base,'');
-  assert(batch.lanes.every(l=>l.designEffort==='high'));
-  assert(!JSON.stringify(batch).includes(visual.context));
-  assert.deepEqual(batch.lanes.map(l=>l.agentId),visual.tools);
-  assert.equal(new Set(batch.lanes.map(l=>l.sessionId)).size,3);
-  assert(batch.lanes.every(l=>l.tool==='designer' && l.sessionId.startsWith('d_') && l.designModel==='astra' && !l.error));
-  assert.equal(offline.getRunBase(batch.lanes[0].sessionId),null);
-  await new Promise(resolve=>setImmediate(resolve));
-  const read=offline.listRuns(canvases).find(r=>r.id===batch.id);
-  assert(read.lanes.every(l=>l.summary==='Draft v1'));
-  assert.deepEqual(await studioRuns(deps).createRun(visual,canvases),read);
-  assert.deepEqual(turns,designers.map(d=>[d.engine,visual.task,'astra','high',visual.context,project.name]));
-  await assert.rejects(offline.createRun({...visual,designModel:'spark'},canvases),{code:'studio-run-conflict'});
   const checks=[];
   const mixed=studioRuns({...deps,checkTools:(device,tools)=>checks.push(tools)});
   const {TOOLS}=await import('../src/session_tools.js');
-  const selection={codex:{model:TOOLS.codex.model,effort:'low'},impeccable:{model:'spark',effort:null}};
+  const selection={codex:{model:TOOLS.codex.model,effort:'low'},impeccable:{model:TOOLS.codex.model,effort:'high'}};
   const combined={...source,id:randomUUID(),tools:['codex','impeccable'],agentSettings:selection};
   for(const agentSettings of [null,{}, {...selection,pi:selection.codex},
     {...selection,codex:{...selection.codex,autonomy:'full'}},
     {...selection,codex:{...selection.codex,model:'unknown'}},
     {...selection,codex:{...selection.codex,effort:'invalid'}},
     {...selection,impeccable:{model:'spark',effort:'high'}}]){
-    await assert.rejects(mixed.createRun({...combined,agentSettings},canvases),{status:400});
+    await assert.rejects(mixed.createRun({...combined,agentSettings},null,profiles),{status:400});
   }
   assert.equal(dispatched.length,2);
   assert.deepEqual(checks,[]);
-  const merged=await mixed.createRun(combined,canvases);
+  const merged=await mixed.createRun(combined,null,profiles);
   assert.equal(merged.base,git(repo,'rev-parse','HEAD'));
   assert.deepEqual(checks,[['codex']]);
   assert.equal(merged.lanes[0].tool,'codex');
-  assert.equal(merged.lanes[1].agentId,'impeccable');
+  assert.equal(merged.lanes[1].tool,'impeccable');
   assert(merged.lanes.every(l=>l.sessionId && !l.error),JSON.stringify(merged));
   assert.equal(mixed.getRunBase(merged.lanes[0].sessionId),merged.base);
-  assert.equal(mixed.getRunBase(merged.lanes[1].sessionId),null);
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(turns.at(-1),['impeccable',source.task,'spark',null,'',project.name]);
-  assert.equal(dispatched.length,3,'only the coding participant starts a CLI');
-  assert.equal(dispatched.at(-1).model,selection.codex.model);
-  assert.equal(dispatched.at(-1).effort,'low');
-  assert.equal(dispatched.at(-1).autonomy,'ask');
-  await assert.rejects(mixed.createRun({...combined,agentSettings:{...selection,codex:{...selection.codex,effort:'high'}}},canvases),{code:'studio-run-conflict'});
-  const custom=await offline.createRun({id:randomUUID(),projectId:project.id,task:visual.task,tools:['impeccable','opendesign'],
-    agentSettings:{impeccable:selection.impeccable,opendesign:{model:'astra',effort:'xhigh'}}},canvases);
-  assert.deepEqual(custom.lanes.map(l=>[l.designModel,l.designEffort]),[['spark',null],['astra','xhigh']]);
+  assert.equal(mixed.getRunBase(merged.lanes[1].sessionId),merged.base);
+  assert.equal(dispatched.length,4);
+  assert.deepEqual(dispatched.slice(-2).map(a=>[a.tool,a.profile?.id,a.effort,a.autonomy]),
+    [['codex',undefined,'low','ask'],['codex','impeccable','high','ask']]);
+  await assert.rejects(mixed.createRun({...combined,agentSettings:{...selection,codex:{...selection.codex,effort:'high'}}},null,profiles),{code:'studio-run-conflict'});
+  const batch=await mixed.createRun(visual,null,profiles);
+  assert.deepEqual(batch.lanes.map(l=>l.tool),visual.tools);
+  assert.equal(new Set(batch.lanes.map(l=>l.branch)).size,3);
+  assert(batch.lanes.every(l=>l.sessionId.startsWith('s_') && !l.error && mixed.getRunBase(l.sessionId)===batch.base));
+  assert(dispatched.slice(-3).every(a=>a.tool==='codex' && a.task===visual.task && a.autonomy==='ask'));
+  assert.deepEqual(await mixed.createRun(visual,null,profiles),batch);
+  assert.equal(dispatched.length,7);
+  assert.deepEqual(checks,[['codex'],['codex']]);
 
   const remote = { ...project, path: '/not-on-controller', launch_node: 'device' };
   await assert.rejects(resolveRunBase(remote, 'other'), /registered launch device/);

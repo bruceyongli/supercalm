@@ -79,7 +79,7 @@ const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
   assert.match(session, /setTimeout\(\(\) => \{ try \{ terminalToDispose\?\.dispose\(\); \} catch \{\} \}, 100\)/,
     'xterm disposal waits for its already-queued viewport refresh');
   assert.match(session, /termTextarea\.name = 'terminal-input'/, 'xterm helper has a stable form-field name');
-  assert.match(session, /<select name="session-\$\{escapeHtml\(key\)\}"/, 'dynamic session setting selects have stable names');
+  assert.match(read('web/session-composer.js'), /<select name="session-\$\{escapeHtml\(key\)\}"/, 'dynamic session setting selects have stable names');
   const phoneUi = read('web/phone.js');
   assert.doesNotMatch(phoneUi, /loadUsage\(\)/, 'phone navigation does not eagerly load hidden Usage');
   const dash = read('web/views/dashboard.js');

@@ -83,14 +83,14 @@ export function fitSettingSelect(el) {
 
 export function mountComposer({
   shell,id,signal:_sig,sendInput,updateSendState,revealDraft,fork,hint:agentHint,stt,
-  onSize,onViewport,onOpenSettings,closeActions,onTyping,commands=()=>[],prompts,
-  draftKey=()=>`aios_draft_${id}`, draftStore=localStorage,quoteKey=id,
+  onSize,onViewport,onOpenSettings,closeActions,onTyping,commands=()=>[],
 }) {
   const $=selector=>shell.querySelector(selector);
   const reply=$('#reply'),messageBox=$('#message-box'),fileInput=$('#file-input');
   const micBtn=$('#mic'),sendBtn=$('#send'),speechPreview=$('#dictation-preview');
   const attachBtns=[...messageBox.querySelectorAll('.attach-btn')];
-  const quote=installQuote($('#composer-quote'),quoteKey,reply);
+  const draftKey=`aios_draft_${id}`;
+  const quote=installQuote($('#composer-quote'),id,reply);
   const finePointer=matchMedia('(pointer: fine)');
   $('#composer-settings-popover').append($('#composer-hint'));
   sendBtn.onclick=sendInput;
@@ -264,7 +264,7 @@ export function mountComposer({
   function persistDraft() {
     // Save the REAL unsent draft, never a peeked history entry: while navigating that's the stash.
     const v = histIdx === null ? reply.value : histStash;
-    try { v ? draftStore.setItem(draftKey(), v) : draftStore.removeItem(draftKey()); } catch {}
+    try { v ? localStorage.setItem(draftKey, v) : localStorage.removeItem(draftKey); } catch {}
   }
   function rememberHistory(text) {
     const t = String(text || '').trim();
@@ -281,7 +281,7 @@ export function mountComposer({
     rememberHistory(text);
     histIdx = null;
     histStash = '';
-    try { draftStore.removeItem(draftKey()); } catch {}
+    try { localStorage.removeItem(draftKey); } catch {}
   }
 
   function setComposer(val) {
@@ -314,7 +314,7 @@ export function mountComposer({
     histIdx=null;
     histStash='';
     let saved='';
-    try { saved=draftStore.getItem(draftKey()) || ''; } catch {}
+    try { saved=localStorage.getItem(draftKey) || ''; } catch {}
     setComposer(saved);
     lastFreeText=saved;
     quote.restore();
@@ -418,7 +418,7 @@ export function mountComposer({
     if (reply.value.trim()) onTyping?.(); // you're composing -> ask the supervisor to stand down
     if (!reply.value.startsWith('/')) lastFreeText = reply.value; // remember real prose, not a "/command"
   });
-  bindPrompts($('#composer-prompts'), reply, prompts);
+  bindPrompts($('#composer-prompts'), reply);
   $('#composer-prompts').addEventListener('change', () => setComposerSettingsOpen(false));
   reply.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
@@ -447,7 +447,7 @@ export function mountComposer({
     updatePopoverSpace();
     closePalette();
     setComposerSettingsOpen(false);
-  }, prompts);
+  });
   window.addEventListener('aios:story-action', ({detail}) => {
     if (detail?.sessionId !== id || typeof detail.text !== 'string' || (!detail.text.trim() && !(detail.action === 'resend' && detail.attachments?.length))) return;
     if (detail.action === 'fork') return void fork(detail);

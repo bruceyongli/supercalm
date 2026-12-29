@@ -3,7 +3,6 @@
 import { createHash } from 'node:crypto';
 import { db, listLaunchProjects } from './store.js';
 import { EXECUTION_NODE } from './execution_identity.js';
-import { designerSessions } from './design_threads.js';
 
 function conflict(message) {
   throw Object.assign(new Error(message), { status: 409 });
@@ -61,14 +60,9 @@ export function projectSessions(id) {
   if (!project) return null;
   const ids = [id, ...(project.merged_projects || []).map(p => p.id)];
   const sessions = db.prepare(`${members}
-    SELECT s.id, s.title, s.parent_session_id, s.tool, s.status, s.execution_node, s.last_activity, p.name AS project
+    SELECT s.id, s.title, s.parent_session_id, s.tool, s.agent_profile, s.status, s.execution_node, s.last_activity, p.name AS project
     FROM sessions s JOIN members m ON m.id=s.id LEFT JOIN projects p ON p.id=s.project_id
     ORDER BY s.last_activity DESC, s.id`).all(JSON.stringify(ids));
-  const designs=designerSessions(db).filter(s=>ids.includes(s.project_id));
-  if(designs.length) {
-    sessions.push(...designs);
-    sessions.sort((a,b)=>b.last_activity-a.last_activity || a.id.localeCompare(b.id));
-  }
   return { name: project.name, sessions };
 }
 
@@ -79,8 +73,7 @@ function impact(ids) {
     SUM(status IN ('starting','working','waiting') OR COALESCE(runtime_status IN ('running','recovering','starting'),0)) live
     FROM sessions JOIN members USING(id) GROUP BY execution_node ORDER BY execution_node`).all(JSON.stringify(ids));
   const sum = key => rows.reduce((n, row) => n + row[key], 0);
-  const designs=designerSessions(db).filter(s=>ids.includes(s.project_id)).length;
-  return { total: sum('total')+designs, helpers: sum('helpers'), live: sum('live')+designs,
+  return { total: sum('total'), helpers: sum('helpers'), live: sum('live'),
     devices: [...new Set(rows.map(r => !r.execution_node || r.execution_node === 'local' ? EXECUTION_NODE : r.execution_node))] };
 }
 

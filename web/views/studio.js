@@ -1,14 +1,11 @@
 // One surface for comparing actual device capabilities and dispatching an isolated run.
 import { api, escapeHtml as esc, fmtAgo } from '../common.js';
-import { getHome, getLaunchOptions, openLaunch, refreshHome, subscribeHome, updateLaunchDesigners, updateLaunchTools } from '../shell.js';
+import { getHome, getLaunchOptions, openLaunch, refreshHome, subscribeHome, updateLaunchTools } from '../shell.js';
 import { openAgentSetup } from '../agent-setup.js';
 import { sessionIndicator } from '../session-indicator.js';
 import { navigate, designURL } from '../navigation.js';
 import { mountWorkflows } from '../studio-workflows.js';
 import { bindPrompts, taskPrompts } from '../workspace-actions.js';
-import { designerById } from '../design-identity.js';
-import { canvasAgent } from '../model-select.js';
-import { designModelLabel } from '../design-settings.js';
 import { labels, stamp, runPicker } from '../run-picker.js';
 
 let lifetime;
@@ -20,15 +17,20 @@ export function init(host, params = {}) {
   teardown();
   const ctrl = lifetime = new AbortController();
   const alive = () => !ctrl.signal.aborted && lifetime === ctrl;
+  if (params.canvas) {
+    return import('../canvas-workspace.js').then(({savedCanvas})=>{
+      if(alive())savedCanvas(host,params,ctrl.signal);
+    });
+  }
   // Preserve exact-version bookmarks without mounting the retired workspace.
   if (params.design && !params.flow) {
-    host.textContent='Opening design session…';
+    host.textContent='Opening canvas…';
     api('api/studio/designs?'+new URLSearchParams({project:params.project,id:params.design}),{signal:ctrl.signal})
       .then(({design})=>{if(alive())navigate(designURL(design),{push:false});})
       .catch(e=>{if(alive())host.textContent=e.message;});
     return;
   }
-  if(params.tab==='design')void openLaunch({projectId:params.project,designer:true,signal:ctrl.signal});
+  if(params.tab==='design')void openLaunch({projectId:params.project,signal:ctrl.signal});
   host.innerHTML = `<section class="studio st-ui">
     <header class="st-heading"><h1>Agent Studio</h1>
     <nav class="st-tabs" aria-label="Agent Studio"><button data-tab-studio="flow">Workflows</button><button data-tab-studio="agents">Capabilities</button><button data-tab-studio="runs">Parallel runs</button></nav><button type="button" data-refresh>Refresh</button></header>
@@ -70,25 +72,16 @@ export function init(host, params = {}) {
   }
   const link = (id, action = '') => `session?id=${encodeURIComponent(id)}${action ? `&amp;inspectWork=${action}` : ''}`;
   const tool = id => tools.find(t => t.id === id) || { id, label: id };
-  let designModels=[], canvasTools=[];
-  const modelLabel=(key,effort)=>designModelLabel(designModels,key,effort);
   const picker = runPicker(q('[data-choices]'), update);
   const parallel = () => !q('[data-runs]').hidden;
   const locked = () => busy || !!attempt;
   q('[data-add-agent]').onclick=()=>openLaunch({projectId:project.value,device:device.value,addAgent:true,signal:ctrl.signal});
   q('[data-run-add]').onclick=()=>openAgentSetup({host,tools,onTools:updateLaunchTools,device:device.value,
-    deviceLabel:device.selectedOptions[0]?.textContent || 'the selected device',onChange:updateLaunchDesigners});
-  function showDesigners(designers=[]){
-    canvasTools=designers.map(d=>canvasAgent(d,designModels));
-    renderCapabilities();
-    picker.showDesign(canvasTools,inventory);
-    update();
-  }
-  window.addEventListener('aios:designers-changed',e=>showDesigners(e.detail),{signal:ctrl.signal});
+    deviceLabel:device.selectedOptions[0]?.textContent || 'the selected device'});
   window.addEventListener('aios:tools-changed',e=>{
     tools=e.detail;
     renderCapabilities();
-    picker.showCoding(tools,inventory,device.selectedOptions[0]?.textContent);
+    picker.show(tools,inventory,device.selectedOptions[0]?.textContent);
     update();
   },{signal:ctrl.signal});
   window.addEventListener('aios:cli-changed',e=>{
@@ -105,50 +98,43 @@ export function init(host, params = {}) {
     if(alive()) await workflows.create(designId,runId);
   }
   function update() {
-    picker.sync(locked(),project.value);
-    const {tools:ids,agentSettings} = picker.request(), n = ids.length;
-    const visual=ids.filter(designerById);
-    const code = ids.some(id=>!designerById(id));
-    const tooLong = visual.length && task.value.trim().length > 3000;
+    picker.sync(locked());
+    const {tools:ids}=picker.request(), n=ids.length;
     q('[data-pi-check]').hidden = !ids.includes('pi');
     if (!ids.includes('pi')) pi.checked = false;
     for (const el of [project, device, task, pi, q('[data-template]'), q('[data-run-add]'), q('[data-add-agent]')]) el.disabled = locked();
-    const unavailable = code && (!inventory?.parallel || inventory.device !== device.value || inventory.projectId !== project.value);
-    go.disabled = busy || !attempt && (!!pendingId || !project.value || unavailable || visual.some(id=>!agentSettings[id].model) || !task.value.trim() || tooLong || n < 2 || (ids.includes('pi') && !pi.checked));
+    const unavailable = (!inventory?.parallel || inventory.device !== device.value || inventory.projectId !== project.value);
+    go.disabled = busy || !attempt && (!!pendingId || !project.value || unavailable || !task.value.trim() || n < 2 || (ids.includes('pi') && !pi.checked));
     go.textContent = busy ? 'Checking launch…' : attempt ? 'Retry same request' : n > 1 ? `Start ${n} agents` : 'Start parallel run';
-    q('[data-info]').textContent = tooLong ? 'Limit the design brief to 3,000 characters.' :
-      n < 2 ? 'Choose at least two agents. You can combine coding and design.' :
-      [code && 'Coding agents share one commit.', ids.some(id=>id==='codex'||id==='claude') && 'Codex and Claude use Ask.',
-        visual.length>0 && 'Each design opens in its own session.'].filter(Boolean).join(' ');
+    q('[data-info]').textContent = n < 2 ? 'Choose at least two agents. You can combine coding and design.' :
+      'All agents start from the same commit. '+(ids.includes('pi')?'Pi requires Full access. Other agents use Ask.':'Agents use Ask.');
     q('[data-refresh]').disabled = busy;
   }
   function renderCapabilities() {
     const list=q('[data-agents]');
     const expanded=new Set([...list.querySelectorAll('details[open]')].map(el=>el.closest('article').dataset.agent));
     function row(t){
-      const canvas=t.workspace==='canvas';
       const a=inventory?.agents.find(entry=>entry.id===t.id) || {
-        state:canvas?'connected':'unknown', supported:true, version:t.version, flags:[], skills:t.skill?[t.skill]:[],
+        state:'unknown', supported:true, version:t.version, flags:[], skills:t.skill?[t.skill]:[],
       };
-      const supported=a.supported && ['installed','connected'].includes(a.state);
+      const supported=a.supported && a.state==='installed';
       const state=a.supported ? labels[a.state] || labels.unknown : 'Not available here';
-      const wiki=['claude','codex'].includes(t.id) && inventory ? inventory.wiki?'Enabled for project':'Off for project' : 'Not connected';
-      const session=canvas?'Canvas on the controller. No shell or project file access.':
-        t.id==='pi'?'Full tools only. Uses Pi’s login. Extensions, MCP and project trust are disabled.':
+      const wiki=['claude','codex'].includes(t.runtime || t.id) && inventory ? inventory.wiki?'Enabled for project':'Off for project' : 'Not connected';
+      const session=t.id==='pi'?'Full tools only. Uses Pi’s login. Extensions, MCP and project trust are disabled.':
         [t.fastMode && 'Fast mode', t.orchestrations?.length && 'Orchestration', 'Native terminal'].filter(Boolean).join(', ');
       const models=t.models || [];
       return `<article class="st-agent" data-agent="${esc(t.id)}"><div class="st-agent-line">${stamp(t.id)}<div><h2>${esc(t.label)}</h2><span class="${supported?'st-on':'st-muted'}">${esc(state)}${a.version?' · '+esc(a.version):''}</span></div>
         <div class="st-model"><span>Launch default</span><strong>${esc(t.modelLabel || t.model || 'Native default')}</strong></div>
         <div class="st-effort"><span>${t.id==='pi'?'Thinking':'Effort'}</span><strong>${esc(t.defaultEffort || 'Not set')}</strong></div>
         <button type="button" data-new="${esc(t.id)}" ${supported && project.value?'':'disabled'}>New session</button></div>
-        <details ${expanded.has(t.id)?'open':''}><summary>${models.length || canvas?`${models.length} model${models.length===1?'':'s'}`:'Native model'} &nbsp; / &nbsp; ${a.skills.length} skill${a.skills.length===1?'':'s'} found &nbsp; / &nbsp; Wiki MCP: ${esc(wiki)}</summary>
-        <dl><dt>Catalog</dt><dd>${esc(models.map(m=>m.label || m.modelLabel || m.id).join(', ') || (canvas?'No models available':'Use the provider set in the CLI.'))}</dd>
+        <details ${expanded.has(t.id)?'open':''}><summary>${models.length?`${models.length} model${models.length===1?'':'s'}`:'Native model'} &nbsp; / &nbsp; ${a.skills.length} skill${a.skills.length===1?'':'s'} found &nbsp; / &nbsp; Wiki MCP: ${esc(wiki)}</summary>
+        <dl><dt>Catalog</dt><dd>${esc(models.map(m=>m.label || m.modelLabel || m.id).join(', ') || 'Use the provider set in the CLI.')}</dd>
         <dt>Effort levels</dt><dd>${esc(t.efforts?.join(', ') || 'Not configured')}</dd>
-        <dt>CLI flags</dt><dd>${esc(a.flags.join('  ') || (canvas?'Not applicable':'No flags verified'))}</dd>
-        <dt>Skills</dt><dd>${esc(a.skills.join(', ') || 'None detected')}<small>${canvas?'Verified design profile.':'Standard user folders only, up to 40 names.'}</small></dd>
+        <dt>CLI flags</dt><dd>${esc(a.flags.join('  ') || 'No flags verified')}</dd>
+        <dt>Skills</dt><dd>${esc(a.skills.join(', ') || 'None detected')}<small>Includes up to 40 names from standard user folders.</small></dd>
         <dt>Session</dt><dd>${esc(session)}</dd></dl></details></article>`;
     }
-    list.innerHTML=[['Coding',tools],['Design',canvasTools]].map(([label,agents])=>
+    list.innerHTML=[['Coding',tools.filter(t=>t.role!=='designer')],['Design',tools.filter(t=>t.role==='designer')]].map(([label,agents])=>
       `<section aria-label="${label}"><h3>${label}</h3><div class="st-matrix">${agents.map(row).join('') || '<p class="st-muted">Use Add agent to connect an agent.</p>'}</div></section>`
     ).join('');
   }
@@ -158,11 +144,10 @@ export function init(host, params = {}) {
   };
   function showAgents() {
     renderCapabilities();
-    picker.showDesign(canvasTools,inventory);
-    picker.showCoding(tools,inventory,device.selectedOptions[0]?.textContent);
+    picker.show(tools,inventory,device.selectedOptions[0]?.textContent);
     pi.checked = false;
     if (inventory.pinned && inventory.pinned !== device.value) q('[data-load]').textContent = 'This project belongs to a different device. Choose its registered device.';
-    else if (!inventory.parallel) q('[data-load]').textContent = 'Parallel coding requires a registered launch repository on this device.';
+    else if (!inventory.parallel) q('[data-load]').textContent = 'Parallel work requires a registered launch repository on this device.';
     else q('[data-load]').textContent = '';
     update();
   }
@@ -177,11 +162,10 @@ export function init(host, params = {}) {
     const token = ++epoch;
     inventory = null;
     renderCapabilities();
-    picker.showDesign(canvasTools,inventory);
-    picker.showCoding(tools,null,device.selectedOptions[0]?.textContent);
+    picker.show(tools,null,device.selectedOptions[0]?.textContent);
     q('[data-device-info]').textContent = ''; update();
     if (!project.value || !devices.some(d => d.id === device.value && d.online)) {
-      q('[data-load]').textContent = project.value ? 'Choose an online device to use coding agents.' : 'Register a project in Projects to see its agents.'; workflows.inspect(); return;
+      q('[data-load]').textContent = project.value ? 'Choose an online device to run agents.' : 'Register a project in Projects to see its agents.'; workflows.inspect(); return;
     }
     q('[data-load]').textContent = 'Checking installed tools…';
     workflows.inspect();
@@ -200,25 +184,19 @@ export function init(host, params = {}) {
     workflows.live(index);
     for (const lane of root.querySelectorAll('[data-lane]')) {
       const row = index.get(lane.dataset.lane);
-      if (!row || row.tool !== lane.dataset.tool) continue;
-      const state = laneStatus(row);
+      if (!row || (row.agent_profile || row.tool) !== lane.dataset.tool) continue;
+      const state = sessionIndicator(row);
       const status = lane.querySelector('[data-status]'); status.textContent = state.label; status.style.color = state.color;
       lane.querySelector('p').textContent = row.question || row.summary || state.detail;
     }
   }
-  function laneStatus(row) {
-    if (row.tool!=='designer') return sessionIndicator(row);
-    if (row.category==='action') return {label:'Needs attention',color:'#f0c47a'};
-    if (row.status==='working') return {label:row.summary==='Queued'?'Queued':'Working',color:'#79deca'};
-    return {label:'Ready',color:'#79deca'};
-  }
   function laneCard(l) {
-    const canvas=l.tool==='designer', agent=canvas?designerById(l.agentId):tool(l.tool);
-    const state=laneStatus(l);
-    const links=canvas ? `<a href="${link(l.sessionId)}">Open canvas</a>` :
+    const agent=tool(l.tool);
+    const state=sessionIndicator(l);
+    const links=l.archived ? `<a href="${link(l.sessionId)}">Open canvas</a>` :
       `<a href="${link(l.sessionId)}">Session</a><a href="${link(l.sessionId,'changes')}">Changes</a><a href="${link(l.sessionId,'handoff')}">Hand off</a>`;
-    return `<div class="st-lane" data-tool="${esc(l.tool)}" data-lane="${esc(l.sessionId || '')}"><div>${stamp(l.agentId || l.tool)}<b>${esc(agent?.label || l.agentId)}</b><span data-status style="color:${state.color}">${esc(l.sessionId ? state.label : 'Unconfirmed')}</span></div>
-        <code>${esc(canvas ? (l.designModel ? 'Canvas · '+modelLabel(l.designModel,l.designEffort) : 'Canvas') : l.branch || l.sessionId || 'No session ID')}</code>
+    return `<div class="st-lane" data-tool="${esc(l.tool)}" data-lane="${esc(l.sessionId || '')}"><div>${stamp(l.tool)}<b>${esc(agent.label)}</b><span data-status style="color:${state.color}">${esc(l.sessionId ? state.label : 'Unconfirmed')}</span></div>
+        <code>${esc(l.branch || l.sessionId || 'No session ID')}</code>
         <p>${esc(l.summary || (l.sessionId ? state.detail || '' : ''))}</p>
         ${l.error ? `<span class="st-warn">${esc(l.error)}</span>` : ''}
         ${l.sessionId ? `<nav>${links}</nav>` : ''}</div>`;
@@ -229,7 +207,7 @@ export function init(host, params = {}) {
     q('[data-history-note]').textContent = `${related.length} in this project`;
     box.innerHTML = related.map((r, i) => `<details class="st-run" ${r.id === selected || !selected && !i ? 'open' : ''}>
       <summary><strong>${esc(r.title)}</strong><span>${esc(r.base ? r.device : 'Design')} / ${esc(fmtAgo(r.createdAt))} ago</span></summary>
-      ${r.lanes.some(l=>l.tool==='designer') ? '' : `<button data-map-run="${esc(r.id)}">Create workflow</button>`}
+      ${r.lanes.some(l=>l.archived) ? '' : `<button data-map-run="${esc(r.id)}">Create workflow</button>`}
       <div class="st-base">${r.base ? `Base <code title="${esc(r.base)}">${short(r.base)}</code>` : 'Independent canvases'}
         ${r.lanes.some(l => l.error) ? `<button data-recover="${esc(r.id)}">Recover task as draft</button>` : ''}</div>
       <div class="st-lanes">${r.lanes.map(laneCard).join('')}</div></details>`).join('') || '<p class="st-muted">No parallel runs for this project yet.</p>';
@@ -284,15 +262,14 @@ export function init(host, params = {}) {
     selected = run.id;
     ++historyEpoch;
     runs = [run, ...runs.filter(r => r.id !== run.id)];
-    remember(''); task.value = ''; attempt = null; busy = false; pi.checked = false; picker.reset();
+    remember(''); task.value = ''; attempt = null; busy = false; pi.checked = false;
     outcome.textContent = run.lanes.some(l => l.error) ? 'Check each session below. Failed launches were not retried.' : 'Run recorded. Check each session below for startup and results.';
     update(); historyView(); void refreshHome();
   }
   go.onclick = async () => {
     if (go.disabled || busy) return;
     const selection=picker.request();
-    const code=selection.tools.some(id=>!designerById(id));
-    attempt ||= { id: crypto.randomUUID(), projectId:project.value, ...(code && {device:device.value}), ...selection, piFull:pi.checked, task:task.value.trim() };
+    attempt ||= { id: crypto.randomUUID(), projectId:project.value, device:device.value, ...selection, piFull:pi.checked, task:task.value.trim() };
     const request = attempt;
     remember(request.id);
     busy = true; update(); outcome.textContent = 'Preparing the selected workspaces…';
@@ -333,13 +310,11 @@ export function init(host, params = {}) {
     const token = ++epoch;
     if (locked()) { if (!busy) await historyLoad(); return; }
     inventory = null;
-    renderCapabilities(); picker.showCoding(tools,null); update();
+    renderCapabilities(); picker.show(tools,null); update();
     const options = await getLaunchOptions({ refresh: !!projects.length });
     if (!alive() || token !== epoch) return;
     if (!options) { q('[data-load]').hidden = false; q('[data-load]').textContent = 'Cannot load launch options. Try Refresh.'; return; }
     projects = options.projects || []; devices = (options.executionDevices || []).filter(d => d.launchable !== false); tools = options.tools || [];
-    designModels=options.designModels || [];
-    showDesigners(options.designers);
     let oldProject = project.value || params.project;
     // A pinned design or workflow in a merged project still belongs to its original repository.
     if(oldProject && (params.flow || params.fromDesign)){

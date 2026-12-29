@@ -275,4 +275,15 @@ export const CORE_MIGRATIONS = [
       `);
     },
   },
+  {
+    id: '0016_session_agent_profiles',
+    description: 'Bind a reviewed instruction snapshot to an ordinary session',
+    up(db) {
+      ensureColumn(db, 'sessions', 'agent_profile', 'TEXT');
+      db.exec(`CREATE TABLE IF NOT EXISTS session_agent_profiles (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        id TEXT NOT NULL, version TEXT NOT NULL, source TEXT NOT NULL
+      )`);
+    },
+  },
 ];

@@ -25,5 +25,8 @@ export function takeWorkflowDraft(id) {
 }
 
 export function designURL(design,flow) {
-  return 'session?'+new URLSearchParams({id:'d_'+design.root,version:design.id,...(flow?{flow}:{})});
+  const params={version:design.id,...(flow?{flow}:{})};
+  return design.sessionId
+    ? 'session?'+new URLSearchParams({id:design.sessionId,view:'canvas',...params})
+    : 'studio?'+new URLSearchParams({canvas:design.root,...params});
 }

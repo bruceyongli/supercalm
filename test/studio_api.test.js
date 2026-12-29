@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,19 +38,6 @@ try {
     assert(argv.includes('approval_policy=on-request') && argv.includes('sandbox_mode=workspace-write'));
   }
   const projectId='p_studio'; store.createProject({id:projectId,name:'Studio',path:repo});
-  const {setHelpers}=await import('../src/project_helpers.js');
-  const {setContext}=await import('../src/context_doc.js');
-  delete process.env.AIOS_CONTEXT_INJECT;
-  const preview=async()=>(await request('studio/design-context?project='+projectId)).data;
-  setContext(projectId,{doc:'Project terms '+ 'a'.repeat(2500)});
-  assert.deepEqual(await preview(),{name:'Studio',product:'',guidance:''});
-  setHelpers(projectId,{context_inject:true});
-  const included=await preview();
-  assert.equal(included.guidance.length,2400);
-  assert.match(included.guidance,/Project terms/);
-  setContext(projectId,{enabled:false});
-  assert.equal((await preview()).guidance,'');
-  assert.equal((await request('studio/design-context?project=p_unknown')).status,400);
   const caps=await request(`studio/capabilities?project=${projectId}&device=local`);
   assert.equal(caps.status,200); assert.equal(caps.data.projectId,projectId);
   assert.deepEqual(caps.data.agents.filter(a=>a.state==='installed').map(a=>a.id).sort(),['claude','codex','pi']);
@@ -60,9 +47,9 @@ try {
   const designs = await request('studio/designs?project=' + projectId);
   assert.equal(designs.status,200);
   assert.deepEqual(designs.data.versions,[]);
-  assert.deepEqual(designs.data.engines.map(e=>e.id),['spark']);
+  assert.equal(designs.data.engines,undefined);
   const catalog=(await request('studio/agents')).data;
-  assert.deepEqual(catalog.designers,[]);
+  assert.equal(catalog.designers,undefined);
   const installed=(await request('studio/agents?device=local')).data.installed;
   assert.deepEqual(installed.map(r=>r.id).sort(),['claude','codex','pi']);
   const launchTool=async id=>(await request('launch-options')).data.tools.find(t=>t.id===id);
@@ -80,30 +67,22 @@ try {
   assert.equal((await request('studio/agents',{action:'configure',id:'pi',model:'',effort:'off'})).status,200);
   assert.equal((await launchTool('pi')).defaultEffort,'off');
   assert.deepEqual(catalog.catalog.filter(a=>a.role==='designer').map(a=>a.label),['Hermes claude-design','OpenDesign','Impeccable']);
-  assert.deepEqual((await request('launch-options')).data.designers,[]);
+  assert.equal((await request('launch-options')).data.designers,undefined);
   assert.equal((await request('studio/agents',{action:'add',ids:['impeccable']},false)).status,400);
   assert.equal((await request('studio/agents',{action:'add',ids:['not-allowed']})).status,400);
   assert.equal((await request('studio/agents',{action:'add',ids:['pi'],device:'local'})).status,403);
-  assert.equal((await request('studio/agents',{action:'configure',id:'opendesign',model:'astra'})).status,409);
-  assert.equal((await request('studio/designs',{action:'open',projectId,id:randomUUID(),engine:'hermes'})).status,409);
+  assert.equal((await request('studio/agents',{action:'configure',id:'opendesign',model:'astra'})).status,400);
+  assert.equal((await request('studio/designs',{action:'open',projectId,id:randomUUID(),engine:'hermes'})).status,400);
   assert.equal((await request('studio/designs',{action:'open',projectId,id:randomUUID()})).status,400);
   assert.equal((await request('studio/designs?project=p_missing')).status,400);
   assert.equal((await request('studio/designs',{id:randomUUID(),projectId,action:'create',engine:'spark',brief:'Sample'},false)).status,400);
   assert.equal((await request('studio/designs',{id:randomUUID(),projectId,action:'approve'})).status,404);
-  const thread=randomUUID();
-  const opening={action:'open',id:thread,projectId,engine:'spark'};
-  assert.equal((await request('studio/designs',opening,false)).status,400);
-  const opened=await request('studio/designs',opening);
-  assert.equal(opened.data.session.id,'d_'+thread);
-  assert.deepEqual((await request('studio/designs',opening)).data.session,opened.data.session);
-  assert.equal((await request('studio/designs?thread='+thread)).data.design,null);
-  assert.equal((await request('studio/designs?thread='+thread+'&project=wrong')).status,404);
-  const home=(await request('phone/home')).data;
-  assert.equal(home.sessions.length,0);assert.equal(home.designerSessions[0].id,'d_'+thread);
-  assert.equal((await request('projects/'+projectId+'/sessions')).data.sessions[0].id,'d_'+thread);
+  assert.equal((await request('phone/home')).data.designerSessions,undefined);
+  for(const profile of ['opendesign','constructor',{id:'impeccable',source:'raw'}])
+    assert([400,409].includes((await request('session',{project_id:projectId,profile,tool:'codex',task:'Test'})).status));
   assert.equal(store.listSessions().length,0);
   const task='Check the event-stream restart.';
-  const batch={id:randomUUID(),projectId,tools:['opendesign','impeccable'],designModel:'spark',task};
+  const batch={id:randomUUID(),projectId,tools:['opendesign','impeccable'],device:'local',task};
   assert.equal((await request('studio/runs',batch,false)).status,400);
   assert.equal((await request('studio/runs',batch)).status,409,'only added designers can participate');
   assert.equal((await request('studio/runs',{...batch,tools:['claude','opendesign'],device:'local'})).status,409);
@@ -144,11 +123,10 @@ try {
   assert.equal(git(repo,'status','--porcelain'),'');
   // Exercise the real launch route with the same disposable store and stub CLIs.
   const {studioDesigns}=await import('../src/studio_designs.js');
-  const fixture=studioDesigns({db,getProject:store.getProject,host:async()=>({level:'healthy'}),
-    generate:async()=>({css:'',html:'',checks:'No overflow'})});
-  const designId=randomUUID();
-  fixture.submit({projectId,id:designId,action:'create',engine:'spark',brief:'Review the attached design'});
-  await new Promise(resolve=>setImmediate(resolve));
+  const sample={id:'s_sample',project_id:projectId,tool:'codex',agent_profile:'impeccable',title:'Review the attached design'};
+  const fixture=studioDesigns({db,getProject:store.getProject,getSession:id=>id===sample.id?sample:null});
+  const raw='<style>body{color:teal}</style><section data-screen="start"><button data-go="end">Review</button></section><section data-screen="end"><button data-go="start">Back</button></section><checks>Check both views</checks>';
+  const {id:designId}=fixture.publish(sample.id,projectId,raw);
   const handoff={project_id:projectId,studioProject:projectId,studioDesign:designId,tool:'codex',task,autonomy:'ask',device:'local'};
   assert.equal((await request('session',handoff)).status,409);
   assert.equal((await request('studio/designs',{action:'approve',projectId,id:designId})).status,200);
@@ -180,6 +158,53 @@ try {
   assert.equal(mapped.data.flow.steps[3].state,'locked');
   assert.equal(store.listSessions().length,5);
   for(let i=0;i<150 && store.getSession(built.data.id).status==='starting';i++) await new Promise(r=>setTimeout(r,100));
+  // Exercise the installed, reviewed reference when available. This stays
+  // offline and runs in the same disposable server with mocked CLIs and tmux.
+  if(process.env.AIOS_TEST_PROFILE_SOURCE){
+    const {designerProfiles,profilePrompt}=await import('../src/designer_profiles.js');
+    const {exportExecutionState}=await import('../src/execution_state.js');
+    const {setHelpers}=await import('../src/project_helpers.js');
+    const {sessionStoragePaths}=await import('../src/session_storage.js');
+    setHelpers(projectId,{isolation:true,context_inject:true});
+    const source=await readFile(process.env.AIOS_TEST_PROFILE_SOURCE,'utf8');
+    const profiles=designerProfiles(db,{load:async()=>source});
+    const profile='hermes-claude-design';
+    await profiles.add(profile);
+    const args={project_id:projectId,device:'local',task:'Redesign New session',tool:'codex',profile,model:initial.model,autonomy:'auto',effort:'low'};
+    const created=await request('session',args);
+    assert.equal(created.status,202,JSON.stringify(created.data));
+    const sid=created.data.id;
+    for(let i=0;i<150 && store.getSession(sid).status==='starting';i++) await new Promise(r=>setTimeout(r,100));
+    const row=store.getSession(sid), paths=sessionStoragePaths(sid);
+    assert.match(sid,/^s_/);
+    assert.equal(row.tool,args.tool);
+    assert.equal(row.agent_profile,profile);
+    assert.equal(row.autonomy,'auto');
+    assert.equal(row.effort,'low');
+    assert.equal(row.title,args.task);
+    assert.equal(git(row.worktree_path,'rev-parse','HEAD'),base);
+    assert(!['error','starting'].includes(row.status),row.summary);
+    assert.equal(await readFile(join(paths.root,'agent-profile.md'),'utf8'),source);
+    const header=(await request('session/'+sid+'?surface=header')).data;
+    assert.equal(header.toolLabel,'Hermes claude-design');
+    assert.equal(header.agent_profile,profile);
+    assert.equal(header.workspace,'canvas');
+    assert(!JSON.stringify(header).includes(source.slice(0,200)));
+    assert.equal((await request('phone/home')).data.sessions.find(s=>s.id===sid).agent_profile,profile);
+    const exported=exportExecutionState(sid);
+    assert.equal(exported.tables.session_agent_profiles[0].source,source);
+    profiles.remove(profile);
+    assert.match(await profilePrompt(db,row,paths.root),/actual product in this checkout/);
+    await writeFile(join(paths.artifacts,'canvas.html'),raw);
+    const sync={action:'sync',session:sid,html:'Not a real prototype'};
+    assert.equal((await request('studio/designs',sync,false)).status,400);
+    assert.equal((await request('studio/designs',sync)).data.changed,true);
+    assert.equal((await request('studio/designs',sync)).data.changed,false);
+    const canvas=(await request('studio/designs?session='+sid)).data;
+    assert.equal(canvas.design.skill,'claude-design');
+    assert.equal(canvas.design.brief,args.task);
+    console.log('Verified profile, normal HTTP launch, real Git branch, device export, resume instructions and canvas import passed');
+  }
   console.log('studio_api: 3 isolated checkouts, one base, explicit permissions, scoped diff, replay and no real agents passed');
 } finally { db?.close(); await rm(dir,{force:true,recursive:true}); }
 process.exit(0);

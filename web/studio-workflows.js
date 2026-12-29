@@ -84,7 +84,7 @@ const sample={
 };
 export function mountWorkflows(root,{signal,params,project,device,catalog,sessions,launch}) {
   root.innerHTML=`<div class="wf-header"><select data-flow-list aria-label="Workflow"></select>
-    <span data-progress></span><button data-create>${icon('plus')}New workflow</button></div>
+    <span data-progress></span><button data-canvases title="Saved canvases" aria-label="Saved canvases">${icon('design')}<span>Canvases</span></button><button data-create>${icon('plus')}New workflow</button></div>
     <div data-wf-error role="alert"></div>
     <section class="wf-board" hidden>
       <div class="wf-stage">
@@ -106,6 +106,17 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
   const setError=e=>{error.textContent=e?.message || '';};
   const url=(endpoint,query={})=>'api/studio/'+endpoint+'?'+new URLSearchParams({project:projectId,...query});
   const isSample=()=>flow===sample;
+  q('[data-canvases]').onclick=async()=>{
+    const {q:find,dialog}=studioDialog(root,'Saved canvases','<div class="dd-links" data-saved>Loading…</div>');
+    try{
+      const {canvases}=await api(url('designs',{saved:'1'}),{signal});
+      if(!dialog.open || signal.aborted)return;
+      find('[data-saved]').innerHTML=canvases.map(d=>{
+        const href=d.id?designURL(d):'studio?'+new URLSearchParams({canvas:d.root});
+        return `<a href="${esc(href)}">${esc(d.title || d.brief || 'Untitled canvas')} <small>${d.version?'v'+d.version:'Draft'}${d.approvedAt?' · Approved':''} ↗</small></a>`;
+      }).join('') || 'No saved canvases in this project.';
+    }catch(e){find('[data-saved]').textContent=e.message;}
+  };
   const design=()=>api(url('designs',{id:flow.designId}),{signal}).then(d=>d.design);
   const current=()=>pick(flow,selected);
 
@@ -221,10 +232,8 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
         if(d.design?.id!==focusDesign)throw Error('Reopen this version in its original project.');
         d.versions.unshift({...d.design,title:d.design.brief.slice(0,80)});
       }
-      // A canvas enters a workflow as one selected design version. Only
-      // coding runs can be imported directly as a set of worktree steps.
       editWorkflow(root,{catalog:catalog(),sessions:sessions(),versions:d.versions,
-        runs:r.runs.filter(x=>x.projectId===projectId && x.lanes.every(l=>l.tool!=='designer')),
+        runs:r.runs.filter(x=>x.projectId===projectId && x.lanes.every(l=>!l.archived)),
         focusDesign,focusRun,save});
     } catch(e){if(valid(token))setError(e);}
   }
@@ -331,7 +340,7 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
         ${canReturn?'<button data-act="return">Send back</button>':''}
         ${canDraft && canDeliver?'<button data-act="deliver">Submit revision</button>':''}
         ${ss && s.state!=='question'?`<a href="${href(s)}">Open session ${icon('session')}</a>`:''}
-        ${source?`<button data-act="designer">${s.feedback?'Revise in session':'Open design session'} ${icon('session')}</button>`:''}
+        ${source?`<button data-act="designer">${s.feedback?'Revise in session':'Open canvas'} ${icon('session')}</button>`:''}
       </div>
       ${ss?`<small>${esc(ss.id)} ${esc(ss.branch || '')}</small>`:''}
       ${s.needs.length?`<section><h3>Inputs · ${s.needs.length-s.waiting.length}/${s.needs.length}</h3>${s.needs.map(k=>{

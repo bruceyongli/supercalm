@@ -7,7 +7,7 @@ import { route, json } from './server.js';
 import { db } from './store.js';
 import { mergedProjectNames } from './project_links.js';
 import { bus } from './bus.js';
-import { designerSessions } from './design_threads.js';
+import { designerById } from '../web/design-identity.js';
 import { questionProjection } from './codex_question.js';
 import { providerIssue } from './provider_status.js';
 import {
@@ -145,7 +145,7 @@ route('GET', '/api/phone/home', async (req, res) => {
       SELECT s.parent_session_id FROM sessions s JOIN visible v ON s.id = v.id
       WHERE s.parent_session_id IS NOT NULL
     )
-    SELECT s.id, s.project_id, s.parent_session_id, s.execution_node, s.title, s.tool, s.model, s.effort, s.status, s.status_reason, s.category, s.stage, s.summary, s.question, s.structured_question, s.provider_issue, s.last_activity, s.started_at, s.revision, p.name AS project
+    SELECT s.id, s.project_id, s.parent_session_id, s.execution_node, s.title, s.tool, s.agent_profile, s.model, s.effort, s.status, s.status_reason, s.category, s.stage, s.summary, s.question, s.structured_question, s.provider_issue, s.last_activity, s.started_at, s.revision, p.name AS project
     FROM sessions s
     LEFT JOIN projects p ON p.id = s.project_id
     WHERE s.id IN (SELECT id FROM visible)
@@ -159,6 +159,7 @@ route('GET', '/api/phone/home', async (req, res) => {
     const question = deMarkdown(s.question || s.summary || '').slice(0, 300);
     return {
       ...s,
+      ...(s.agent_profile && {toolLabel:designerById(s.agent_profile)?.label}),
       question,
       ...questionProjection(s),
       provider_issue: providerIssue(s.provider_issue),
@@ -177,5 +178,5 @@ route('GET', '/api/phone/home', async (req, res) => {
     live: sessions.filter((s) => ['starting', 'working', 'waiting'].includes(s.status)).length,
     dismissed: sessions.filter((s) => s.dismissed).length,
   };
-  return json(res, 200, { ok: true, sessions, counts, designerSessions:designerSessions(db), mergedProjectNames: mergedProjectNames() });
+  return json(res, 200, { ok: true, sessions, counts, mergedProjectNames: mergedProjectNames() });
 });

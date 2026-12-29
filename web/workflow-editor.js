@@ -3,7 +3,7 @@ import { tools } from './workflow-graph.js';
 
 export const option=(id,label,selected=false)=>`<option value="${esc(id)}" ${selected?'selected':''}>${esc(label)}</option>`;
 export function sessionOptions(sessions,tool,sid) {
-  return option('','Choose a session',!sid)+sessions.filter(s=>s.tool===tool).map(s=>
+  return option('','Choose a session',!sid)+sessions.filter(s=>(s.agent_profile || s.tool)===tool).map(s=>
     option(s.id,(s.title || s.id)+' · '+s.id,sid===s.id)).join('');
 }
 

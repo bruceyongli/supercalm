@@ -36,12 +36,15 @@ assert.equal(
 );
 
 const session = readFileSync(new URL('../web/session-composer.js', import.meta.url), 'utf8');
-for (const file of ['session.js','views/designer.js']) {
+{
+  const file='session.js';
   const source=readFileSync(new URL('../web/'+file,import.meta.url),'utf8');
   assert.match(source, /mountComposer\(\{/);
   assert.match(source, /\$\{composerMarkup\}/);
   assert.doesNotMatch(source, /id="message-box"/);
 }
+const canvas = readFileSync(new URL('../web/canvas-workspace.js',import.meta.url),'utf8');
+assert.doesNotMatch(canvas,/mountComposer|id="message-box"|session-actions-menu/);
 const styles = readFileSync(new URL('../web/styles.css', import.meta.url), 'utf8');
 assert.match(session, /installSessionViewportSync\(\{/);
 assert.doesNotMatch(session, /shell\.style\.height = Math\.round\(vv\.height\)/,

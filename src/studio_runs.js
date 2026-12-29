@@ -1,6 +1,6 @@
-// One request reserves independent sessions. Only coding lanes share a Git base.
+// One request reserves independent sessions. All lanes share a Git base.
 // A retry reads the original reservations and never starts replacement work.
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import * as store from './store.js';
 import { id as newId } from './util.js';
@@ -14,40 +14,33 @@ import { defaultBranch } from './worktrees.js';
 import { assertLiveStorage } from './live_storage.js';
 import { TOOLS } from './session_tools.js';
 import { validToolChoice } from './agent_defaults.js';
-import { designSettings } from './design_settings.js';
 import { designers, designerById, designerFor } from '../web/design-identity.js';
 
 const invalid = message => migrationError(message, 'invalid-studio-run', 400);
 export const parallelCodingTools = ['codex','claude','pi'];
 function validate(body) {
-  const { id, projectId, device, tools, task, piFull, designModel, designEffort, context, includeProject, agentSettings } = body || {};
+  const { id, projectId, device, tools, task, piFull, agentSettings } = body || {};
   if (typeof id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) throw invalid('A unique run ID is required.');
   if (typeof projectId !== 'string' || !/^p_[\w-]+$/.test(projectId)) throw invalid('Choose a project.');
   if (!Array.isArray(tools) || tools.length < 2 || tools.length > parallelCodingTools.length + designers.length ||
       tools.length !== new Set(tools).size || tools.some(t => !parallelCodingTools.includes(t) && !designerById(t))) {
     throw invalid('Choose at least two different supported agents.');
   }
-  const code = tools.some(t => parallelCodingTools.includes(t));
-  const design = tools.some(designerById);
-  if (code && (typeof device !== 'string' || !device)) throw invalid('Choose a device for coding agents.');
+  if (typeof device !== 'string' || !device) throw invalid('Choose an execution device.');
   if (typeof task !== 'string' || !task.trim() || task.length > 16000 || task.includes('\0')) throw invalid('Enter a task of up to 16,000 characters.');
-  if (code && /^\s*[-!/@]/.test(task)) throw invalid('Start with a task description, not a command or CLI flag.');
-  if (design && task.length > 3000) throw invalid('Limit the design brief to 3,000 characters.');
-  // Older clients submit one design model. New requests bind every choice
-  // to the selected agent and keep permissions out of the model payload.
+  if (/^\s*[-!/@]/.test(task)) throw invalid('Start with a task description, not a command or CLI flag.');
   if (agentSettings !== undefined) {
     if (!agentSettings || typeof agentSettings !== 'object' || Array.isArray(agentSettings) ||
-        Object.keys(agentSettings).length !== tools.length || designModel !== undefined || designEffort !== undefined ||
+        Object.keys(agentSettings).length !== tools.length ||
         tools.some(id => {
           const setting = agentSettings[id];
           return !setting || typeof setting.model !== 'string' || setting.model.length > 200 ||
             !(setting.effort === null || typeof setting.effort === 'string') ||
             Object.keys(setting).some(key => !['model','effort'].includes(key));
         })) throw invalid('Choose model and effort for each selected agent.');
-  } else if (design && typeof designModel!=='string') throw invalid('Choose a shared design model.');
+  }
   if (tools.includes('pi') && piFull !== true) throw invalid('Pi requires explicit full-tool approval for this run.');
-  return { id: id.toLowerCase(), projectId, device:code ? device : EXECUTION_NODE, tools:[...tools], task, piFull:tools.includes('pi'),
-    ...(design && {designModel,designEffort,context,includeProject}),
+  return { id: id.toLowerCase(), projectId, device, tools:[...tools], task, piFull:tools.includes('pi'),
     ...(agentSettings && {agentSettings:Object.fromEntries(tools.map(id=>{
       const {model,effort}=agentSettings[id];
       return [id,{model,effort}];
@@ -109,19 +102,18 @@ export function studioRuns({ db, getProject, getSession, devices, baseFor, dispa
       if (sid.startsWith('d_')) {
         const s = canvases?.runSession(sid,run.projectId);
         const owned = s && s.id === sid && designerFor(s.launchEngine)?.id === tool;
-        return { tool:'designer', agentId:tool, sessionId:owned ? sid : null,
+        return { tool, archived:true, sessionId:owned ? sid : null,
           error:error || (!owned ? 'Canvas unavailable. Check the original project.' : null),
-          ...(owned && { status:s.status, summary:s.summary, category:s.category, revision:s.revision,
-            designModel:s.launchModel || (s.launchEngine.endsWith('-astra') ? 'astra' : 'spark'),designEffort:s.launchEffort }) };
+          ...(owned && { status:'exited', summary:s.summary }) };
       }
       const s = getSession(sid);
-      const owned = s && s.project_id === run.projectId && s.tool === tool;
+      const owned = s && s.project_id === run.projectId && s.tool === (designerById(tool)?.runtime || tool) && (s.agent_profile || s.tool) === tool;
       return { tool, sessionId: owned ? sid : null, error: error || (!owned ? 'Session unavailable. Check the session list before starting another run.' : null),
         ...(owned ? { status: s.status, branch: s.branch || null, device: s.execution_node || run.device, model: s.model || '', summary: String(s.summary || '').slice(0, 360), provider_issue: s.provider_issue || null, revision: s.revision } : {}) };
     });
     return run;
   }
-  async function createRun(body, canvases) {
+  async function createRun(body, canvases, profiles) {
     const request = validate(body);
     const { id, projectId, device, task, tools } = request;
     const hash = createHash('sha256').update(JSON.stringify(request)).digest('hex');
@@ -133,41 +125,30 @@ export function studioRuns({ db, getProject, getSession, devices, baseFor, dispa
     if (existing) return replay(existing);
     const project = getProject(projectId);
     if (project?.lifecycle !== 'persistent') throw invalid('Select a registered permanent project.');
-    const code = tools.filter(t => parallelCodingTools.includes(t));
-    const engines = new Map(tools.filter(designerById).map(id => [id, designerById(id).engine]));
+    // Check every participant before creating the first reservation.
     const settings = new Map();
-    // Validate the entire batch before reserving or starting any participant.
-    // A replay above keeps working even after a provider leaves the catalog.
     for (const id of tools) {
-      const choice = request.agentSettings?.[id];
-      if (engines.has(id)) {
-        settings.set(id, designSettings({engine:engines.get(id),context:request.context,includeProject:request.includeProject,
-          ...(choice || {model:request.designModel,effort:request.designEffort})}));
-      } else if (choice) {
-        if (!validToolChoice(id,choice)) throw invalid('Check the model and effort for '+TOOLS[id].label+'.');
-        settings.set(id,choice);
-      }
+      const tool=designerById(id)?.runtime || id;
+      const choice=request.agentSettings?.[id];
+      if (choice && !validToolChoice(tool,choice)) throw invalid('Check the model and effort for '+TOOLS[tool].label+'.');
+      settings.set(id,{tool,...choice});
     }
-    let base = '';
-    if (code.length) {
-      const target = devices().find(d => d.id === device);
-      if (!target?.online || target.launchable === false) throw invalid('Choose an available execution device.');
-      if (checkTools) await checkTools(device, code);
-      base = await baseFor(project, device);
-      if (!commitId(base)) throw invalid('Cannot verify the shared commit.');
-      const concurrent = find.get(id);
-      if (concurrent) return replay(concurrent);
-    }
+    const target = devices().find(d => d.id === device);
+    if (!target?.online || target.launchable === false) throw invalid('Choose an available execution device.');
+    if (checkTools) await checkTools(device, [...new Set([...settings.values()].map(s=>s.tool))]);
+    const base = await baseFor(project, device);
+    if (!commitId(base)) throw invalid('Cannot verify the shared commit.');
+    const concurrent = find.get(id);
+    if (concurrent) return replay(concurrent);
     if (!sameProject(project, getProject(projectId))) throw invalid('Launch source changed. Check the project again.');
-    if (engines.size) {
-      if (!canvases) throw invalid('Design sessions require the controller.');
-      canvases.checkBatch([...engines.values()]);
+    for(const [agent,launch] of settings){
+      if(agent!==launch.tool)launch.profile=profiles.resolve(agent);
     }
     db.exec('BEGIN IMMEDIATE');
     let claim;
     try {
       claim = insert.run(id, hash, projectId, project.name, device, base, Date.now(), task.trim().split('\n')[0].slice(0, 100), task).changes;
-      if (claim) tools.forEach((tool, i) => addLane.run(id, i, tool, engines.has(tool) ? 'd_'+randomUUID() : newId('s'), 'Launch not yet confirmed. Refresh before starting another run.'));
+      if (claim) tools.forEach((tool, i) => addLane.run(id, i, tool, newId('s'), 'Launch not yet confirmed. Refresh before starting another run.'));
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     if (!claim) return replay(find.get(id));
@@ -175,15 +156,12 @@ export function studioRuns({ db, getProject, getSession, devices, baseFor, dispa
       let error = null;
       try {
         if (!sameProject(project, getProject(projectId))) throw invalid('Launch source changed.');
-        const session = engines.has(tool)
-          ? canvases.submit({ action:'open', id:sid.slice(2), projectId, brief:task, ...settings.get(tool) }).session
-          : await dispatch(device, { project, tool, task, ...settings.get(tool), autonomy: tool === 'pi' ? 'full' : 'ask', studio: { sid, base } });
+        const session = await dispatch(device, { project, task, ...settings.get(tool), autonomy: tool === 'pi' ? 'full' : 'ask', studio: { sid, base } });
         if (session?.id !== sid) throw invalid('Session identity mismatch.');
       } catch {
         // An exception after reservation is not proof of non-delivery. Keep the original link if
         // present, never log or expose a raw transport error, and never auto-retry a launch.
-        error = engines.has(tool) ? 'Could not confirm the canvas. Check the design sessions.' :
-          getSession(sid) ? 'Launch uncertain. Inspect the original session.' : 'Could not confirm launch. Check the device and project.';
+        error = getSession(sid) ? 'Launch uncertain. Inspect the original session.' : 'Could not confirm launch. Check the device and project.';
       }
       finish.run(error, id, sid);
     }));

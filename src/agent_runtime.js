@@ -11,8 +11,6 @@ import { workerRoot } from './execution_launch_home.js';
 import { EXECUTION_NODE, migrationError } from './execution_identity.js';
 import { packages, readVersion } from './execution_tools.js';
 import { probeAgent, invalidateInventory } from './studio_capabilities.js';
-import { designBrowserAvailable } from './design_probe.js';
-import { hermesPath } from './studio_hermes.js';
 import { withFileLease } from './archive_lock.js';
 
 const exec=promisify(execFile);
@@ -89,39 +87,6 @@ export async function connectCodingAgent(id,{probe=probeAgent,install=npmInstall
       if(linked && await readlink(file).catch(()=>null)===candidate)await rm(file);
       await rm(dir,{recursive:true,force:true});
       throw fail('Could not install and verify '+agent.label+'. Check npm and the device connection.');
-    }
-  });
-}
-async function checkAcp(binary){
-  await scratch(env=>exec(binary,['acp','--check'],{cwd:env.HOME,env:{...env,HERMES_HOME:env.HOME},timeout:18000,maxBuffer:65536}));
-}
-const wheel='https://files.pythonhosted.org/packages/e5/30/c85be8290e9565dc3c7a9720e93f3e59e09b1b163487be4946c3aa848f80/hermes_agent-0.19.0-py3-none-any.whl#sha256=bd0bac012aee38a60894781f4597dc29ee7bedb3448540249921f10d3bef327f';
-export async function connectDesignerRuntime(authorize) {
-  if(!await designBrowserAvailable())throw fail('Canvas needs Google Chrome on the controller. Check AIOS_CHROME.');
-  const binary=await hermesPath();
-  if(binary){
-    try {await checkAcp(binary);return {installed:false};}
-    catch {throw fail('Hermes was found but its ACP check failed. Check the Hermes ACP component.');}
-  }
-  await authorize();
-  await installArea();
-  return withFileLease(join(root,'hermes.lock'),()=>fail('Another Hermes installation is running.'),async()=>{
-    if(await hermesPath())throw fail('Hermes changed during setup. Retry to verify it.');
-    const dir=join(root,'hermes');
-    await mkdir(dir,{mode:0o700});
-    try {
-      await scratch(async env=>{
-        const options={cwd:env.HOME,timeout:300000,env:{...env,PATH:path+':'+join(homedir(),'.local/bin'),UV_PYTHON_INSTALL_DIR:join(root,'python'),UV_NO_CONFIG:'1',UV_NO_CACHE:'1'}};
-        await exec('uv',['venv','--python','3.12',dir],options);
-        await exec('uv',['pip','install','--python',join(dir,'bin/python'),'hermes-agent[acp] @ '+wheel],options);
-      });
-      const file=join(dir,'bin/hermes');
-      if(await hermesPath()!==file)throw Error();
-      await checkAcp(file);
-      return {installed:true};
-    } catch {
-      await rm(dir,{force:true,recursive:true});
-      throw fail('Could not prepare Hermes ACP. Check uv and access to Python packages on the controller.');
     }
   });
 }

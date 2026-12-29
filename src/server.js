@@ -4,8 +4,6 @@ import { compressHttpBody } from './http_compression.js';
 import { readFile, readdir } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { PORT, HOST, WEB_DIR, DATA_DIR, VERSION, releaseChannel, COMMIT_SHA, BOOT_ID, DEFAULT_AUTONOMY, AUTONOMY_LEVELS } from './config.js';
-import { designModels } from './design_settings.js';
-import { launchDesigners } from './designer_profiles.js';
 import { launchTools } from './agent_defaults.js';
 import { bus } from './bus.js';
 import * as store from './store.js';
@@ -214,7 +212,6 @@ function broadcast(type, data = {}) {
 bus.on('changed', () => broadcast('changed'));
 bus.on('event', (e) => broadcast('event', e));
 bus.on('session-status', (e) => broadcast('session-status', e));
-bus.on('designer-status', (e) => broadcast('designer-status', e));
 
 // ---------------------------------------------------------------------------
 // state snapshot
@@ -313,7 +310,6 @@ route('GET', '/api/launch-options', (req, res) => json(res, 200, {
   executionDevices: executionDeviceList(),
   projects: organizedProjects(),
   tools: launchTools(store.db),
-  designers: launchDesigners(store.db), designModels: designModels(),
   defaults: { autonomy: DEFAULT_AUTONOMY },
   autonomyLevels: AUTONOMY_LEVELS,
 }));

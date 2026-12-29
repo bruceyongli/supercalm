@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { groupedModelOptions, modelOptionLabel, canvasAgent, compactModelLabel } from '../web/model-select.js';
+import { groupedModelOptions, modelOptionLabel, compactModelLabel } from '../web/model-select.js';
 
 const models = [
   {
@@ -71,13 +71,10 @@ for (const file of pickerFiles) {
   assert.match(source, /groupedModelOptions/, `${file} uses the shared categorized model renderer`);
 }
 
-for (const file of ['shell','views/designer','agent-setup','run-picker']) {
+for (const file of ['shell','agent-setup','run-picker']) {
   const source=readFileSync(new URL('../web/'+file+'.js',import.meta.url),'utf8');
   assert.match(source,/modelPicker\(/,file+' uses the shared launch controls');
 }
 assert.equal(compactModelLabel(models[0]),'GPT-5.6 Sol');
 assert.equal(compactModelLabel(null,'Codex / Test (vision)'),'Test');
-const tool=canvasAgent({model:'astra',effort:'high'},[{id:'astra',modelLabel:'GPT-6.3 Astra',efforts:['high','medium'],defaultEffort:'medium'}]);
-assert.equal(tool.modelLabel,'GPT-6.3 Astra');
-assert.equal(tool.defaultEffort,'high');
 console.log('model_select.test ok');

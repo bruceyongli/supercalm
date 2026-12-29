@@ -46,14 +46,14 @@ function frameFor(box,d,editor=false) {
   return frame;
 }
 
-export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flows,versions,selectVersion,initialPhone,ask,provisional=false}) {
+export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flows,versions,selectVersion,initialPhone,ask}) {
   const q=s=>root.querySelector(s);
   const key='designer.canvas.'+d.id;
   const original=cleanPrototype(d).html;
   const template=document.createElement('template');
   let html=original;
   try {
-    const draft=!provisional && sessionStorage.getItem(key);
+    const draft=sessionStorage.getItem(key);
     if(draft)html=cleanPrototype({...d,html:draft}).html;
   } catch {}
   template.innerHTML=html;
@@ -72,8 +72,7 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
   const dirty=()=>template.innerHTML!==original;
   root.innerHTML=`
     <div class="dc-bar" role="group" aria-label="Canvas tools">
-      <select data-versions aria-label="Design history" title="Design history">${versions.map(v=>`<option value="${esc(v.id)}" ${v.id===d.id?'selected':''}>${v.provisional?'Draft':'v'+v.version}${v.approvedAt?' ✓':''}</option>`).join('')}</select>
-      ${provisional?'<span class="dc-pending" role="status">Refining draft…</span>':''}
+      <select data-versions aria-label="Design history" title="Design history">${versions.map(v=>`<option value="${esc(v.id)}" ${v.id===d.id?'selected':''}>${'v'+v.version}${v.approvedAt?' ✓':''}</option>`).join('')}</select>
       <div class="dc-mode">${tool('preview','Preview interactions','eye','Preview')}${tool('edit','Edit design','edit','Edit')}</div>
       <div class="dc-tools">
         ${d.parent?tool('compare','Compare with previous version','split','Compare'):''}
@@ -112,11 +111,6 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
     </div>`;
   const stage=q('.dc-stage'),props=q('[data-properties]');
   const pressed=(name,val)=>q('[data-'+name+']')?.setAttribute('aria-pressed',String(val));
-  if(provisional) {
-    q('.dc-mode').hidden=true;
-    q('[data-export]').hidden=true;
-    q('[data-links]').hidden=true;
-  }
   const swap=before=>{
     stage.classList.toggle('before',before);
     pressed('before',before);pressed('after',!before);
@@ -176,11 +170,11 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
   function paint() {
     const changed=dirty();
     q('[data-save]').hidden=!changed;
-    q('[data-open-review]').hidden=changed || provisional;
+    q('[data-open-review]').hidden=changed;
     q('[data-undo]').disabled=history.length<2;
     q('[data-redo]').disabled=!future.length;
     q('[data-save]').disabled=busy;
-    q('[data-edit]').disabled=provisional || compare || comparing || busy;
+    q('[data-edit]').disabled=compare || comparing || busy;
     q('[data-versions]').disabled=busy;
     q('[data-play]').disabled=editing || !ready || !edges[index]?.some(i=>i!==index);
     q('[data-prev]').disabled=!index;
@@ -239,7 +233,7 @@ export function mountCanvas(root, {design:d,signal,save,onChange,fail,review,flo
     props.hidden=true;q('[data-hint]').hidden=false;
   };
   const mode=edit=>{
-    if(provisional || edit===editing || busy || compare || comparing)return;
+    if(edit===editing || busy || compare || comparing)return;
     pause();resetSelection();editing=edit;selected=-1;
     send('mode',{edit:editing});paint();
   };

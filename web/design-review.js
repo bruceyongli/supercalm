@@ -2,7 +2,7 @@ import { api, escapeHtml as esc } from './common.js';
 import { getLaunchOptions, openLaunch } from './shell.js';
 import { navigate } from './navigation.js';
 import { cleanPrototype } from './design-canvas.js';
-import { designBrief, comparisonImage } from './design-transfer.js';
+import { designBrief } from './design-transfer.js';
 import { studioDialog, option } from './workflow-editor.js';
 import { designAuthor } from './design-identity.js';
 
@@ -12,7 +12,7 @@ export function workflowURL(f){
 
 // Handoffs always carry the reviewed immutable version and require a separate
 // launch in the normal session dialog. Opening a workflow never signs it off.
-export function designReview(root, {data,signal,mode,submit,engine,dirty}) {
+export function designReview(root, {data,signal,mode,submit,dirty}) {
   const {design:d,projectId,flows=[]}=data;
   const audit=d.audit;
   const evidence=audit?`<details class="dd-audit" ${audit.issues?'open':''}>
@@ -57,15 +57,12 @@ export function designReview(root, {data,signal,mode,submit,engine,dirty}) {
     <div class="dd-checks">${esc(d.checks)}</div>${evidence}
     <div class="dd-decision">${d.approvedAt ? `<p>Approved v${d.version}</p>
       <div class="wf-pair"><label>Run on<select data-destination></select></label>
-      <label>Coding agent<select data-developer disabled></select></label></div>
+      <label>Agent<select data-developer disabled></select></label></div>
       <button type="button" class="st-primary" data-develop disabled>Hand off…</button>` :
       `<p>Approval applies to this version only. Each workflow keeps its own review step.</p>
       <button type="button" class="st-primary" data-approve>Approve v${d.version}</button>`}</div>
-    <details data-visual ${d.reviews.length?'open':''}><summary>Compare screenshots ${d.reviews.length?'· '+d.reviews.length:''}</summary>
-      <p>Choose matching widths. Only the review text is saved.</p>
-      <label>Reference · v${d.version}<input type="file" data-reference accept="image/png,image/jpeg,image/webp"></label>
-      <label>Implementation<input type="file" data-build accept="image/png,image/jpeg,image/webp"></label>
-      <button type="button" data-review>Compare screenshots</button>
+    <details data-visual ${d.reviews.length?'open':''}><summary>Screenshot reviews</summary>
+      <p>Attach screenshots in the message box to request a comparison.</p>
       ${d.reviews.map(r=>`<p>${esc(r.review)}</p>`).join('')}
     </details>${links}`);
   const error=e=>{q('[role=alert]').textContent=e.message;};
@@ -77,10 +74,6 @@ export function designReview(root, {data,signal,mode,submit,engine,dirty}) {
     catch(e){if(!signal.aborted)error(e);}
     finally{button.disabled=false;}
   };
-  q('[data-review]').onclick=e=>act(e.currentTarget,async()=>{
-    const image=await comparisonImage(q('[data-reference]').files[0],q('[data-build]').files[0]);
-    if(dialog.open && !signal.aborted) await submit({action:'review',image,engine});
-  });
   if(!d.approvedAt){
     q('[data-approve]').onclick=e=>act(e.currentTarget,()=>submit({action:'approve',id:d.id}));
     return;
@@ -104,11 +97,10 @@ export function designReview(root, {data,signal,mode,submit,engine,dirty}) {
         const inventory=await api('api/studio/capabilities?'+new URLSearchParams({project:projectId,device:id}),{signal});
         if(!dialog.open || current!==token)return;
         if(inventory.projectId!==projectId || inventory.device!==id)throw Error('Check the selected project and device.');
-        const targets=options.tools.filter(t=>['codex','claude','pi'].includes(t.id) &&
-          inventory.agents.some(a=>a.id===t.id && a.supported && a.state==='installed'));
+        const targets=options.tools.filter(t=>inventory.agents.some(a=>a.id===t.id && a.supported && a.state==='installed'));
         agent.innerHTML=targets.map(a=>option(a.id,a.label)).join('') || option('','Unavailable');
         go.disabled=agent.disabled=!targets.length;
-        if(!targets.length)throw Error('No verified coding tools on this device.');
+        if(!targets.length)throw Error('No verified agents on this device.');
       }catch(e){if(!signal.aborted && current===token)error(e);}
     };
     void device.onchange();

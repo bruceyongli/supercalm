@@ -554,7 +554,7 @@ function renderHome() {
       <div class="strip" style="background:${bColor}"></div>
       <div class="needrow">
         <span class="badge" style="color:${bColor}">${bLabel}</span>
-        <span class="needproject">${esc(S.home?.mergedProjectNames?.[s.project_id] || s.project || s.id)} · ${esc(AGENT_LABEL[s.tool] || s.tool)}</span>
+        <span class="needproject">${esc(S.home?.mergedProjectNames?.[s.project_id] || s.project || s.id)} · ${esc(s.toolLabel || AGENT_LABEL[s.tool] || s.tool)}</span>
         ${isPlaying ? '<span class="reading-ind">▶ reading</span>' : ''}
         <span class="needtime">${ago(s.last_activity)}</span>
       </div>
@@ -718,7 +718,7 @@ function renderSession() {
       <div class="sv-titlebox">
         <div class="sv-titlerow">
           <span class="sv-name">${esc(s.title || s.id || '')}</span>
-          <span class="agchip" style="color:${chipColor(s.tool)};border-color:${chipColor(s.tool)}8c">${esc(AGENT_LABEL[s.tool] || s.tool || '')}</span>
+          <span class="agchip" style="color:${chipColor(s.tool)};border-color:${chipColor(s.tool)}8c">${esc(s.toolLabel || AGENT_LABEL[s.tool] || s.tool || '')}</span>
         </div>
         <div class="sv-sub">${esc([s.model, s.autonomy].filter(Boolean).join(' · '))}</div>
       </div>
@@ -757,7 +757,7 @@ function renderReport() {
       <button class="sq back" data-close-overlay>‹</button>
       <div class="ov-titlebox">
         <span class="ov-title">Report</span>
-        <span class="ov-sub">${esc([s.title || s.id, AGENT_LABEL[s.tool] || s.tool, hhmm(m.ts)].filter(Boolean).join(' · '))}</span>
+        <span class="ov-sub">${esc([s.title || s.id, s.toolLabel || AGENT_LABEL[s.tool] || s.tool, hhmm(m.ts)].filter(Boolean).join(' · '))}</span>
       </div>
     </div>
     <div class="scroll rp-scroll">

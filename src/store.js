@@ -194,8 +194,8 @@ export const liveSessionsForProject = (id) => _liveForProject.get(id).n;
 // ---- sessions ---------------------------------------------------------------
 const _insSession = db.prepare(
   `INSERT INTO sessions
-    (id,project_id,parent_session_id,tool,tmux,title,status,desired_status,runtime_status,runtime_boot_id,runtime_heartbeat_at,status_reason,recovery_attempts,autonomy,effort,model,fast_mode,orchestration,started_at,last_activity)
-   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    (id,project_id,parent_session_id,tool,tmux,title,status,desired_status,runtime_status,runtime_boot_id,runtime_heartbeat_at,status_reason,recovery_attempts,autonomy,effort,model,fast_mode,orchestration,started_at,last_activity,agent_profile)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 );
 const _getSession = db.prepare('SELECT * FROM sessions WHERE id = ?');
 const _getSessionByTmux = db.prepare('SELECT * FROM sessions WHERE tmux = ?');
@@ -225,8 +225,10 @@ export function createSession(s) {
     status, desiredStatus, runtimeStatus, s.runtime_boot_id ?? BOOT_ID,
     s.runtime_heartbeat_at ?? t, s.status_reason ?? 'launch', s.recovery_attempts ?? 0,
     s.autonomy ?? null, s.effort ?? null, s.model ?? null, s.fast_mode ? 1 : 0,
-    s.orchestration ?? null, t, t
+    s.orchestration ?? null, t, t, s.profile?.id ?? null
   );
+  if (s.profile) db.prepare('INSERT INTO session_agent_profiles(session_id,id,version,source) VALUES (?,?,?,?)')
+    .run(s.id,s.profile.id,s.profile.version,s.profile.source);
   return _getSession.get(s.id);
 }
 export const getSession = (id) => _getSession.get(id);

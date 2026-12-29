@@ -7,7 +7,7 @@ export const designers = [
     description:'Multi-step product flows, editing and review.'},
   {id:'impeccable', label:'Impeccable', skill:'impeccable', version:'4.13.21', engine:'impeccable',
     description:'Typography, responsive layouts and visual polish.'},
-].map(agent=>({...agent,role:'designer',workspace:'canvas'}));
+].map(agent=>({...agent,role:'designer',workspace:'canvas',runtime:'codex'}));
 
 export const designerById = id => designers.find(d => d.id === id);
 

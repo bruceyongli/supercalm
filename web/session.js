@@ -113,6 +113,7 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
       <main class="session-main">
         <div id="workspace-divider" role="separator" aria-label="Resize Story and Terminal" aria-orientation="vertical" aria-valuemin="32" aria-valuemax="68" aria-valuenow="50" tabindex="0"></div>
         <div id="term" class="term main-view-panel" data-main-panel="terminal"></div>
+        <section class="canvas-panel main-view-panel" data-main-panel="canvas" aria-label="Canvas" hidden></section>
         ${storyPanelMarkup}
         <section id="scrollback" class="scrollback-view main-view-panel" data-main-panel="scrollback" hidden aria-live="polite">
           <div class="scrollback-head">
@@ -834,14 +835,33 @@ const mainColumn = shell.querySelector('.session-main');
 let split = false;
 const divider = $('#workspace-divider');
 installDivider(divider, mainColumn, shell, _sig);
-function terminalVisible() { return activeMainView === 'terminal' || split; }
+let companion='terminal', canvas;
+function terminalVisible() { return activeMainView === 'terminal' || (split && companion==='terminal'); }
+function mountWorkspace(session) {
+  if (session.workspace!=='canvas' || companion==='canvas') return;
+  companion='canvas';
+  MAIN_VIEWS.add(companion);
+  const button=shell.querySelector('[data-story-toggle] [data-mode=terminal]');
+  button.dataset.mode=button.dataset.pane=companion;
+  button.title='View and edit the prototype';
+  button.setAttribute('aria-label','Canvas');
+  button.innerHTML=glyph('canvas')+'<span>Canvas</span>';
+  divider.setAttribute('aria-label','Resize Story and Canvas');
+  const panel=shell.querySelector('[data-main-panel=canvas]');
+  setMainView(MAIN_VIEWS.has(requestedMainView)?requestedMainView:'canvas');
+  import('./canvas-workspace.js').then(({canvasWorkspace})=>{
+    if(_sig.aborted)return;
+    canvas=canvasWorkspace(panel,{session:id,version:params.get('version'),signal:_sig,ask:insertComposerReference});
+    canvas.ready.then(()=>{if(!_sig.aborted)canvas.update(latestSessionInfo?.status);});
+  }).catch(()=>{if(!_sig.aborted)panel.textContent='Canvas could not load. Reload the session to retry.';});
+}
 function storyVisible() { return activeMainView === 'story' || split; }
 function updateSplit() {
   const stacked = mainColumn.clientWidth < 760;
   shell.classList.toggle('stacked', stacked);
   divider.setAttribute('aria-orientation', stacked ? 'horizontal' : 'vertical');
 }
-splitButton.onclick = () => setMainView(['story', 'terminal'].includes(activeMainView) ? activeMainView : 'story', !split);
+splitButton.onclick = () => setMainView(['story', companion].includes(activeMainView) ? activeMainView : 'story', !split);
 let lastPane = activeMainView === 'terminal' ? 'terminal' : 'story';
 const findButton = $('#story-find'), termFind = $('#terminal-find');
 const termQuery = termFind.querySelector('input');
@@ -961,15 +981,15 @@ splitObserver.observe(mainColumn);
 _obs.push(splitObserver);
 function setMainView(view, compare = false) {
   activeMainView = MAIN_VIEWS.has(view) ? view : 'terminal';
-  split = compare && ['story', 'terminal'].includes(activeMainView);
+  split = compare && ['story', companion].includes(activeMainView);
   lastPane = activeMainView === 'terminal' ? 'terminal' : 'story';
   closeTerminalFind();
   shell.classList.toggle('terminal-only', activeMainView === 'terminal' && !split);
   updateSplit();
   splitButton.setAttribute('aria-pressed', String(split));
-  splitButton.title = split ? 'Return to the single view' : 'Compare Story and the live terminal';
+  splitButton.title = split ? 'Return to the single view' : 'Compare Story and '+companion;
   shell.classList.toggle('story-split', split);
-  localStorage.setItem(PREF_MAIN_VIEW, activeMainView);
+  if (companion==='terminal') localStorage.setItem(PREF_MAIN_VIEW, activeMainView);
   shell.classList.toggle('conversation-mode', activeMainView === 'conversation');
   shell.classList.toggle('agent-mode', activeMainView === 'agent');
   shell.classList.toggle('scrollback-mode', activeMainView === 'scrollback');
@@ -979,7 +999,7 @@ function setMainView(view, compare = false) {
     const active = !split && b.dataset.mode === activeMainView;
     b.classList.toggle('active', active);
     b.setAttribute('aria-pressed', String(active));
-    b.classList.toggle('companion', split && !active && ['story', 'terminal'].includes(b.dataset.mode));
+    b.classList.toggle('companion', split && !active && ['story', companion].includes(b.dataset.mode));
   });
   document.querySelectorAll('[data-main-view]').forEach((b) => {
     const on = b.dataset.mainView === activeMainView;
@@ -987,8 +1007,9 @@ function setMainView(view, compare = false) {
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
   document.querySelectorAll('[data-main-panel]').forEach((p) => {
-    p.hidden = p.dataset.mainPanel !== activeMainView && !(split && ['story', 'terminal'].includes(p.dataset.mainPanel));
+    p.hidden = p.dataset.mainPanel !== activeMainView && !(split && ['story', companion].includes(p.dataset.mainPanel));
   });
+  canvas?.update(latestSessionInfo?.status);
   storyClient?.setStoryActive(storyVisible()); // restore after the panel has real geometry
   if (storyVisible()) loadStoryView();
   else if (activeMainView === 'conversation') loadTimeline();
@@ -2245,6 +2266,8 @@ function applySessionInfo(s) {
   const merged = mergeSessionPatch(latestSessionInfo, patch);
   const resumed = ['exited', 'error'].includes(latestSessionInfo?.status) && ['working', 'waiting'].includes(merged.status);
   latestSessionInfo = merged;
+  mountWorkspace(merged);
+  canvas?.update(merged.status);
   if (resumed) {
     // The previous SSE connection may still be open on the retired pane.
     terminalStream?.close();

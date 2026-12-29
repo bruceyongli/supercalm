@@ -1,3 +1,4 @@
+import { designerById } from '../web/design-identity.js';
 import { TOOLS } from './session_tools.js';
 import { modelDisplayLabel, modelSupportsFast } from './model_catalog.js';
 import { questionProjection } from './codex_question.js';
@@ -8,6 +9,7 @@ import { providerIssue } from './provider_status.js';
 export function projectSession(session, { project = null } = {}) {
   if (!session) return null;
   const tool = TOOLS[session.tool];
+  const profile = designerById(session.agent_profile);
   const model = session.model || tool?.model;
   const fastCapable = session.tool === 'codex' && modelSupportsFast(model);
   return {
@@ -18,7 +20,8 @@ export function projectSession(session, { project = null } = {}) {
     fastMode: fastCapable && !!session.fast_mode,
     fastCapable,
     project,
-    toolLabel: tool?.label || session.tool,
+    ...(profile && {workspace:profile.workspace}),
+    toolLabel: profile?.label || tool?.label || session.tool,
     toolColor: tool?.color || '#8b949e',
     modelLabel: (tool?.models || []).find((item) => item.id === session.model)?.label
       || modelDisplayLabel(session.model)
@@ -56,6 +59,7 @@ export function sessionStatusPayload(session, {
     execution_checkout: !!row.execution_checkout,
     execution_history_only: !!row.execution_history_only,
     tool: row.tool,
+    ...(row.agent_profile && {agent_profile:row.agent_profile, workspace:row.workspace}),
     toolLabel: row.toolLabel,
     toolColor: row.toolColor,
     model: row.model || null,

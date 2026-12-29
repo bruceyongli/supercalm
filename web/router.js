@@ -8,7 +8,6 @@ import { setNavigationHandler } from './navigation.js';
 
 const BASE = '/aios';                        // path prefix the app is served under
 const view = () => document.getElementById('view');
-const designer = { load: () => import('./views/designer.js'), nav: '' };
 
 // Route table: first match wins. `load` dynamic-imports the view module (code-split, cached after first
 // visit); `nav` is the sidebar item to mark active. The session route carries no active nav item.
@@ -55,11 +54,18 @@ async function render() {
     isCurrent: () => token === navToken && !initController.signal.aborted,
   };
   const rawPath = appPath();
-  const p = canonicalAppPath(rawPath);
+  let p = canonicalAppPath(rawPath);
   const canonical = canonicalAppPath(location.pathname);
   if (canonical !== location.pathname) history.replaceState(history.state, '', canonical + location.search + location.hash);
   const params = Object.fromEntries(new URLSearchParams(location.search));
-  const r = p === '/session' && params.id?.startsWith('d_') ? designer : routeFor(p);
+  // Saved prototype links from before profiles used real sessions.
+  if (p === '/session' && params.id?.startsWith('d_')) {
+    params.canvas=params.id.slice(2);
+    delete params.id;
+    p='/studio';
+    history.replaceState(history.state,'','studio?'+new URLSearchParams(params));
+  }
+  const r = routeFor(p);
   setActiveNav(r.nav);
   document.body.classList.toggle('session-page', p === '/session'); // the session view drives its own full-bleed layout
   // Same view module + only params changed (session A → session B) AND the view supports in-place update:

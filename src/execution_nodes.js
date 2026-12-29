@@ -199,6 +199,10 @@ async function performOperation(op) {
       spec = { session: { ...s, branch: git.branch }, project, tables: { messages: store.messagesFor(s.id, 1000) }, projectTables: exportExecutionProjectState(project.id),
         kind: 'launch', committedLaunch: !!git.head, git, sourcePath, artifactsPath: sessionArtifactRoot(s.id) };
     }
+    if (row.kind === 'launch' && s.agent_profile && !spec.tables.session_agent_profiles) {
+      spec.tables.session_agent_profiles = store.db.prepare('SELECT * FROM session_agent_profiles WHERE session_id=?').all(s.id);
+      if (!spec.tables.session_agent_profiles.length) throw migrationError('Missing launch profile.');
+    }
     if (studioBase) {
       if (spec.git?.head !== studioBase || !(spec.localLaunch || spec.committedLaunch)) {
         throw migrationError('Parallel launch commit changed; no alternative checkout was used.');
@@ -347,7 +351,7 @@ export async function queueExecutionLaunch(nodeId, args) {
     if (args.studio) throw migrationError('Parallel work requires a registered launch repository on this device.');
     if (args.project.execution_node !== node.id) throw migrationError('Choose this project’s owning execution device');
     const result = await nodeRequest(node, '/api/session', { method: 'POST', body: {
-      project_id: args.project.id, tool: args.tool, task: args.task, model: args.model, effort: args.effort,
+      project_id: args.project.id, tool: args.tool, profile: args.profile, task: args.task, model: args.model, effort: args.effort,
       autonomy: args.autonomy, fast_mode: args.fastMode, orchestration: args.orchestration,
       parent_session_id: args.parentSessionId, agent_name: args.agentName }, timeout: 30000 });
     await syncNode(node); return store.getSession(result.id) || result;
@@ -359,7 +363,7 @@ export async function queueExecutionLaunch(nodeId, args) {
   // Reserve the session, ownership fence and exact launch envelope together, before any worker I/O.
   store.db.exec('BEGIN IMMEDIATE');
   try {
-    store.createSession({ id: sid, project_id: args.project.id, tool: args.tool,
+    store.createSession({ id: sid, project_id: args.project.id, tool: args.tool, profile: args.profile,
       tmux: `aios-node-${sid}`, title: String(args.task || '(interactive)').slice(0, 100),
       status: 'starting', autonomy: args.autonomy, effort: args.effort, model: args.model,
       fast_mode: args.fastMode ? 1 : 0, orchestration: args.orchestration, parent_session_id: args.parentSessionId });
