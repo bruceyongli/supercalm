@@ -1,6 +1,6 @@
 {
   "name": "supercalm",
-  "version": "0.3.512",
+  "version": "0.3.513",
   "type": "module",
   "description": "Supercalm — a remote operating system to drive CLI coding agents (claude/codex/agy) on a Tailscale node, with a voice/text web console",
   "license": "MIT",
