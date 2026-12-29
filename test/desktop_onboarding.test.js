@@ -28,6 +28,7 @@ try {
     const draft='draft-'+'a'.repeat(32), project='project-'+'b'.repeat(32), row='row-'+'c'.repeat(32);
     const errors=[],calls=[];
     let registered=false,links=[],active='',rejectOnce=true,setupComplete=false,alternateLocked=true;
+    let showProject=true;
     page.setDefaultTimeout(5500);
     page.on('pageerror',e=>errors.push(e.message));
     await page.addInitScript(()=>{
@@ -62,7 +63,8 @@ try {
           if(rejectOnce){rejectOnce=false;return json({error:'Sign in and open the main window.'},409);}
           registered=true;
         }
-        const list={...base,registered,projects:[{id:project,title:'morph'}],canStart:true,currentTitle:title,
+        const list={...base,registered,projects:showProject?[{id:project,title:'morph'}]:[],canStart:true,currentTitle:title,
+          blank:active===draft?draft:undefined,
           chats:[{id:row,title:'Research notes'}],active:active===id?id:null};
         if(['register','list'].includes(action))return json(list);
         if(action==='unlink'){links=[];return json({...base,links});}
@@ -136,6 +138,17 @@ try {
     await w('[data-next]').filter({hasText:'Verify and add'}).click();
     await w('[data-new]').click();
     await w('[data-project]').selectOption(project);
+    await w('[data-retry]').click();
+    await w('[data-retry]:enabled').waitFor();
+    assert.equal(await w('[data-project]').inputValue(),project);
+    showProject=false;
+    await w('[data-retry]').click();
+    await w('[data-retry]:enabled').waitFor();
+    assert(await w('[data-next]').isDisabled(),'lost project cannot create outside the project');
+    showProject=true;
+    await w('[data-retry]').click();
+    await w('[data-retry]:enabled').waitFor();
+    assert.equal(await w('[data-project]').inputValue(),project);
     await check('create');
     await w('[data-next]').click();
     await q('.dc-room:visible [data-send]:enabled').waitFor();
@@ -144,6 +157,13 @@ try {
     assert(!JSON.stringify(calls).includes('Unsent private draft'));
     assert.deepEqual(calls.filter(b=>b.action==='new').map(b=>[b.device,b.project]),[['mac',project]]);
     assert.equal(await q('[data-desktop-link]').count(),0);
+    assert.equal(await q('[data-project-list]').inputValue(),project);
+    await page.reload();
+    await q('.dc-room:visible textarea').waitFor();
+    assert.equal(await q('[data-title]').textContent(),'New chat');
+    assert.equal(await q('[data-project-list]').inputValue(),project);
+    assert.equal(await q('.dc-room textarea').inputValue(),'','no private text on disk');
+    assert.equal(calls.filter(b=>b.action==='new').length,1,'reload must not create another chat');
     await q('[data-import-session]').click();
     await w('[data-current]').waitFor();
     await check('import');
@@ -152,10 +172,25 @@ try {
     await w('[data-progress][data-error]').waitFor();
     assert.equal(links.length,0);
     await w('[data-url] input').fill(url);
+    await w('[data-retry]').click();
+    await w('[data-retry]:enabled').waitFor();
+    assert.equal(await w('[data-url] input').inputValue(),url);
+    await w('[data-new]').click();
+    await w('[data-import]').click();
+    assert.equal(await w('[data-url] input').inputValue(),url);
     await w('[data-url] button').click();
     await q('[data-title]').filter({hasText:title}).waitFor();
     assert.equal(await q('.dc-room textarea').inputValue(),'');
     assert(page.url().includes(id));
+    await q('.dc-room textarea').fill('Keep my in-tab reply');
+    await q('[data-tab-studio=agents]').click();
+    await q('[data-desktop-badge]').filter({hasText:'Added'}).waitFor();
+    await q('[data-tab-studio=desktop]').click();
+    await q('.dc-room:visible textarea').waitFor();
+    assert.equal(await q('.dc-room textarea').inputValue(),'Keep my in-tab reply');
+    assert(!JSON.stringify(calls).includes('Keep my in-tab reply'));
+    assert(!await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]).includes('Keep my in-tab reply')));
+    await q('.dc-room textarea').fill('');
     await page.goto(home);
     await q('[data-chatgpt-list] [data-desktop-link]').filter({hasText:title}).waitFor();
     assert.equal(await q('#dk-hero-start').count(),0);

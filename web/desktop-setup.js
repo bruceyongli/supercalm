@@ -20,12 +20,21 @@ export function openDesktopSetup({mode='setup',device='',host=document.body,sign
   const q=s=>modal.querySelector(s);
   const body=q('[data-body]'),mac=q('[data-device]'),progress=q('[data-progress]'),next=q('[data-next]'),retry=q('[data-retry]');
   const ctrl=new AbortController();
+  let unlockTimer;
   let devices=[],busy=false,writing=false,opened=false,checking=false,overview;
+  // A device refresh rebuilds the form. Keep its private inputs only in
+  // this dialog, scoped to the Mac that will receive the operation.
+  const forms=new Map();
+  function formFor(device) {
+    if(!forms.has(device))forms.set(device,{project:'',url:''});
+    return forms.get(device);
+  }
   const call=(action,fields)=>desktopRequest(mac.value,action,fields,ctrl.signal);
   const live=()=>modal.open && modal.isConnected && !ctrl.signal.aborted;
   function close() {
     if(ctrl.signal.aborted)return;
     ctrl.abort();
+    clearTimeout(unlockTimer);
     modal.close();
     modal.remove();
     if(!opened)onClose?.();
@@ -72,6 +81,7 @@ export function openDesktopSetup({mode='setup',device='',host=document.body,sign
     }finally{
       busy=writing=checking=false;
       body.inert=mac.disabled=retry.disabled=next.disabled=q('[data-exit]').disabled=false;
+      if(q('[data-project]')?.value==='missing')next.disabled=true;
     }
   }
   const finish=result=>{
@@ -82,9 +92,11 @@ export function openDesktopSetup({mode='setup',device='',host=document.body,sign
     else navigate(desktopURL(result.device,result.session.id));
   };
   function ready() {
+    const form=formFor(mac.value);
     step(2);
     progress.textContent='';
     next.hidden=true;
+    next.disabled=false;
     retry.textContent='Refresh';
     const create=mode==='new';
     const importing=mode==='import';
@@ -103,10 +115,22 @@ export function openDesktopSetup({mode='setup',device='',host=document.body,sign
       }
       area.innerHTML=`<label>ChatGPT project<select data-project>${option('','Outside a project')}${projects.map(p=>option(p.id,p.title)).join('')}</select></label>
         <p>Choose a project visible in ChatGPT. You can review your first message and settings before sending.</p>`;
+      const select=q('[data-project]');
+      const missing=form.project && !projects.some(p=>p.id===form.project);
+      if(missing) {
+        const placeholder=new Option('Project unavailable — choose again', 'missing');
+        placeholder.disabled=true;
+        select.add(placeholder,0);
+        area.insertAdjacentHTML('beforeend','<small>The selected project is no longer visible. Choose a project or refresh the sidebar.</small>');
+      }
+      select.value=missing?'missing':form.project;
+      select.onchange=()=>{form.project=select.value;next.disabled=false;};
       next.hidden=false;
+      next.disabled=!!missing;
       next.textContent='Create session';
       next.onclick=()=>run('Opening an empty ChatGPT composer…',async()=>{
-        finish(await call('new',{project:q('[data-project]').value}));
+        if(select.value==='missing')throw Error('Choose a project first.');
+        finish(await call('new',{project:select.value}));
       },true);
     } else if(importing) {
       const rows=overview.chats||[];
@@ -123,7 +147,9 @@ export function openDesktopSetup({mode='setup',device='',host=document.body,sign
         id==='current'?{id,currentTitle:current}:{id})),true);
       if(current)q('[data-current]').onclick=()=>open('current');
       for(const button of area.querySelectorAll('[data-row]'))button.onclick=()=>open(button.dataset.row);
-      q('[data-url] input').oninput=()=>{progress.textContent='';};
+      const input=q('[data-url] input');
+      input.value=form.url;
+      input.oninput=()=>{form.url=input.value;progress.textContent='';};
       q('[data-url]').onsubmit=e=>{
         e.preventDefault();
         const url=q('[data-url] input').value.trim();
@@ -142,14 +168,25 @@ export function openDesktopSetup({mode='setup',device='',host=document.body,sign
     }
   }
   async function check(action='health') {
+    clearTimeout(unlockTimer);
     checking=true;
     const device=devices.find(d=>d.id===mac.value);
     if(!device?.online)return page(0,'Choose an online Mac','Select a connected device. You can pair another Mac in Settings → Execution devices.');
-    page(1,'Checking ChatGPT','Verifying the helper and the current desktop.');
-    const {health:h,registered}=await call(action==='register'?'health':action);
+    if(action!=='retryLock')page(1,'Checking ChatGPT','Verifying the helper and the current desktop.');
+    const {health:h,registered}=await call(action==='setup'?'setup':'health',{
+      wake:action==='health' && !document.hidden,lockCheck:action==='retryLock',
+    });
     if(!live())return;
     if(!h.supported)return page(0,'Choose a Mac','ChatGPT Desktop requires a Mac with a signed-in desktop.');
-    if(h.locked)return page(0,'Unlock the Mac','Unlock the selected Mac. Leave ChatGPT open, then choose Check again. Existing permissions are kept.');
+    if(h.locked){
+      const retry=()=>{
+        if(!live() || device.id!==mac.value)return;
+        if(document.hidden || busy){unlockTimer=setTimeout(retry,8000);return;}
+        void run('',()=>check('retryLock'));
+      };
+      unlockTimer=setTimeout(retry,8000);
+      return page(0,'Unlock the Mac','macOS is locked. Leave ChatGPT open. Supercalm will reconnect after you unlock this Mac.');
+    }
     if(!h.installed) {
       page(1,'Set up Supercalm Bridge','Install and sign in to ChatGPT on the selected Mac. Supercalm builds a local helper using Xcode Command Line Tools. The helper reads and controls ChatGPT with your permission.',
         'Set up on Mac',()=>run('Preparing the Mac helper…',()=>check('setup'),true));

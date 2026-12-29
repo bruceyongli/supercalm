@@ -7,6 +7,7 @@ const browser=await chromium.launch();
 try {
   for(const width of [1440,390]) {
     const page=await browser.newPage({viewport:{width,height:900}});
+    let locked=false;
     const errors=[], calls=[], id=randomUUID(), title='Project <test>';
     const session={id,title,status:'ready',observedAt:Date.now(),url:'https://chatgpt.com/c/'+id,
       revision:'a',config:{model:'6.3 Astra',effort:'Pro'},project:'Lab',canReply:true,
@@ -30,7 +31,7 @@ try {
         assert.equal(request.headers()['x-aios-desktop'],'1');
         const params=request.postDataJSON();
         calls.push(params);
-        if(params.action==='health')return route.fulfill({json:{...data,health:{installed:true,supported:true,running:true,trusted:true}}});
+        if(params.action==='health')return route.fulfill({json:{...data,health:{installed:true,supported:true,running:true,trusted:true,locked}}});
         if(params.action==='list')return route.fulfill({json:data});
         if(params.action==='import')assert.equal(params.url,session.url);
         if(params.action==='older'||params.action==='latest') {
@@ -69,6 +70,12 @@ try {
     assert.equal(await q('img').count(),0);
     assert.equal(await q('[data-turns] article').count(),2);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+    if(width===390) {
+      assert(!await q('.dc-rail').isVisible());
+      const box=await q('[data-turns]').boundingBox();
+      assert(box.y<480 && box.height>180,'The chat should fit on the first screen');
+      await q('[data-toggle-chats]').click();
+    }
     await q('[data-link] input').fill(session.url);
     await q('[data-link] button').click();
     await q('[data-history]').click();
@@ -77,6 +84,10 @@ try {
     assert.match(await q('[data-summary]').textContent(),/2 file entries/);
     await q('[data-query]').fill('report.html');
     await q('[data-only-files]').check();
+    assert.match(await q('[data-summary]').textContent(),/1 matching message · Scanned 2 messages/);
+    await q('[data-query]').fill('not present');
+    assert.match(await q('[data-summary]').textContent(),/^0 matching messages/);
+    await q('[data-query]').fill('report.html');
     await q('[data-locate]').click();
     await q('dialog').waitFor({state:'hidden'});
     await q('[data-downloads] summary').click();
@@ -100,6 +111,21 @@ try {
     assert.equal(await q('[data-state]').textContent(),'Ready');
     assert.equal(calls.filter(p=>p.action==='reply').length,1);
     assert(calls.some(p=>p.action==='import' && p.url===session.url));
+    if(width===390) {
+      await page.clock.install();
+      locked=true;
+      await q('[data-refresh]').click();
+      await q('[data-health]').filter({hasText:'Mac locked'}).waitFor();
+      assert.equal(calls.at(-1).wake,true);
+      const count=calls.length;
+      locked=false;
+      await page.clock.fastForward(8100);
+      await q('[data-health]').filter({hasText:'Connected'}).waitFor();
+      await q('[data-refresh]:enabled').waitFor();
+      assert.equal(calls[count].lockCheck,true);
+      assert(!calls[count].wake);
+      assert.deepEqual(calls.slice(count).map(c=>c.action),['health','list','read']);
+    }
     assert.deepEqual(errors,[]);
     await page.close();
     console.log('Desktop Studio · link, text escaping, model picker, download, draft, send and stop passed at',width);

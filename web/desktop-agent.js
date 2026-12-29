@@ -9,6 +9,9 @@ import {openDesktopSetup} from './desktop-setup.js';
 const option=(value,label)=>`<option value="${esc(value)}">${esc(label)}</option>`;
 const states={ready:'Ready',working:'Generating',unknown:'Status unavailable'};
 const time=value=>new Date(value).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+// In-memory only. Studio tabs remount this view, but should not discard a
+// private reply. No chat text is put in the URL or persisted in the browser.
+const drafts=new Map();
 
 export function mountDesktop(host,header,params,signal) {
   host.innerHTML=`<section class="studio st-ui sc-desktop">${header}
@@ -17,12 +20,13 @@ export function mountDesktop(host,header,params,signal) {
       <label>Mac <select data-mac aria-label="Mac"></select></label>
       <span data-health role="status">Checking devices…</span>
       <button data-setup>Connect ChatGPT</button>
-      <button data-import-session>Import session</button>
-      <button class="st-primary" data-create-session>New session</button>
+      <button data-toggle-chats aria-expanded="false" aria-controls="dc-chats">Chats</button>
+      <button data-import-session>Import<span class="dc-long">&nbsp;session</span></button>
+      <button class="st-primary" data-create-session>New<span class="dc-long">&nbsp;session</span></button>
     </div>
     <div class="dc-notice" data-notice role="alert" hidden><span></span> <button data-reopen hidden>Open on Mac</button></div>
     <div class="dc-grid">
-      <aside class="dc-rail" aria-label="ChatGPT conversations">
+      <aside class="dc-rail" id="dc-chats" aria-label="ChatGPT conversations">
         <label>ChatGPT project<select data-project-list aria-label="ChatGPT project"></select></label>
         <button data-new-chat disabled>＋ New chat</button>
         <form data-link><label>Private conversation link<input required type="url" aria-label="Conversation URL" placeholder="https://chatgpt.com/c/…" autocomplete="off"></label>
@@ -70,9 +74,16 @@ export function mountDesktop(host,header,params,signal) {
   const alive=()=>!signal.aborted && root.isConnected;
   let selected=params.chat || '', current, busy=false, timer, away=false, connected=false, available={}, menu, stale=false;
   let pendingDraft=takeDesktopDraft(params.device,selected);
-  let previous='', lastDevice='', requestEpoch=0;
-  const drafts=new Map();
+  let previous='', lastDevice='', requestEpoch=0,waitingForUnlock=false;
   const draftKey=()=>device.value+'|'+selected;
+  const toggle=q('[data-toggle-chats]');
+  const expand=on=>{
+    toggle.setAttribute('aria-expanded',String(on));
+    root.classList.toggle('dc-expanded',on);
+  };
+  toggle.onclick=()=>expand(toggle.getAttribute('aria-expanded')!=='true');
+  let chosenProject;
+  project.onchange=()=>{chosenProject=project.value;controls();};
   for(const tab of root.querySelectorAll('[data-tab-studio]')){
     const name=tab.dataset.tabStudio;
     tab.setAttribute('aria-pressed',String(name==='desktop'));
@@ -92,7 +103,7 @@ export function mountDesktop(host,header,params,signal) {
     stop.hidden=!current?.canStop || away;
     stop.disabled=locked;
     input.disabled=!current || away || !connected;
-    q('[data-new-chat]').disabled=busy || !connected || !available.canStart || !!menu;
+    q('[data-new-chat]').disabled=busy || !connected || !available.canStart || !!menu || project.value==='missing';
     q('[data-setup]').disabled=q('[data-import-session]').disabled=q('[data-create-session]').disabled=busy;
     q('[data-refresh]').disabled=busy;
     device.disabled=busy;
@@ -111,6 +122,9 @@ export function mountDesktop(host,header,params,signal) {
     if (selected!==id || lastDevice!==device.value) {
       lastDevice=device.value;
       selected=id;
+      chosenProject=undefined;
+      root.classList.remove('dc-in-chat');
+      expand(false);
       input.value=drafts.get(draftKey()) || '';
       current=null;
       catalog=null;
@@ -130,10 +144,10 @@ export function mountDesktop(host,header,params,signal) {
     history.replaceState(history.state,'',url);
   }
   function list(result) {
-    const {links:saved,active,chats,projects,canStart,currentTitle}=result;
+    const {links:saved,active,chats,canStart,currentTitle}=result;
     if(saved)available.links=saved;
-    if(chats) Object.assign(available,{chats,projects,canStart,currentTitle});
-    if(active!==undefined)available.active=active;
+    if(chats) Object.assign(available,{chats,projects:result.projects,canStart,currentTitle});
+    if(chats || active!==undefined)available.active=active;
     const links=available.links || [];
     const other=(available.chats || []).filter(c=>!links.some(l=>l.id===c.id));
     q('[data-current]').hidden=!available.currentTitle || !!available.active;
@@ -141,14 +155,20 @@ export function mountDesktop(host,header,params,signal) {
     const row=c=>`<button data-open="${esc(c.id)}" aria-pressed="${selected===c.id}" title="${esc(c.title || c.id)}"><span>${esc(c.title || c.id)}${c.project?` · ${esc(c.project)}`:''}</span>${available.active===c.id?'<small>On Mac</small>':''}</button>`;
     rail.innerHTML=`<h3>Linked chats</h3>`+(links.map(row).join('') || '<small>No linked chats on this device.</small>');
     q('[data-visible]').innerHTML=other.length?'<h3>In ChatGPT</h3>'+other.map(row).join(''):'';
-    const old=project.value;
-    const values=option('','Outside a project')+(available.projects || []).map(p=>option(p.id,p.title)).join('');
-    if (project.innerHTML!==values) {
-      project.innerHTML=values;
-      if ([...project.options].some(o=>o.value===old)) project.value=old;
-    }
+    const projects=available.projects || [];
+    const matches=projects.filter(p=>p.title===current?.project);
+    const target=chosenProject ?? (!current?.project?'':matches.length===1?matches[0].id:null);
+    const missing=target!=='' && !projects.some(p=>p.id===target);
+    const values=(missing?'<option disabled value="missing">Choose a project</option>':'')+
+      option('','Outside a project')+projects.map(p=>option(p.id,p.title)).join('');
+    if(project.innerHTML!==values)project.innerHTML=values;
+    project.value=missing?'missing':target;
   }
   function show(data) {
+    // The Mac has one active blank composer. An older blank handle is now stale.
+    for(const key of drafts.keys()) {
+      if(key.startsWith(device.value+'|draft-') && key!==device.value+'|'+data.session.id)drafts.delete(key);
+    }
     select(data.session.id);
     current=data.session;
     if(pendingDraft && params.device===device.value && params.chat===current.id && !input.value) {
@@ -160,6 +180,7 @@ export function mountDesktop(host,header,params,signal) {
     stale=false;
     list(data);
     q('[data-chat]').hidden=false;
+    root.classList.add('dc-in-chat');
     q('[data-empty]').hidden=true;
     q('[data-title]').textContent=current.title;
     q('[data-state]').textContent=states[current.status] || states.unknown;
@@ -207,9 +228,21 @@ export function mountDesktop(host,header,params,signal) {
     list({links:data.links,active:null});
     tell('This chat is not active on the Mac. Reopen it to continue.');
   }
+  function onLocked() {
+    waitingForUnlock=true;
+    connected=false;
+    stale=true;
+    q('[data-health]').textContent='Mac locked · reconnecting after unlock';
+    q('[data-health]').classList.remove('st-on');
+  }
   function schedule() {
     clearTimeout(timer);
-    if(!alive() || busy || document.querySelector('dialog.dc-connect') || !connected || !current || stale || away || menu || document.hidden)return;
+    if(!alive() || busy || document.querySelector('dialog.dc-connect') || document.hidden)return;
+    if(waitingForUnlock) {
+      timer=setTimeout(()=>perform(()=>refresh({lockCheck:true})),8000);
+      return;
+    }
+    if(!connected || !current || stale || away || menu)return;
     timer=setTimeout(async()=>{
       const epoch=++requestEpoch;
       try {
@@ -221,7 +254,8 @@ export function mountDesktop(host,header,params,signal) {
         } else show(result);
       } catch (e) {
         if(!alive() || epoch!==requestEpoch)return;
-        stale=true; tell(e.message);
+        if(e.status===423)onLocked();
+        else {stale=true; tell(e.message);}
       }
       controls(); schedule();
     },current.status==='working'?2500:6500);
@@ -230,20 +264,25 @@ export function mountDesktop(host,header,params,signal) {
     if(busy || !alive())return;
     ++requestEpoch; busy=true; clearTimeout(timer); tell(); controls();
     try { await work(); }
-    catch(e) { if(alive()){stale=true; if(!connected)q('[data-health]').textContent='Connection unavailable'; tell(e.message || 'Check the Mac, then refresh.');} }
+    catch(e) { if(alive()){
+      if(e.status===423)onLocked();
+      else {stale=true; if(!connected)q('[data-health]').textContent='Connection unavailable'; tell(e.message || 'Check the Mac, then refresh.');}
+    } }
     finally {busy=false; if(alive()){controls();schedule();}}
   }
-  async function refresh(action='health') {
+  async function refresh(fields={}) {
     menu=null; options.hidden=true;
     const health=q('[data-health]'), setup=q('[data-setup]');
     connected=false;
-    health.textContent=action==='setup'?'Preparing the Mac helper…':'Checking ChatGPT…';
-    const data=await call(action);
+    waitingForUnlock=false;
+    if(!fields.lockCheck)health.textContent='Checking ChatGPT…';
+    const data=await call('health',fields);
     list({links:data.links});
     const h=data.health;
     connected=!!(h.trusted && h.running && !h.locked);
     setup.textContent=connected || data.registered?'Connection':'Set up ChatGPT';
-    health.textContent=h.locked?'Unlock the selected Mac, then refresh.':!h.supported?'Choose a Mac running ChatGPT.':!h.installed?'Build the local helper on this Mac.':
+    if(h.locked){onLocked();return;}
+    health.textContent=!h.supported?'Choose a Mac running ChatGPT.':!h.installed?'Build the local helper on this Mac.':
       !h.trusted?'Enable Supercalm Bridge in Privacy & Security → Accessibility, then refresh.':
       !h.running?'Open ChatGPT and sign in on this Mac.':'Connected';
     health.classList.toggle('st-on',connected);
@@ -252,12 +291,13 @@ export function mountDesktop(host,header,params,signal) {
     list(overview);
     stale=false;away=false;
     if (!selected && overview.active && overview.links?.some(l=>l.id===overview.active))select(overview.active);
+    if (!selected && !overview.active && /^draft-[a-f0-9]{32}$/.test(overview.blank))select(overview.blank);
     if(selected) await read();
   }
   function changeDevice(id) {
     if(![...device.options].some(o=>o.value===id))device.add(new Option(id,id));
     device.value=id;
-    available={}; connected=false; away=false;
+    available={}; connected=false; away=false;waitingForUnlock=false;
     select('');list({}); link.value='';
   }
   device.onchange=()=>perform(async()=>{
@@ -278,6 +318,7 @@ export function mountDesktop(host,header,params,signal) {
         if(!alive())return;
         if(data.device!==device.value)changeDevice(data.device);
         connected=true;
+        waitingForUnlock=false;
         q('[data-health]').textContent='Connected';
         q('[data-health]').classList.add('st-on');
         q('[data-setup]').textContent='Connection';
@@ -288,7 +329,7 @@ export function mountDesktop(host,header,params,signal) {
   q('[data-setup]').onclick=()=>connect('setup');
   q('[data-import-session]').onclick=()=>connect('import');
   q('[data-create-session]').onclick=()=>connect('new');
-  q('[data-refresh]').onclick=()=>perform(()=>refresh());
+  q('[data-refresh]').onclick=()=>perform(()=>refresh({wake:true}));
   q('[data-link]').onsubmit=e=>{
     e.preventDefault();
     void perform(async()=>{
@@ -310,16 +351,20 @@ export function mountDesktop(host,header,params,signal) {
       return;
     }
     const {messages,reason,gaps,fileCount,pages}=catalog;
-    summary.textContent=[messages.length+' messages',fileCount+' file entries',pages+' pages',
+    let matches=0;
+    const totals=[messages.length+' messages',fileCount+' file entries',pages+' pages',
       gaps?gaps+' gaps between pages':'',reason?'Partial history · '+reason:''].filter(Boolean).join(' · ');
     results.innerHTML=messages.map((m,i)=>{
       if(filesOnly && !m.files.length)return '';
       if(term && ![m.text,...m.files.map(f=>f.name)].some(t=>t.toLowerCase().includes(term)))return '';
+      matches++;
       const files=m.files.map(f=>`<div>${f.preview?'Upload':'Output'} · ${esc(f.name)}</div>`).join('');
       return `<article><strong>${i+1} · ${m.role==='user'?'You':'ChatGPT'}</strong>${files}
         <details><summary>${esc(m.text.slice(0,100))}${m.text.length>100?'…':''}</summary><p>${esc(m.text)}</p></details>
         ${files?'<button data-locate="'+i+'">Show files in chat</button>':''}</article>`;
     }).join('') || '<small>No matches in these pages.</small>';
+    summary.textContent=(term || filesOnly?matches+' matching '+(matches===1?'message':'messages')+' · Scanned ':'')+totals;
+    results.scrollTop=0;
   }
   function walk(locate) {
     if(scanning) {cancelled=true;scan.disabled=true;return;}
@@ -397,7 +442,11 @@ export function mountDesktop(host,header,params,signal) {
       menu=null;options.hidden=true;show(data);
     });
   });
-  input.oninput=()=>{drafts.set(draftKey(),input.value);controls();};
+  input.oninput=()=>{
+    if(input.value)drafts.set(draftKey(),input.value);
+    else drafts.delete(draftKey());
+    controls();
+  };
   input.onkeydown=e=>{
     if(e.key==='Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing && !send.disabled){e.preventDefault();send.click();}
   };
@@ -412,7 +461,7 @@ export function mountDesktop(host,header,params,signal) {
     });
   };
   stop.onclick=()=>perform(async()=>show(await command('stop',{turn:current.turn})));
-  signal.addEventListener('abort',()=>{clearTimeout(timer);drafts.clear();},{once:true});
+  signal.addEventListener('abort',()=>{clearTimeout(timer);},{once:true});
   document.addEventListener('visibilitychange',schedule,{signal});
   window.addEventListener('aios:desktop-setup',schedule,{signal});
   void perform(async()=>{
@@ -427,6 +476,6 @@ export function mountDesktop(host,header,params,signal) {
     }
     if(!preferred)throw Error('Connect a Mac in Settings first.');
     device.value=preferred.id;
-    await refresh();
+    await refresh({wake:!document.hidden && !!params.device});
   });
 }

@@ -36,7 +36,7 @@ const errors = {
 
 export async function native(request) {
   if (process.platform !== 'darwin') throw issue('Select a Mac running ChatGPT.', 503);
-  if (request.op!=='health' && await locked()) throw issue(errors.locked);
+  if (request.op!=='health' && await locked()) throw issue(errors.locked,423);
   const dir = await mkdtemp(join(tmpdir(), 'sc-chat-'));
   try {
     const input = join(dir, 'request'), output = join(dir, 'result');
@@ -53,10 +53,13 @@ export async function native(request) {
   } finally { await rm(dir, {recursive:true,force:true}); }
 }
 
-export async function setup(action) {
+export async function setup(action,{wake=false,lockCheck=false}={}) {
   if (process.platform !== 'darwin') return {installed:false, supported:false};
   const installed = await exists(helper);
-  const info={supported:true,locked:await locked(),appFound:await exists('/Applications/ChatGPT.app') ||
+  const isLocked=await locked();
+  // Parked clients check the OS lock state without repeatedly starting an app.
+  if(lockCheck && isLocked)return {installed,supported:true,locked:true};
+  const info={supported:true,locked:isLocked,appFound:await exists('/Applications/ChatGPT.app') ||
     await exists(join(homedir(),'Applications','ChatGPT.app'))};
   if (action === 'setup') {
     if(info.locked)throw issue(errors.locked);
@@ -68,6 +71,12 @@ export async function setup(action) {
     await native({op:'access'});
   } else if (!installed) return {installed:false,...info};
   const health=await native({op:'health'});
+  // One short display wake on foreground entry to a paired, trusted Mac.
+  // macOS still owns login. Never type at the lock screen or change power settings.
+  if(wake && isLocked && health.trusted && health.running) {
+    await exec('/usr/bin/caffeinate',['-u','-t','1'],{timeout:2500}).catch(()=>{});
+    info.locked=await locked();
+  }
   return {...info,installed:true,...health,appFound:info.appFound || health.running};
 }
 

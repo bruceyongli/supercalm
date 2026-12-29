@@ -11,12 +11,18 @@ ChatGPT Desktop is a **General** agent for research, writing and file analysis. 
 
 The default helper lives in the selected Mac's Supercalm data directory at `desktop/Supercalm Bridge.app`. To reuse an approved build, set `AIOS_CHATGPT_HELPER` to its absolute app path in the environment of the process that owns the GUI. The **Request Accessibility** action prompts for the current helper. macOS can require approval again if you rebuild or replace it. For manual setup, run `bin/build-chatgpt-helper` in the checkout on that Mac. Keep the same `AIOS_DATA` for the service and CLI to share links, replay protection and locking.
 
+On a registered Mac, opening a device link in the foreground or refreshing the workspace can briefly wake the display if macOS reports a locked screen. macOS still controls login. While locked, the visible workspace checks for unlock every eight seconds, then reads the chat again. It never automatically resends an interrupted command.
+
 ## Start or continue a session
 
 - **Import session** in Sessions, New session or Agent Studio lets you choose **Import open chat**, select a visible sidebar conversation or paste its private `https://chatgpt.com/c/…` link. A public share link will not work. For a new URL, first show the conversation on the Mac. Supercalm verifies its identity before listing it.
 - **New session → ChatGPT Desktop** lets you choose a ChatGPT project or **Outside a project**. Choose **Create session**. Task text from New session appears as an unsent web draft. ChatGPT creates the permanent link after the first message. If confirmation fails, check the Mac before trying again.
 - Reopen a verified conversation from **Sessions**, the sidebar, the phone inbox or **Command-K**. Search by title, `@chatgpt` or `#project`. If you switched to another conversation, select **Open on Mac** to explicitly switch back. You may need to reveal the correct sidebar row or open the original conversation in ChatGPT.
 - **Linked** indicates a saved reference. **Ready** and **Generating** are recent observations from the open workspace. Only the operator can load the directory of online devices. No message bodies are copied into the shared session feed. On phones, the **ChatGPT Desktop** link opens the responsive workspace.
+
+On small screens choose **Chats** to expand the conversation list. A wizard refresh preserves the project and private URL for the same Mac. If the project disappears, choose a project again or refresh when it becomes visible. The quick new-chat selector follows the current project until you select another.
+
+An unsent reply stays in memory when switching Studio tabs. Reloading the browser clears the text. Supercalm can reconnect to the last verified empty composer if it is still open on the Mac. Each new composer has its own temporary identifier, so a previous tab cannot send into a later blank chat in the same project.
 
 ## Use a conversation
 

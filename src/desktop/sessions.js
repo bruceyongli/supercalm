@@ -13,6 +13,7 @@ export function desktopIndex(db) {
     id TEXT PRIMARY KEY, title TEXT NOT NULL, seen INTEGER, state TEXT, identity TEXT, project TEXT
   );
   CREATE TABLE IF NOT EXISTS receipts (nonce TEXT PRIMARY KEY, started INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS blank_chat (slot INTEGER PRIMARY KEY CHECK(slot=1), fingerprint TEXT, handle TEXT);
   CREATE TABLE IF NOT EXISTS connection (id INTEGER PRIMARY KEY CHECK(id=1), verified INTEGER NOT NULL);`);
   const register=db.prepare('INSERT OR REPLACE INTO connection VALUES(1,?)');
   const saved=db.prepare('SELECT 1 FROM connection WHERE id=1 UNION ALL SELECT 1 FROM links WHERE seen IS NOT NULL LIMIT 1');
@@ -24,6 +25,9 @@ export function desktopIndex(db) {
   const remove=db.prepare('DELETE FROM links WHERE id=?');
   const reserve=db.prepare('INSERT OR IGNORE INTO receipts VALUES(?,?)');
   const expire=db.prepare('DELETE FROM receipts WHERE started<?');
+  const currentBlank=db.prepare('SELECT handle FROM blank_chat WHERE slot=1 AND fingerprint=?');
+  const saveBlank=db.prepare('INSERT OR REPLACE INTO blank_chat VALUES (1,?,?)');
+  const clearBlank=db.prepare('DELETE FROM blank_chat WHERE slot=1');
   return {
     list:()=>list.all(),
     register:()=>register.run(Date.now()),
@@ -33,6 +37,9 @@ export function desktopIndex(db) {
     remove:id=>remove.run(id),
     bind:(id,identity,project)=>bind.run(JSON.stringify(identity),project || null,id),
     bindings:title=>bindings.all(title).map(b=>({...b,identity:JSON.parse(b.identity)})),
+    blank:fingerprint=>currentBlank.get(fingerprint)?.handle,
+    beginBlank:(fingerprint,handle)=>saveBlank.run(fingerprint,handle),
+    endBlank:()=>clearBlank.run(),
     claim(nonce) {
       if (typeof nonce!=='string' || !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(nonce))
         throw issue('Provide a unique request ID.',400);
@@ -60,8 +67,11 @@ function isBlank(v) {
   return !v.conflict && !v.active && !v.heading && v.composer?.enabled && !v.value && !v.send?.enabled &&
     !v.messages.length && !v.stop;
 }
-const draftId=v=>'draft-'+key([v.shot.pid,v.project?.id || 'home',v.title]);
-const matches=(v,id)=>!v.conflict && (v.active===id || (!v.active && !v.heading && id===draftId(v) && !v.messages.length));
+// Two consecutive empty chats in one project look identical in Accessibility.
+// Bind an opaque handle to the last explicit New action, never to the project alone.
+const blankFingerprint=v=>key([v.shot.pid,v.project?.id || 'home',v.title]);
+const matches=(v,id)=>!!id && !v.conflict && (v.active===id ||
+  (!v.active && !v.heading && id===v.blank && !v.messages.length));
 const validChat = id => typeof id==='string' && (chatId(chatUrl(id))===id || /^draft-[a-f\d]{32}$/.test(id));
 
 // On the unified Mac app the document URL stays app://-/index.html. Bind
@@ -108,6 +118,8 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     }
     if (!view.viewer && !view.composer && !view.stop && !view.chats.length && !view.active && !view.newChat)
       throw issue('The ChatGPT window is visible but the chat controls are unavailable. Open a chat and refresh.');
+    if(view.active || view.heading || view.messages.length)index.endBlank();
+    else view.blank=index.blank(blankFingerprint(view));
     return view;
   }
   async function until(test, failure, attempts=6) {
@@ -125,7 +137,8 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     if (!result?.ok) throw issue('The action is unconfirmed. Check the Mac.');
   }
   function catalog(v) {
-    return {links:index.list(),active:v.active, chats:v.chats.map(metadata),currentTitle:v.heading?.label,
+    return {links:index.list(),active:v.active,blank:isBlank(v)?v.blank:undefined,
+      chats:v.chats.map(metadata),currentTitle:v.heading?.label,
       projects:v.projects.map(metadata),canStart:!!v.newChat || !!v.projects.length};
   }
   function snapshot(v,id) {
@@ -286,7 +299,14 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     const {action,id}=body || {};
     if (!actions.has(action)) throw issue('Unknown desktop action.',400);
     if (action==='directory') return {registered:index.registered(),links:index.list().filter(l=>l.seen)};
-    if (action==='health' || action==='setup') return {health:await check(action),registered:index.registered(),links:index.list()};
+    if (action==='health' || action==='setup') {
+      const registered=index.registered();
+      const health=await check(action,{
+        wake:action==='health' && registered && body.wake===true && !body.lockCheck,
+        lockCheck:action==='health' && body.lockCheck===true,
+      });
+      return {health,registered,links:index.list()};
+    }
     if (action==='register') {
       const v=await inspect();
       if (v.conflict || v.viewer || !v.composer && !v.stop)
@@ -321,11 +341,15 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     let v=await inspect();
     if (action==='list') return catalog(v);
     if (action==='new') {
+      if (v.value || v.send?.enabled || v.stop || v.viewer || v.items.length)
+        throw issue('Finish the existing draft or action on the Mac before starting a chat.');
       const blank=await newChat(v,body.project);
       await sleep(350);
       v=await inspect();
-      if(!isBlank(v) || draftId(v)!==draftId(blank)) throw changed();
-      return body.text ? reply(v,draftId(v),body.text) : snapshot(v,draftId(v));
+      if(!isBlank(v) || blankFingerprint(v)!==blankFingerprint(blank)) throw changed();
+      v.blank='draft-'+key(body.requestId);
+      index.beginBlank(blankFingerprint(v),v.blank);
+      return body.text ? reply(v,v.blank,body.text) : snapshot(v,v.blank);
     }
     if (action==='open') {
       if(id==='current' && body.currentTitle && body.currentTitle!==(v.heading?.label || v.title))throw changed();
