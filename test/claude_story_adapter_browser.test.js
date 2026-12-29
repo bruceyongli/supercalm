@@ -101,7 +101,12 @@ try {
     assert.equal(await failed.locator('.story-tool-output').count(), 1, 'details follow the failed call when its description changes');
     await toggle.click();
     assert.equal(await failed.locator('.story-tool-output').count(), 0);
-    await page.getByRole('button', { name: 'Story', exact: true }).click();
+    // A click can finish before the local input handler receives the answer.
+    const [answer] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/session/s_native/input', { timeout: 5000 }),
+      page.getByRole('button', { name: 'Story', exact: true }).click(),
+    ]);
+    assert(answer.ok());
     assert.deepEqual(received, [{ handler: '/api/session/s_native/input', body: { text: 'Story', source: 'text' } }], 'native question choice reaches the shared input handler exactly once');
     await page.evaluate(() => story.refreshStory());
     assert.equal(await page.locator('[data-kind="report"] table').count(), 1, 'native end_turn report renders its actual rich content');
