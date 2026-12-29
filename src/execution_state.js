@@ -1,4 +1,4 @@
-import { db, getSession, getProject, updateSession } from './store.js';
+import { db, getSession, getProject, updateSession, touchSessionRuntime } from './store.js';
 import { attentionUnreadCount, getLatestAttentionReport } from './attention_store.js';
 import { EXECUTION_NODE, remoteSession, migrationError } from './execution_identity.js';
 import { bus } from './bus.js';
@@ -94,7 +94,19 @@ export function mirrorExecutionSnapshot(node, snapshot) {
       const existing = getSession(row.id);
       // Never steal a local session or a different worker's identity via observation.
       if (existing && existing.execution_node !== node.id) continue;
-      if (existing?.execution_revision != null && existing.execution_revision >= row.revision) continue;
+      if (existing?.execution_revision != null && existing.execution_revision >= row.revision) {
+        // Workers deliberately heartbeat without incrementing revision. Keep the
+        // actual observation time on the controller even for long-idle panes.
+        // A repeated snapshot must never refresh liveness or reopen attention.
+        if (existing.execution_revision === row.revision && row.execution_node === node.id
+            && existing.status === row.status && ['working', 'waiting', 'starting'].includes(row.status)
+            && !existing.execution_dormant && !row.execution_dormant && !existing.ended_at && !row.ended_at
+            && existing.runtime_status === 'running' && row.runtime_status === 'running' && row.runtime_boot_id
+            && Number.isSafeInteger(row.runtime_heartbeat_at) && row.runtime_heartbeat_at > (existing.runtime_heartbeat_at || 0)) {
+          touchSessionRuntime(row.id, row.runtime_boot_id, row.runtime_heartbeat_at);
+        }
+        continue;
+      }
       const patch = { ...row, execution_node: node.id, execution_revision: row.revision };
       if (existing) {
         // Once handed off, native worker revisions are authoritative on BOTH the

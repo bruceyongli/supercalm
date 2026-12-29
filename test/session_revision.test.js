@@ -53,4 +53,24 @@ const deliberatelyStopped = store.updateSession('s_revision', {
 assert.equal(deliberatelyStopped.desired_status, 'exited');
 assert.equal(deliberatelyStopped.status_reason, 'operator-stop');
 
+// The worker can keep an idle terminal alive for hours without a public change.
+const { mirrorExecutionSnapshot } = await import('../src/execution_state.js');
+const { bus } = await import('../src/bus.js');
+const node = { id: 'worker' };
+const idle = { ...second, id: 's_parked', tmux: 'parked', parent_session_id: null,
+  execution_node: node.id, execution_checkout: 1, status: 'waiting', desired_status: 'waiting', runtime_status: 'running',
+  runtime_boot_id: 'worker-boot', runtime_heartbeat_at: 100, last_activity: 50, parked: 1, revision: 10 };
+const mirror = patch => mirrorExecutionSnapshot(node, { protocol: 1, node: node.id, cursor: 0, sessions: [{ ...idle, ...patch }] });
+assert.equal(mirror({}), 1);
+const prior = store.getSession(idle.id);
+const emitted = [];
+for (const type of ['session-status', 'changed']) bus.on(type, () => emitted.push(type));
+assert.equal(mirror({ runtime_heartbeat_at: 200, last_activity: 199, title: 'must not overwrite' }), 0);
+for (const patch of [{ runtime_heartbeat_at: 150 }, { revision: 9 }, { status: 'working' }, { runtime_status: 'exited' },
+  { execution_node: 'another' }, { execution_dormant: 1 }, { ended_at: 201 }, { runtime_heartbeat_at: '999' }]) {
+  assert.equal(mirror({ runtime_heartbeat_at: 300, ...patch }), 0);
+}
+assert.deepEqual({ ...store.getSession(idle.id) }, { ...prior, runtime_heartbeat_at: 200 });
+assert.deepEqual(emitted, [], 'heartbeats never bump activity, revisions or public events');
+
 console.log('session_revision.test ok');
