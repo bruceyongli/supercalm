@@ -193,10 +193,12 @@ Story link pointed at the session artifact. Include the link in progress updates
 also describing a Finder path with arrows. For HTML reports, keep
 relative assets with the page in a dedicated subfolder and link the entry page.
 For a browser link to a session file use open=1. The raw=1 endpoint is for reading source bytes.
-For an authorized read-only Live view of an already authenticated local app, GET
-$AIOS_URL/api/session/$AIOS_SESSION_ID/live-preview for the browser sharing module and usage.
-Verify the app and its event stream first. Share only the intended tab, keep it running for the
-requested interval, and report when it stops. Never expose ports, keys or browser controls.
+When the operator wants to use a web app, serve its interactive UI on a dedicated loopback
+port, then run node "$AIOS_SHARE_APP" http://127.0.0.1:PORT/path [minutes, up to 120].
+GET $AIOS_URL/api/session/$AIOS_SESSION_ID/live-preview for the installed CLI and module.
+Share the returned /aios link and expiry. Keep the server and publisher alive. Verify real
+interactions and live data. Only the app's GET routes are shared. Never expose keys or other
+services. Use shareLivePreview only when a view-only image stream is requested.
 Use a dark background by default for reports, HTML pages and visual deliverables unless the user
 or business requirements call for another theme. Set color-scheme: dark and inline dark html/body
 backgrounds before loading assets, including during loading and overscroll. Keep text readable.

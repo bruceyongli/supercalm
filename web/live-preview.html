@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src data:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-src 'self'; img-src data:">
   <title>Live preview · SuperCalm</title>
   <style>
     :root { color-scheme:dark; background:#0a0e14; color:#dce3ea; font:14px/1.5 system-ui,sans-serif; }
@@ -28,6 +28,9 @@
     main:fullscreen #exit, main.expanded #exit { display:block; }
     img { display:block; margin:auto; width:100%; height:100%; object-fit:contain; }
     main.actual img { width:auto; height:auto; }
+    iframe { display:block; width:100%; height:100%; border:0; background:#0a0e14; }
+    body.interactive header { padding-block:4px; }
+    body.interactive button { padding-block:4px; }
     [hidden] { display:none; }
     @media (hover:hover) {
       #exit { opacity:0; transition:opacity .16s; }
@@ -41,7 +44,7 @@
 </head>
 <body>
   <header>
-    <span id="status" role="status">Connecting</span><small>View only</small>
+    <span id="status" role="status">Connecting</span><small></small>
     <nav aria-label="View options">
       <button id="size" hidden>Actual size</button>
       <button id="full" hidden>Full screen</button>

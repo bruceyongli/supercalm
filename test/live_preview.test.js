@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { createServer as unix } from 'node:net';
-import { shareLivePreview } from '../src/live_preview.js';
+import { shareLiveApp, shareLivePreview } from '../src/live_preview.js';
 
 const cwd = process.cwd(), dir = realpathSync(mkdtempSync(join(tmpdir(), 'live-')));
 const token = 'b'.repeat(64), sid = 's_private';
@@ -35,8 +35,9 @@ const listen = async server => { await once(server.listen(0,'127.0.0.1'),'listen
 let headers;
 const worker = createServer((req, res) => {
   headers = req.headers;
-  const [, , , session, id] = req.url.split('/');
-  routes[req.method](req, res, {sid:session,id});
+  const url = new URL(req.url, 'http://localhost');
+  const [, , , session, id, , scope] = url.pathname.split('/');
+  routes[req.method](req, res, {sid:session,id,scope}, url);
 });
 const port = await listen(worker);
 const proxy = createServer((req,res) => proxyNodeRequest({token,localPort:port,remotePort:port},req,res,req.url));
@@ -83,6 +84,19 @@ try {
   assert.ok((await reader.read()).done);
   assert.equal(existsSync(file),false);
   assert.equal((await open(id)).status,404);
+  view = await shareLiveApp({entry:'/app',read:async path =>
+    new Response('<script src="/ui.js"></script>' + path, {headers:{'content-type':'text/html'}})});
+  const mount = '/api/live-preview/' + sid + '/' + idOf(view) + '/app/' + 'a'.repeat(48) + '/';
+  const target = suffix => 'http://127.0.0.1:' + suffix + mount + 'app?p=1';
+  assert.equal((await fetch(target(port))).status,403);
+  const control = await open(idOf(view));
+  assert.match(new TextDecoder().decode((await control.body.getReader().read()).value),/"app":"\/app"/);
+  const responsePage = await fetch(target(relay), {headers:{cookie:'secret',authorization:'private','x-forwarded-for':'example'}});
+  assert.equal(responsePage.status,200);
+  assert.equal(responsePage.headers.get('content-encoding'),'gzip');
+  assert.ok((await responsePage.text()).includes('src="/aios' + mount + 'ui.js"></script>/app?p=1'));
+  for (const key of ['cookie','authorization','x-forwarded-for']) assert.equal(headers[key],undefined);
+  await view.close();
   let seq=0;
   view = await shareLivePreview({send:async method => method === 'Page.getFrameTree'
     ? {frameTree:{frame:{url:page.url(),id:'tab',loaderId:++seq > 2 ? 'new' : 'original'}}}

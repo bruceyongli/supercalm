@@ -122,6 +122,7 @@ export function proxyNodeRequest(node, req, res, path) {
     // headers and any request payload must stop at the controller.
     const liveView = path.startsWith('/api/live-preview/');
     const headers = { ...(liveView ? {} : req.headers), host: `127.0.0.1:${node.remotePort}`, 'x-aios-node-token': node.token };
+    if (liveView && req.method === 'GET' && /\bgzip\b/i.test(req.headers['accept-encoding'] || '')) headers['accept-encoding'] = 'gzip';
     // Rendered reports scope CSP to their browser host. File and ZIP readers
     // also need that host to distinguish this site's links from external URLs.
     // Keep the controller's Host for these GETs only. The socket still connects
@@ -131,7 +132,12 @@ export function proxyNodeRequest(node, req, res, path) {
     delete headers.connection;
     delete headers['proxy-authorization'];
     const upstream = http.request({ hostname: '127.0.0.1', port: node.localPort, method: req.method, path, headers }, incoming => {
-      res.writeHead(incoming.statusCode, incoming.headers);
+      // The controller owns the sandbox and viewer grant. A worker cannot
+      // relax either, set a browser cookie or send a navigation redirect.
+      const forward = liveView ? Object.fromEntries(['content-type', 'content-encoding', 'cache-control',
+        'x-content-type-options', 'x-accel-buffering'].filter(k => incoming.headers[k])
+        .map(k => [k, incoming.headers[k]])) : incoming.headers;
+      res.writeHead(incoming.statusCode, forward);
       incoming.on('error', () => res.destroy());
       incoming.pipe(res);
       incoming.once('end', resolve);
@@ -151,7 +157,7 @@ export function proxyNodeRequest(node, req, res, path) {
       // The remote viewer can be waiting on a transcript scan over a
       // relayed tunnel. Only extend its first-byte deadline, never replay input.
       const preview = req.method === 'GET' && /^\/api\/session\/[^/]+\/(?:file(?:\?|$)|render\/|report\.zip(?:\?|$))/.test(path);
-      timeout = setTimeout(expire, mayResume || preview ? 60000 : 15000);
+      timeout = setTimeout(expire, mayResume || preview || liveView && req.method === 'GET' ? 60000 : 15000);
     }
     upstream.once('response', () => {
       clearTimeout(timeout);

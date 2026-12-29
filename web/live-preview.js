@@ -3,13 +3,13 @@ const sid = query.get('session') || '', id = query.get('id') || '';
 const find = selector => document.querySelector(selector);
 const status = find('#status'), screen = find('main'), img = find('img'), message = find('section');
 const retry = find('#retry'), size = find('#size'), full = find('#full');
-let current;
+let current, app, loading;
 size.onclick = () => {
   size.textContent = screen.classList.toggle('actual') ? 'Fit to window' : 'Actual size';
 };
 full.onclick = async () => {
   try { await screen.requestFullscreen(); }
-  catch { if (current && !img.hidden) screen.classList.add('expanded'); }
+  catch { if (current && (app || !img.hidden)) screen.classList.add('expanded'); }
 };
 function collapse() {
   screen.classList.remove('expanded');
@@ -19,16 +19,55 @@ find('#exit').onclick = collapse;
 document.addEventListener('keydown', event => { if (event.key === 'Escape') collapse(); });
 
 function stop(label, reason, canRetry = true) {
+  clearTimeout(loading);
   current?.abort();
   current = null;
   status.classList.remove('live');
   status.textContent = label;
+  app?.remove();
+  app = null;
+  document.body.classList.remove('interactive');
+  find('small').textContent = '';
   collapse();
   img.hidden = size.hidden = full.hidden = true;
   img.removeAttribute('src');
   message.hidden = false;
   find('p').textContent = reason;
   retry.hidden = !canRetry;
+}
+
+window.addEventListener('message', event => {
+  if (!app || event.source !== app.contentWindow || event.origin !== 'null' || event.data !== 'supercalm:app-ready') return;
+  clearTimeout(loading);
+  message.hidden = true;
+  full.hidden = false;
+  status.textContent = 'Live';
+  status.classList.add('live');
+});
+
+function openApp(path, scope) {
+  if (app || !/^[a-f0-9]{48}$/.test(scope) || typeof path !== 'string' || !/^\/(?!\/)/.test(path)) throw Error();
+  const base = new URL('api/live-preview/' + sid + '/' + id + '/app/' + scope + '/', document.baseURI);
+  const target = new URL(path.slice(1), base);
+  if (!target.href.startsWith(base.href)) throw Error();
+  app = document.createElement('iframe');
+  app.title = 'Interactive session app';
+  app.setAttribute('sandbox', 'allow-scripts');
+  app.referrerPolicy = 'no-referrer';
+  app.src = target.href;
+  document.body.classList.add('interactive');
+  find('small').textContent = 'Interactive';
+  status.textContent = 'Loading';
+  find('p').textContent = 'Opening the app…';
+  const failed = () => stop('Unavailable', 'The app did not open. Check that its server is running and reconnect.');
+  loading = setTimeout(failed, 65000);
+  app.addEventListener('load', () => {
+    if (app && !message.hidden) {
+      clearTimeout(loading);
+      loading = setTimeout(failed, 1500);
+    }
+  }, {once:true});
+  screen.prepend(app);
 }
 
 async function connect() {
@@ -59,20 +98,27 @@ async function connect() {
     while (!signal.aborted) {
       const { done, value } = await reader.read();
       if (signal.aborted) return;
-      if (done) return stop('Ended', 'The session stopped sharing this tab.');
+      if (done) return stop('Ended', 'The session stopped sharing this preview.');
       const events = (pending + decoder.decode(value, {stream:true})).split('\n\n');
       pending = events.pop();
       if (pending.length > 2800000) throw Error();
       for (const event of events) {
         if (!event.startsWith('data: ') || event.length > 2800000) throw Error();
         const data = event.slice(6);
-        if (data === '=' && !img.hidden) { arm(); continue; }
+        if (data === '=' && (app || !img.hidden)) { arm(); continue; }
+        if (data.startsWith('{') && img.hidden && !app) {
+          openApp(JSON.parse(data).app, response.headers.get('x-aios-preview-scope'));
+          arm();
+          continue;
+        }
+        if (app) throw Error();
         if (!/^\/9j\/[a-zA-Z0-9+/]*={0,2}$/.test(data)) throw Error();
         const next = new Image();
         next.src = 'data:image/jpeg;base64,' + data;
         await next.decode();
         if (signal.aborted) return;
         img.src = next.src;
+        find('small').textContent = 'View only';
         img.hidden = size.hidden = false;
         message.hidden = true;
         full.hidden = false;
@@ -88,7 +134,8 @@ async function connect() {
 
 retry.onclick = connect;
 const pause = () => stop('Paused', 'Preview paused while this tab is hidden.', false);
-document.addEventListener('visibilitychange', () => document.hidden ? pause() : connect());
+// Keep app navigation, search and replay position across tab switches.
+document.addEventListener('visibilitychange', () => { if (!app) document.hidden ? pause() : connect(); });
 window.addEventListener('pagehide', pause);
 window.addEventListener('pageshow', event => { if (event.persisted) connect(); });
 connect();

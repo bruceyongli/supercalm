@@ -58,6 +58,7 @@ export function sessionStorageEnv(sessionId, local) {
     AIOS_SESSION_ARTIFACTS: paths.artifacts,
     AIOS_SCRATCH_RUN: join(ROOT, 'bin', 'scratch-run.mjs'),
     AIOS_LIVE_PREVIEW: join(ROOT, 'src', 'live_preview.js'),
+    AIOS_SHARE_APP: join(ROOT, 'bin', 'share-app.mjs'),
     AIOS_BUILD_RUN: join(ROOT, 'bin', 'build-run.mjs'),
     // Standard names cover Node, Python, shell utilities, browsers, and most test harnesses.
     // TMPDIR conventionally carries a trailing separator on macOS.

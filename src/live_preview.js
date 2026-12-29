@@ -4,23 +4,14 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, createConnection } from 'node:net';
 import { chmod, lstat } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { join } from 'node:path';
+import { previewAddress as address } from './preview_address.js';
 import { once } from 'node:events';
+export { shareLiveApp } from './live_app.js';
 
 const MAX_FRAME = 2 * 1024 * 1024;
 const validFrame = b => b.length >= 4 && b.length <= MAX_FRAME && b.readUInt16BE(0) === 0xffd8 && b.readUInt16BE(b.length - 2) === 0xffd9;
 const fail = () => Error('Live preview unavailable');
-
-function address(tmp, id) {
-  if (!isAbsolute(tmp) || !/^[a-f0-9]{12}$/.test(id)) throw fail();
-  const full = join(tmp, '.v-' + id);
-  const short = relative(process.cwd(), full);
-  const max = process.platform === 'darwin' ? 103 : 107;
-  const path = Buffer.byteLength(full) <= max ? full : short;
-  // Reject overlong socket names before Node can silently shorten them to the same address.
-  if (Buffer.byteLength(path) > max) throw Error('Preview socket path too long');
-  return path;
-}
 
 function tabReader(page, send) {
   if (page && !send) return {
