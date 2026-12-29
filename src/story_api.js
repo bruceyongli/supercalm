@@ -24,7 +24,7 @@ import { stripAnsi } from './util.js';
 import { terminalQuestionPrompt } from './detect_classify.js';
 import { refreshCodexQuestions, overlayCodexQuestions, rememberStoryQuestions } from './codex_questions.js';
 import { answerUpdate } from './codex_question.js';
-import { claudeTerminalFrame } from './claude_lifecycle.js';
+import { claudeTerminalFrame, claudeBackgroundWork, claudeServiceFooter, getClaudeLifecycle } from './claude_lifecycle.js';
 import { createStoryUpdates } from './story_updates.js';
 import { bus } from './bus.js';
 import { providerIssue } from './provider_status.js';
@@ -43,15 +43,18 @@ function cleanDetail(d) {
     .replace(/\s+/g, ' ')
     .slice(0, 60);
 }
-export function extractLiveStatus(snap) {
+export function extractLiveStatus(snap, lifecycle = null) {
   const frame = claudeTerminalFrame(snap);
+  const showCount = frame?.count > 0 && !claudeServiceFooter(claudeBackgroundWork(lifecycle), frame);
+  if (frame?.retryIn) return { verb: 'Waiting for model', detail: 'Retry in ' + frame.retryIn,
+    bg: showCount ? frame.background : null };
   // A finished reply can leave servers running. A count alone cannot prove the reply ended.
-  if (frame?.done && !frame.processing && frame.count > 0) {
+  if (frame?.done && !frame.processing && showCount) {
     return { verb: 'Background', detail: '', bg: frame.background.replace(/\s+still running$/i, ''), backgroundOnly: true };
   }
   const lines = stripAnsi(frame ? `${frame.processing ? frame.recent : ''}\n${frame.footer}` : String(snap || ''))
     .split('\n').map((l) => l.trim()).filter(Boolean).slice(-16);
-  let verb = null, detail = null, bg = frame?.count > 0 ? frame.background : null;
+  let verb = null, detail = null, bg = showCount ? frame.background : null;
   for (const l of lines.reverse()) {
     if (!verb) {
       // claude: a Capitalized gerund + a parenthetical carrying an elapsed timer and/or a token count
@@ -454,7 +457,7 @@ route('GET', '/api/session/:id/story', async (req, res, { id: sid }, url) => {
     const paneBegan = performance.now();
     let liveStatus = null;
     if (!cursor && s?.status === 'working') {
-      try { liveStatus = extractLiveStatus(await snapshot(sid, 16)); } catch {}
+      try { liveStatus = extractLiveStatus(await snapshot(sid, 16), s.tool === 'claude' ? getClaudeLifecycle(sid) : null); } catch {}
     }
     // Native transcript parsers expose structured AskUserQuestion calls, but ordinary terminal gates
     // (including Claude's initial workspace-trust screen) never enter that transcript. Project the

@@ -83,10 +83,14 @@ export function claudeBackgroundWork(state) {
 
 // A known service only accounts for a shell, never an agent, monitor or extra task.
 // Folded footers retain the hook snapshot. An explicit zero retires it.
+export function claudeServiceFooter(bg, frame) {
+  return bg.servicesOnly && frame?.count > 0 && frame.count <= bg.count && !frame.nonShell;
+}
+
 export function claudeHasBackgroundWork(bg, frame) {
   if (bg.wakeups) return true;
   if (!frame?.countKnown) return bg.work > 0;
-  return frame.count > 0 && !(bg.servicesOnly && frame.count <= bg.count && !frame.nonShell);
+  return frame.count > 0 && !claudeServiceFooter(bg, frame);
 }
 
 export function getClaudeLifecycle(id) { return states.get(id) || null; }
@@ -213,10 +217,13 @@ export function claudeTerminalFrame(screen) {
   const done = /^[\s✻✢✽✶✳✼*─━]*[A-Z][a-z]+ for \d/.test(recent);
   // Older CLI versions put the only count on the adjacent turn-end line.
   const olderCount = done ? recent.match(/\b(\d+)\s+(?:shells?|agents?|tasks?)\s+still running\b/i) : null;
-  const processing = /esc(?:ape)? to interrupt/i.test(footer)
+  // A slow request can still complete before this native countdown reaches zero.
+  // Only read the live line next to the composer, never the draft or transcript.
+  const retryIn = recent.match(/^\s*[✻✢✽✶✳✼·*]\s*Waiting for API response\s*·\s*will retry in\s+((?:\d+m\s+)?\d+s|\d+m)(?:\s*·\s*check your network)?\s*(?:│.*)?$/i)?.[1];
+  const processing = !!retryIn || /esc(?:ape)? to interrupt/i.test(footer)
     || /^[\s✻✢✽✶✳✼*]*[A-Z][a-z]+(?:…|\.\.\.)\s*\([^)]*(?:tokens?|\d+\s*[smh])[^)]*\)/.test(recent);
   const nonShell = counts.length ? counts.some(m => Number(m[1]) > 0 && !/^shell/i.test(m[2]))
     : !!olderCount && !/\bshells?\b/i.test(olderCount[0]);
-  return { body, footer, recent, processing, nonShell, count: counts.length ? count : Number(olderCount?.[1] || 0), countKnown: counts.length > 0 || !!olderCount,
+  return { body, footer, recent, processing, retryIn, nonShell, count: counts.length ? count : Number(olderCount?.[1] || 0), countKnown: counts.length > 0 || !!olderCount,
     background: counts.map(match => `${match[1]} ${match[2]}`).join(', ') || (olderCount ? olderCount[0] : ''), done };
 }

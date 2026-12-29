@@ -29,6 +29,15 @@ assert.equal(extractLiveStatus(done + footer + ' · esc to interrupt').backgroun
 assert.equal(extractLiveStatus('⏺ A quiet turn\n' + footer).backgroundOnly, undefined, 'a count alone is inconclusive');
 assert.equal(extractLiveStatus('✻ Brewing… (12s · ↓ 110 tokens)\n' + footer).verb, 'Brewing…');
 assert.equal(extractLiveStatus(done + footer.replace('2 shells', '0 shells')), null);
+const serving = { background_tasks: ['npm run dev', 'node ./server.js'].map(command => ({ type: 'shell', command })) };
+const waitLine = '✻ Waiting for API response · will retry in 4m 6s · check your network   │diff\n    ✔ Update installed · restart to apply  │\n';
+assert.deepEqual(extractLiveStatus(waitLine + footer, serving), { verb: 'Waiting for model', detail: 'Retry in 4m 6s', bg: null });
+assert.equal(extractLiveStatus(waitLine + footer).bg, '2 shells', 'unidentified background work stays visible');
+assert.equal(extractLiveStatus(done + footer, serving), null);
+assert.equal(extractLiveStatus(done + footer.replace('2 shells', '1 shell · 1 agent'), serving).backgroundOnly, true);
+assert.deepEqual(extractLiveStatus(waitLine + '✻ Brewing… (12s · ↓ 110 tokens)\n' + footer, serving),
+  { verb: 'Brewing…', detail: '12s · ↓ 110 tokens', bg: null }, 'a resumed turn clears the countdown without showing idle services');
+assert.equal(extractLiveStatus('⏺ Completed\n' + footer.replace('❯ ', '❯ ' + waitLine), serving), null);
 store.createProject({ id: 'p_story', name: 'Story isolation', path: projectPath });
 
 // Old rows need evidence too: sharing a project is not ownership of its newest transcript.
