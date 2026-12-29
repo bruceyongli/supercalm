@@ -14,7 +14,7 @@ import { defaultBranch } from './worktrees.js';
 import { assertLiveStorage } from './live_storage.js';
 import { TOOLS } from './session_tools.js';
 import { validToolChoice } from './agent_defaults.js';
-import { designers, designerById, designerFor } from '../web/design-identity.js';
+import { designers, designerById, designerFor } from '../web/agent-identity.js';
 
 const invalid = message => migrationError(message, 'invalid-studio-run', 400);
 export const parallelCodingTools = ['codex','claude','pi'];

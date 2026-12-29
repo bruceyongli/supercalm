@@ -1,4 +1,4 @@
-import { designers } from '../web/design-identity.js';
+import { designers } from '../web/agent-identity.js';
 import { codingAgents } from './agent_runtime.js';
 import { migrationError } from './execution_identity.js';
 import { fleetBody, fleetFetch, fleetOrigin } from './fleet_transport.js';
@@ -60,7 +60,10 @@ export function agentSetup({profiles,defaults,model=setupModel,connectCode,autho
     }
     if(action==='configure'||action==='reset')return defaults.configure(body);
     if(action==='remove'){
-      profiles.remove(body.id);
+      const agent=catalog.find(a=>a.id===body.id);
+      if(!agent)throw invalid('Choose an agent from the catalog.');
+      if(agent.runtime)profiles.remove(agent.id);
+      else defaults.listRuntime(agent.id,false);
       return snapshot();
     }
     if(action!=='add'||!Array.isArray(ids)||!ids.length||ids.length>catalog.length||new Set(ids).size!==ids.length)
@@ -79,6 +82,7 @@ export function agentSetup({profiles,defaults,model=setupModel,connectCode,autho
         const result=await connections.get(runtime);
         if(result.id!==runtime || !result.version)throw Error();
         if(a.runtime)await profiles.add(a.id);
+        else defaults.listRuntime(a.id,true);
         results.push({id:a.id,ok:true,version:a.runtime?a.version:result.version,installed:result.installed});
       } catch(error) {
         results.push({id:a.id,ok:false,error:error.code==='agent-setup'?error.message:'Setup failed. Check this device and retry.'});

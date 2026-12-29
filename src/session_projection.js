@@ -1,4 +1,4 @@
-import { designerById } from '../web/design-identity.js';
+import { designerById } from '../web/agent-identity.js';
 import { TOOLS } from './session_tools.js';
 import { modelDisplayLabel, modelSupportsFast } from './model_catalog.js';
 import { questionProjection } from './codex_question.js';

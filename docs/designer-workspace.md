@@ -6,7 +6,7 @@ In **New session**, choose a device, project, agent, model, autonomy and effort.
 
 Hermes claude-design, OpenDesign and Impeccable each supply reviewed design instructions to the Codex CLI. They have the same model catalog and permissions as Codex. The profile asks the agent to inspect the actual project before redesigning an existing flow. The usual project context and wiki settings apply.
 
-**Add agent** can search by role and add multiple agents. It checks the CLI on the selected device and verifies each profile. You can change the default model and effort there. Removing a profile keeps existing sessions, stored instructions and saved work intact.
+**Add agent** can search by role and add multiple agents. It checks the CLI on the selected device and verifies each profile. You can change the default model and effort there. Remove takes an agent out of New session and keeps the CLI, its settings and all existing work. Use Add agent to restore it.
 
 ## Compare approaches
 

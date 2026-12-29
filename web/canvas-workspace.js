@@ -4,7 +4,7 @@ import { api, escapeHtml as esc } from './common.js';
 import { mountCanvas } from './design-editor.js';
 import { designReview } from './design-review.js';
 import { cleanPrototype } from './design-canvas.js';
-import { designerFor } from './design-identity.js';
+import { designerFor } from './agent-identity.js';
 import { toast, openLaunch } from './shell.js';
 
 const endpoint='api/studio/designs';

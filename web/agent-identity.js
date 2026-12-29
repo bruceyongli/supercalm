@@ -9,6 +9,9 @@ export const designers = [
     description:'Typography, responsive layouts and visual polish.'},
 ].map(agent=>({...agent,role:'designer',workspace:'canvas',runtime:'codex'}));
 
+export const agentLabels = {codex:'Codex',claude:'Claude Code',pi:'Pi',agy:'Antigravity',
+  ...Object.fromEntries(designers.map(d=>[d.id,d.label]))};
+
 export const designerById = id => designers.find(d => d.id === id);
 
 export function designerFor(engine) {

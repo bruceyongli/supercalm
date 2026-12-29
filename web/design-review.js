@@ -4,7 +4,7 @@ import { navigate } from './navigation.js';
 import { cleanPrototype } from './design-canvas.js';
 import { designBrief } from './design-transfer.js';
 import { studioDialog, option } from './workflow-editor.js';
-import { designAuthor } from './design-identity.js';
+import { designAuthor } from './agent-identity.js';
 
 export function workflowURL(f){
   return 'studio?'+new URLSearchParams({project:f.projectId,flow:f.id,step:f.step});

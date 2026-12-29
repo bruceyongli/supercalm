@@ -6,7 +6,7 @@ import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { migrationError } from './execution_identity.js';
 import { applyMigrations } from './migrations.js';
-import { designerById } from '../web/design-identity.js';
+import { designerById } from '../web/agent-identity.js';
 
 const invalid = (message, status = 400) => migrationError(message, 'studio-design', status);
 const digest = text => createHash('sha256').update(text).digest('hex');

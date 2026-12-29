@@ -65,7 +65,7 @@ export function openAgentSetup({host,device,deviceLabel,tools,onTools,onChoose})
           <label>Model<select data-default-model aria-label="Default model for ${esc(a.label)}"></select></label>
           <label>Effort<select data-default-effort aria-label="Default effort for ${esc(a.label)}"></select></label>
           ${launchTool(a.id)?.configured?'<button data-reset>Reset</button>':''}
-          ${a.runtime?`<button data-remove>${confirmId===a.id?'Confirm removal':'Remove'}</button>`:''}
+          <button data-remove>${confirmId===a.id?'Confirm removal':'Remove'}</button>
         </div>`}
       </div>`;
     }).join('');
@@ -154,7 +154,7 @@ export function openAgentSetup({host,device,deviceLabel,tools,onTools,onChoose})
     });
     if(!e.target.matches('[data-remove]'))return;
     if(confirmId!==id){
-      confirmId=id;notice('Remove from New session? Existing designs, versions and the shared runtime will be kept.');draw();return;
+      confirmId=id;notice('Remove from New session? Existing sessions, saved settings and installed software will be kept.');draw();return;
     }
     run('Removing…',async()=>{
       change(await post({action:'remove',id}));

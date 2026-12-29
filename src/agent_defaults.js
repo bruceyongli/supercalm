@@ -20,7 +20,10 @@ export function agentDefaults(db) {
   if (stores.has(db)) return stores.get(db);
   applyMigrations(db,[{id:'studio.launch.preferences.v1',description:'Explicit agent choices in the session launcher',up(db){
     db.exec('CREATE TABLE studio_launch_preferences (id TEXT PRIMARY KEY, model TEXT NOT NULL, effort TEXT)');
+  }},{id:'studio.launch.hidden.v1',description:'Hide a CLI from New session without uninstalling it',up(db){
+    db.exec('CREATE TABLE studio_hidden_agents (id TEXT PRIMARY KEY)');
   }}]);
+  const hidden=db.prepare('SELECT id FROM studio_hidden_agents');
   const read=db.prepare('SELECT id,model,effort FROM studio_launch_preferences');
   const save=db.prepare('INSERT OR REPLACE INTO studio_launch_preferences(id,model,effort) VALUES(?,?,?)');
   const remove=db.prepare('DELETE FROM studio_launch_preferences WHERE id=?');
@@ -37,6 +40,11 @@ export function agentDefaults(db) {
   const service={
     tools:()=>launchTools(db),
     list:()=>read.all(),
+    hidden:()=>new Set(hidden.all().map(row=>row.id)),
+    listRuntime(id,visible){
+      if (!TOOL_IDS.includes(id)) throw migrationError('Choose an available agent.','agent-setup',400);
+      db.prepare(visible?'DELETE FROM studio_hidden_agents WHERE id=?':'INSERT OR IGNORE INTO studio_hidden_agents(id) VALUES(?)').run(id);
+    },
     configure({id,model,effort,action}){
       const profile=launchDesigners(db).find(agent=>agent.id===id);
       if (action==='reset' && (profile || TOOL_IDS.includes(id))) {
@@ -52,9 +60,12 @@ export function agentDefaults(db) {
   return service;
 }
 
-export function launchTools(db) {
-  const saved=stores.get(db)?.list() || [];
-  const agents=[...TOOL_IDS.map(id=>({id})), ...launchDesigners(db)];
+export function launchTools(db, {hidden=false}={}) {
+  const prefs=stores.get(db);
+  const excluded=prefs?.hidden() || new Set();
+  const agents=TOOL_IDS.filter(id=>excluded.has(id)===hidden).map(id=>({id}));
+  if(!hidden)agents.push(...launchDesigners(db));
+  const saved=prefs?.list() || [];
   return agents.map(agent=>{
     const id=agent.runtime || agent.id;
     const t=TOOLS[id];

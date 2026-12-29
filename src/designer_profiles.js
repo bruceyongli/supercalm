@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { designers, designerById } from '../web/design-identity.js';
+import { designers, designerById } from '../web/agent-identity.js';
 import { migrationError } from './execution_identity.js';
 import { applyMigrations } from './migrations.js';
 

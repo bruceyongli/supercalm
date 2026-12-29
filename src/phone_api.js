@@ -7,7 +7,7 @@ import { route, json } from './server.js';
 import { db } from './store.js';
 import { mergedProjectNames } from './project_links.js';
 import { bus } from './bus.js';
-import { designerById } from '../web/design-identity.js';
+import { designerById } from '../web/agent-identity.js';
 import { questionProjection } from './codex_question.js';
 import { providerIssue } from './provider_status.js';
 import {

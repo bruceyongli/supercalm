@@ -3178,7 +3178,8 @@ async function loadSettings(refresh = false) {
     if (refresh) applySessionInfo(s);
     renderSettings(s, {});
     settingsNotice('Loading model options…');
-    const meta = (await catalog)?.tools?.find(t => t.id === s.tool);
+    const options = await catalog;
+    const meta = options?.tools?.find(t => t.id === s.tool) || options?.hiddenTools?.find(t => t.id === s.tool);
     requestScope.guard(requestToken);
     if (revision !== settingsRevision) return;
     if (meta) renderSettings(s,meta);

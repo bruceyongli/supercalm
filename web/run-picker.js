@@ -1,6 +1,6 @@
 import { escapeHtml as esc } from './common.js';
 import { modelPicker } from './model-select.js';
-import { designers } from './design-identity.js';
+import { agentLabels, designerById } from './agent-identity.js';
 
 const marks = {
   codex:['Cx','#88cbed'], claude:['Cl','#f6b37b'], pi:['π','#69dfb8'], agy:['Ag','#c4a8e6'],
@@ -58,8 +58,11 @@ export function runPicker(root, update) {
   }
   function show(tools, inventory, deviceName) {
     const entries=tools.map(t=>({...t,note:reason(t,inventory)}));
+    for(const [id,label] of Object.entries(agentLabels)){
+      if(!entries.some(t=>t.id===id))entries.push({id,label,role:designerById(id)?.role,note:'Not added'});
+    }
     render('coding',entries.filter(t=>t.role!=='designer'));
-    render('design',designers.map(d=>entries.find(t=>t.id===d.id) || {...d,note:'Not added'}));
+    render('design',entries.filter(t=>t.role==='designer'));
     for(const note of all('[data-note]'))note.textContent='Separate branches'+(deviceName?' on '+deviceName:'')+'. No automatic merge.';
   }
   function sync(locked) {

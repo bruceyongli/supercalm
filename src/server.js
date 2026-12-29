@@ -310,6 +310,8 @@ route('GET', '/api/launch-options', (req, res) => json(res, 200, {
   executionDevices: executionDeviceList(),
   projects: organizedProjects(),
   tools: launchTools(store.db),
+  // Running sessions still need their model catalog after removal from the launcher.
+  hiddenTools: launchTools(store.db,{hidden:true}),
   defaults: { autonomy: DEFAULT_AUTONOMY },
   autonomyLevels: AUTONOMY_LEVELS,
 }));

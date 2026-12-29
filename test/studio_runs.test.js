@@ -7,7 +7,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { designers, designerById } from '../web/design-identity.js';
+import { designers, designerById } from '../web/agent-identity.js';
 
 const scratch = await mkdtemp(join(tmpdir(), 'studio-runs-'));
 const repo = join(scratch, 'repo');

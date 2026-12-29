@@ -62,6 +62,12 @@ try {
   assert.equal(saved.defaultEffort,'low');
   assert(saved.configured);
   assert.deepEqual(await launchTool('codex'),saved);
+  assert.equal((await request('studio/agents',{action:'remove',id:'codex'})).status,200);
+  assert.equal(await launchTool('codex'),undefined);
+  assert.deepEqual((await request('launch-options')).data.hiddenTools,[saved]);
+  const {agentDefaults}=await import('../src/agent_defaults.js');
+  agentDefaults(db).listRuntime('codex',true);
+  assert.deepEqual(await launchTool('codex'),saved);
   assert.equal((await request('studio/agents',{action:'reset',id:'codex'})).status,200);
   assert.deepEqual(await launchTool('codex'),initial);
   assert.equal((await request('studio/agents',{action:'configure',id:'pi',model:'',effort:'off'})).status,200);

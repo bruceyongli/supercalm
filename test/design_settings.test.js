@@ -4,7 +4,7 @@ import { designerProfiles, verifyProfile, launchProfile } from '../src/designer_
 import { launchTools, agentDefaults } from '../src/agent_defaults.js';
 import { projectSession, sessionStatusPayload } from '../src/session_projection.js';
 import { cleanUserText } from '../src/story.js';
-import { designers } from '../web/design-identity.js';
+import { designers } from '../web/agent-identity.js';
 
 assert.equal(cleanUserText('<aios_session_hygiene>policy</aios_session_hygiene>\n<agent_profile>guide</agent_profile>\n<project_context>fixture</project_context>\n\n---\n\nNew session'),'New session');
 const db=new DatabaseSync(':memory:');

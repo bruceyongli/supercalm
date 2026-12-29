@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { studioWorkflows } from '../src/studio_workflows.js';
 import { agentSetup } from '../src/agent_setup.js';
-import { designers } from '../web/design-identity.js';
+import { designers } from '../web/agent-identity.js';
 import { ROOT } from '../src/config.js';
 import { studioDesigns } from '../src/studio_designs.js';
 import { createWebAssets } from '../src/web_assets.js';
@@ -50,10 +50,11 @@ try {
     const actors=sessions.map(s=>({...s,revision:3,category:'review',status:'waiting'}));
     actors.push({...actors[0],id:'s_inspect',title:'Compare both designs'});
     const getSession=id=>actors.find(s=>s.id===id);
-    const registered=new Set(), prefs=new Map();
+    const registered=new Set(), hidden=new Set(), prefs=new Map();
     const profiles={added:()=>designers.filter(a=>registered.has(a.id)),add:async id=>registered.add(id),remove:id=>registered.delete(id)};
     const defaults={
-      tools:()=>[...tools,...profiles.added().map(d=>({...tools[0],...d}))].map(t=>({...t,...prefs.get(t.id)})),
+      listRuntime:(id,visible)=>visible?hidden.delete(id):hidden.add(id),
+      tools:()=>[...tools.filter(t=>!hidden.has(t.id)),...profiles.added().map(d=>({...tools[0],...d}))].map(t=>({...t,...prefs.get(t.id)})),
       configure({id,model,effort,action}){
         if(action==='reset')prefs.delete(id);
         else prefs.set(id,{model,modelLabel:tools[0].models.find(m=>m.id===model)?.label,configured:true,defaultEffort:effort});
@@ -301,6 +302,14 @@ try {
     const piSetup=pick('.agent-setup [data-id=pi]');
     assert(await piSetup.locator('[data-default-model]').isVisible());
     await piSetup.locator('[data-default-effort]').selectOption('low');
+    await piSetup.locator('[data-reset]').waitFor();
+    assert.equal(await piSetup.locator('[data-default-effort]').inputValue(),'low');
+    await piSetup.locator('[data-remove]').click();
+    await piSetup.locator('[data-remove]').click();
+    await piSetup.locator('input').waitFor();
+    assert.equal(await pick('#nl-tool [data-tool=pi]').count(),0);
+    await piSetup.locator('input').check();
+    await pick('.agent-setup [data-add]').click();
     await piSetup.locator('[data-reset]').waitFor();
     assert.equal(await piSetup.locator('[data-default-effort]').inputValue(),'low');
     await piSetup.locator('[data-reset]').click();

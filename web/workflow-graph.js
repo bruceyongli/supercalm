@@ -1,8 +1,8 @@
 import { escapeHtml as esc } from './common.js';
 import { sessionIndicator } from './session-indicator.js';
-import { designAuthor, designers } from './design-identity.js';
+import { designAuthor, agentLabels as tools } from './agent-identity.js';
 
-export const tools = {codex:'Codex',claude:'Claude Code',pi:'Pi',agy:'Antigravity',...Object.fromEntries(designers.map(d=>[d.id,d.label]))};
+export { tools };
 export const states = {
   done:'Delivered', running:'Working', question:'Needs you', blocked:'Blocked', waiting:'Awaiting handoff',
   stopped:'Stopped', ready:'Ready to start', decision:'Needs approval', locked:'Waiting', rework:'Changes needed'

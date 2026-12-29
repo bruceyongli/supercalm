@@ -1,6 +1,6 @@
 // A workflow owns its decisions and the exact outputs handed downstream.
 // Sessions keep their own lifecycle. Waiting, dismissal and exit never imply acceptance.
-import { designerById } from '../web/design-identity.js';
+import { designerById } from '../web/agent-identity.js';
 import { applyMigrations } from './migrations.js';
 import { migrationError } from './execution_identity.js';
 import { questionProjection } from './codex_question.js';

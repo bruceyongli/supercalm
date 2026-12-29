@@ -13,7 +13,7 @@ try {
   const {agentSetup}=await import('../src/agent_setup.js');
   const {designerProfiles,launchDesigners}=await import('../src/designer_profiles.js');
   const {connectCodingAgent}=await import('../src/agent_runtime.js');
-  const {designers,designerFor}=await import('../web/design-identity.js');
+  const {designers,designerFor}=await import('../web/agent-identity.js');
   const {CONTROLLER_AGENT_BIN,SESSION_TOOL_PATH}=await import('../src/session_tools.js');
   const {TOOL_PATH}=await import('../src/config.js');
   assert.equal(TOOL_PATH,process.env.AIOS_TOOL_PATH);
@@ -42,8 +42,9 @@ try {
       return {name:entry.skill,version:entry.version,source:'fixture for '+entry.id};
     },
   };
+  const listed=new Set();
   const setup=agentSetup({
-    profiles,defaults:{tools:profiles.added},model:async({task})=>task==='find'?[{id:'opendesign',operation:'connect-cli'}]:
+    profiles,defaults:{tools:profiles.added,listRuntime:(id,visible)=>visible?listed.add(id):listed.delete(id)},model:async({task})=>task==='find'?[{id:'opendesign',operation:'connect-cli'}]:
       [{id:'codex',operation:'connect-cli',command:'not allowed'}],
     device:id=>assert.equal(id,'mac'),
     authorize:async()=>calls.push('operator'),
@@ -67,6 +68,12 @@ try {
   const cli=await setup.submit({action:'add',device:'mac',ids:['pi']});
   assert.deepEqual(calls.slice(4),['operator',['mac','pi']]);
   assert.equal(cli.results[0].installed,false);
+  assert(listed.has('pi'));
+  await setup.submit({action:'remove',id:'pi'});
+  assert(!listed.has('pi'));
+  await assert.rejects(setup.submit({action:'remove',id:'constructor'}),{status:400});
+  await setup.submit({action:'add',device:'mac',ids:['pi']});
+  assert(listed.has('pi'));
   const denied=agentSetup({profiles,device:()=>{},model:assert.fail,authorize(){throw Error('Denied');},connectCode:assert.fail});
   await assert.rejects(denied.submit({action:'add',device:'mac',ids:['pi']}),/Denied/);
 
