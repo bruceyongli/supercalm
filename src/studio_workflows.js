@@ -1,5 +1,6 @@
 // A workflow owns its decisions and the exact outputs handed downstream.
 // Sessions keep their own lifecycle. Waiting, dismissal and exit never imply acceptance.
+import { editImpact, isSource, orderSteps, projectDevice } from '../web/workflow-plan.js';
 import { designerById } from '../web/agent-identity.js';
 import { applyMigrations } from './migrations.js';
 import { migrationError } from './execution_identity.js';
@@ -162,11 +163,11 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
       const owner=d && designs.owner?.(d.root);
       const source=owner && lookup(projectId,owner);
       if(source?.execution_node)devices.add(source.execution_node);
-      const target=f.device || p.launch_node || (p.execution_node!=='local' && p.execution_node);
+      const target=projectDevice(p) || f.device;
       if(!devices.size && target)devices.add(target);
       const returns=[];
       for(const event of f.history.slice().reverse()){
-        if(event.type==='return' && !returns.some(r=>r.target===event.target) &&
+        if(event.type==='return' && f.steps.some(s=>s.id===event.step) && !returns.some(r=>r.target===event.target) &&
            f.steps.some(s=>s.id===event.target && s.feedback===event.reason))
           returns.push({step:event.step,target:event.target});
       }
@@ -183,7 +184,8 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
   }
   function store(f) {
     const {id,projectId,title,rev,steps,designId,history,createdAt}=f;
-    const now=Date.now(), data=JSON.stringify({steps,designId,history:history.slice(-150),createdAt,device:f.device});
+    const now=Date.now(), data=JSON.stringify({steps,designId,history:history.slice(-150),createdAt,
+      nextIndex:f.nextIndex,device:f.device,goal:f.goal});
     if (!rev) db.prepare('INSERT INTO studio_workflows VALUES (?,?,?,1,?,?)').run(id,projectId,title,now,data);
     else if (!db.prepare('UPDATE studio_workflows SET rev=rev+1,updatedAt=?,data=? WHERE id=? AND projectId=? AND rev=?')
       .run(now,data,id,projectId,rev).changes) throw bad('Workflow changed. Refresh it first.');
@@ -198,40 +200,75 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
       throw bad('The session configuration does not match this step.');
     s.sid=sid;
   }
-  function create({id,projectId,title,designId,steps,device}) {
+  function editable({id,projectId,rev}){
+    const f=read(projectId,id);
+    if(f.rev!==rev || saving.has(id))throw bad('Workflow changed or a launch is in progress. Refresh first.');
+    return f;
+  }
+  function plan(request) {
+    const {id,projectId,title,designId,device,steps,goal}=request;
     if (!uuid(id) || !Array.isArray(steps) || !steps.length || steps.length>20) throw bad('Choose 1–20 steps and a workflow ID.',400);
-    if (find.get(id,projectId)) throw bad('This workflow already exists. Refresh to open it.');
-    const now=Date.now();
-    const f={id,projectId,title:field(title,100),designId:designId || null,steps:[],createdAt:now,history:[]};
+    const old=request.action==='edit' ? editable(request) : null;
+    if(!old && find.get(id,projectId))throw bad('This workflow already exists. Refresh to open it.');
+    const now=Date.now(), previous=new Map(old?.steps.map(s=>[s.id,s]));
+    const firstNew=old?.nextIndex ?? (old?.steps.filter(s=>!isSource(s)).length || 0);
+    const f={id,projectId,title:field(title,100),designId:designId || null,steps:[],createdAt:old?.createdAt || now,
+      rev:old?.rev,history:old?.history || [],nextIndex:firstNew,goal:field(goal,2000,true)};
     if(device)f.device=field(device,128);
-    if (designId) {
+    if (designId && designId===old?.designId)f.steps.push(...old.steps.filter(isSource));
+    else if (designId) {
       const v=version(projectId,designId);
       f.steps.push({id:'design',name:'Design',kind:'design',needs:[],completedAt:v.createdAt,output:'Prototype v'+v.version},
         {id:'approval',name:'Design review',kind:'human',needs:['design'],checks:v.checks,task:'Confirm this version before implementation.',
           ...(v.approvedAt ? {completedAt:v.approvedAt,output:'Approved v'+v.version} : {})});
     }
-    for (const [i,step] of steps.entries()) {
-      const {name,kind,tool,needs,task,checks,model,effort,sid}=step || {};
-      if (!['agent','human'].includes(kind) || !Array.isArray(needs) || new Set(needs).size!==needs.length ||
-        needs.some(n=>n==='design' || !f.steps.some(s=>s.id===n)) || (designId && !needs.length))
-        throw bad('Choose earlier steps as inputs. Design workflows require design approval.',400);
-      const s={id:'n'+i,name:field(name,50),kind,needs,task:field(task,3000),checks:field(checks,1200,true)};
-      if (kind==='agent') {
-        if (!['codex','claude','pi','agy'].includes(tool) && !designerById(tool)) throw bad('Unknown tool.',400);
+    const nodes=steps.map((step,i)=>{
+      const {name,kind,tool,needs,task,checks,model,effort,sid,point}=step || {};
+      const key=step?.id ?? (!old ? 'n'+i : '');
+      if(typeof key!=='string' || !/^n(0|[1-9]\d{0,7})$/.test(key) || (!previous.has(key) && Number(key.slice(1))<firstNew))
+        throw bad('The step ID is unavailable. Refresh first.',400);
+      if(!['agent','human'].includes(kind) || !Array.isArray(needs) || new Set(needs).size!==needs.length ||
+          needs.length>20 || (designId && !needs.length) || kind==='human' && sid)
+        throw bad('Choose valid inputs. Design workflows require approval.',400);
+      f.nextIndex=Math.max(f.nextIndex,Number(key.slice(1))+1);
+      const s={id:key,name:field(name,50),kind,needs,task:field(task,3000),checks:field(checks,1200,true)};
+      if(point){
+        if(![point.x,point.y].every(n=>Number.isInteger(n) && n>=0 && n<=12000))throw bad('Position is outside the canvas.',400);
+        s.point={x:point.x,y:point.y};
+      }
+      if(kind==='agent'){
+        if(!['codex','claude','pi','agy'].includes(tool) && !designerById(tool))throw bad('Unknown tool.',400);
         Object.assign(s,{tool,model:field(model,128,true),effort:field(effort,30,true)});
+        if(sid)s.sid=field(sid,128);
       }
-      if (sid) {
-        if (needs.length) throw bad('Link a session only after its inputs are ready.');
-        attach(f,s,sid);
+      return s;
+    });
+    let ordered;
+    try{ordered=orderSteps(nodes,!!designId);}catch(e){throw bad(e.message,400);}
+    const impact=old && editImpact(old,ordered,designId,f.goal);
+    if(impact?.completed.length && request.confirmReset!==true)throw bad('Review the completed steps that will reopen first.');
+    for(const s of ordered){
+      const prior=previous.get(s.id);
+      if(prior && !impact.changed.has(s.id)){
+        f.steps.push({...prior,name:s.name,point:s.point});
+        continue;
       }
+      if(s.sid)attach(f,s,s.sid);
       f.steps.push(s);
     }
-    f.history.push({type:'created',at:now});
+    const linked=f.steps.map(s=>s.sid).filter(Boolean);
+    if(new Set(linked).size!==linked.length)throw bad('Use each session only once in a workflow.');
+    if(old) {
+      f.history.push({type:'edit',at:now,affected:[...impact.changed],output:[
+        impact.removed.length && 'Removed '+impact.removed.map(s=>s.name).join(', '),
+        impact.completed.length && 'Reset '+impact.completed.map(s=>s.name).join(', '),
+        ...ordered.filter(s=>s.sid!==previous.get(s.id)?.sid).map(s=>s.name+' · '+(s.sid || 'New session'))
+      ].filter(Boolean).join(' · ')});
+    } else f.history.push({type:'created',at:now});
     return f;
   }
   function current({projectId,id,rev,step}) {
-    const f=read(projectId,id);
-    if (f.rev!==rev || saving.has(id)) throw bad('Workflow changed or a launch is in progress. Refresh first.');
+    const f=editable({id,projectId,rev});
     const s=f.steps.find(n=>n.id===step);
     if (!s) throw bad('Unknown workflow step.',400);
     const node=view(f).steps.find(n=>n.id===step);
@@ -292,12 +329,20 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
   }
   function write(fn) {
     db.exec('BEGIN IMMEDIATE');
-    try { const f=fn(); store(f); db.exec('COMMIT'); return f.id; }
+    try { const f=fn(); if(f)store(f); db.exec('COMMIT'); return f?.id; }
     catch (e) { db.exec('ROLLBACK'); throw e; }
   }
   function submit(req) {
     project(req?.projectId);
-    const id=write(()=>req.action==='create' ? create(req) : update(req));
+    if(req.action==='delete'){
+      write(()=>{
+        const f=editable(req);
+        unpin.run(f.id);
+        db.prepare('DELETE FROM studio_workflows WHERE id=? AND projectId=? AND rev=?').run(f.id,f.projectId,f.rev);
+      });
+      return {deleted:req.id,projectId:req.projectId};
+    }
+    const id=write(()=>['create','edit'].includes(req.action) ? plan(req) : update(req));
     return load(req.projectId,id);
   }
   function claim(projectId,body,settings) {

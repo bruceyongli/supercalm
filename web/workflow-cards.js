@@ -25,7 +25,7 @@ export function workflowCards(root,{signal,select,open,deviceName}) {
     </div>
     <div class="wf-stage"><div class="wf-scroll"><div class="wf-plane"><div class="wf-drawing"></div></div></div></div>
     <div class="wf-foot"><div class="wf-zoom">${buttons}</div><small></small>
-      <button data-activity>Activity ${icon('arrow')}</button>
+      <button data-edit-flow title="Edit workflow">Edit</button><button data-activity>Activity ${icon('arrow')}</button>
     </div>`;
     const q=s=>el.querySelector(s);
     const map=workflowMap(q('.wf-scroll'),key=>select(id,key,'step',false),key=>open(id,key),ctrl.signal);

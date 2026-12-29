@@ -7,6 +7,7 @@ import { fileReferences, isFileReference, localFilePath } from './file-reference
 import { cleanPrototype, designDocument } from './design-canvas.js';
 import { icon, owner, attention, status, stamp } from './workflow-graph.js';
 import { workflowCards, matchesFilters } from './workflow-cards.js';
+import { projectDevice, workflowDevice } from './workflow-plan.js';
 import { editWorkflow, option, sessionOptions, studioDialog } from './workflow-editor.js';
 
 const href=(s,action)=>'session?'+new URLSearchParams({id:s.sid,...(action?{inspectWork:action}:{})});
@@ -36,10 +37,10 @@ function historyEntries(f) {
   return events.sort((a,b)=>b.at-a.at);
 }
 function activity(f,e) {
-  const v={created:'Workflow created',deliver:'Handed off',return:'Sent back',approve:'Approved',launch:'Started session',link:'Linked session',unlink:'Unlinked session',replace:'New draft',prototype:'Design created',session:'Session update'};
-  const step=pick(f,e.step);
-  return `<button data-jump="${e.target || e.step || f.steps[0].id}"><small>${stamp(e.at)}</small>
-    <b>${v[e.type]}${step?' · '+esc(step.name):''}${e.target?' → '+esc(pick(f,e.target).name):''}</b>
+  const v={created:'Workflow created',edit:'Workflow edited',deliver:'Handed off',return:'Sent back',approve:'Approved',launch:'Started session',link:'Linked session',unlink:'Unlinked session',replace:'New draft',prototype:'Design created',session:'Session update'};
+  const step=pick(f,e.step),target=pick(f,e.target);
+  return `<button data-jump="${target?.id || step?.id || f.steps[0].id}"><small>${stamp(e.at)}</small>
+    <b>${v[e.type]}${step?' · '+esc(step.name):''}${e.target?' → '+esc(target?.name || 'Removed step'):''}</b>
     <span>${esc(e.reason || e.output || e.sid || '')}</span></button>`;
 }
 function reportLinks(sid,text) {
@@ -64,7 +65,7 @@ export function suggestedReturn(report,targets) {
 export function workflowBrief(f,s,design) {
   const items=s.upstream.map(id=>pick(f,id));
   if (s.waiting.length || items.some(p=>p.state!=='done')) throw Error('An input is still missing.');
-  const fields=[`Workflow · ${f.title} / ${s.name}`,s.task,s.checks && 'Acceptance criteria\n'+s.checks,
+  const fields=[`Workflow · ${f.title} / ${s.name}`,f.goal && 'Workflow goal\n'+f.goal,s.task,s.checks && 'Acceptance criteria\n'+s.checks,
     s.feedback && 'Review feedback\n'+s.feedback,
     'Report the result, evidence, and exact commit or file references for the next step. Do not merge, publish or deploy.',
     items.some(p=>p.kind!=='human') && 'If an upstream deliverable fails, add a separate line to the final report: REWORK <step ID>: <reason and how to verify the fix>. Use an upstream agent or design ID, never a human approval.',
@@ -252,13 +253,20 @@ export function mountWorkflows(root,{signal,params,filters,devices,projects,sync
   function live(rows){
     if(!root.hidden && !signal.aborted && items.some(f=>f.steps.some(s=>s.sid && rows.get(s.sid)?.revision>s.revision)))refreshLive();
   }
+  const post=(body,requestSignal=signal)=>api('api/studio/workflows',{method:'POST',
+    headers:{'content-type':'application/json','x-aios-studio':'1'},body:JSON.stringify(body),signal:requestSignal});
   async function save(body,prefer,pid=projectId){
     if(editing || !pid || body.action!=='create' && (body.id!==flowId || projectId!==pid))throw Error('Refresh this workflow first.');
     const token=++epoch;
     ++refresh;loading=false;editing=true;
     try{
-      const data=await api('api/studio/workflows',{method:'POST',headers:{'content-type':'application/json','x-aios-studio':'1'},body:JSON.stringify({projectId:pid,...body}),signal});
+      const data=await post({projectId:pid,...body});
       if(!valid(token))return;
+      if(body.action==='delete' && data.deleted===body.id && data.projectId===pid){
+        choices.delete(body.id);items=items.filter(item=>item.id!==body.id);
+        filter();await load();return;
+      }
+      if(body.action==='edit')choices.delete(body.id);
       if(data.flow?.id!==body.id || data.flow.projectId!==pid)throw Error('Refresh this workflow first.');
       editing=false;
       await load(false,{flow:data.flow,id:body.id,created:body.action==='create',step:prefer || focusStep(data.flow).id});
@@ -284,22 +292,27 @@ export function mountWorkflows(root,{signal,params,filters,devices,projects,sync
       }).join('') || 'No saved canvases in this project.';
     }catch(e){find('[data-saved]').textContent=e.message;}
   });
-  async function create(focusDesign,focusRun,pid){
+  async function editCard(id,key){
+    if(flow?.id!==id)await select(id,key,'step',false);
+    if(flow?.id===id)await create(null,null,flow.projectId,flow,key || selected);
+  }
+  async function create(focusDesign,focusRun,pid,existing,focus){
     if(root.hidden || q('dialog[open]'))return;
     if(!pid)return chooseProject('New workflow',id=>create(focusDesign,focusRun,id));
     const token=epoch;
     try {
       const [d,r]=await Promise.all([api(url('designs',focusDesign?{id:focusDesign}:{},pid),{signal}),api('api/studio/runs',{signal})]);
-      if(!valid(token))return;
+      if(!valid(token) || q('dialog[open]'))return;
       if(focusDesign && !d.versions.some(v=>v.id===focusDesign)){
         if(d.design?.id!==focusDesign)throw Error('Reopen this version in its original project.');
         d.versions.unshift({...d.design,title:d.design.brief.slice(0,80)});
       }
       const runs=r.runs.filter(x=>x.projectId===pid && x.lanes.every(l=>!l.archived));
       editWorkflow(root,{catalog:catalog(),sessions:sessions(pid),versions:d.versions,runs,focusDesign,focusRun,
-        projectName:projects().find(p=>p.id===pid)?.name || pid,devices:devices(),
-        preferred:runs.find(r=>r.id===focusRun)?.device || filters.device,
-        save:body=>save(body,null,pid)});
+        project:projects().find(p=>p.id===pid) || {id:pid,name:pid},devices:devices(),flow:existing,focus,
+        plan:(input,abort)=>post({action:'plan',projectId:pid,...input},AbortSignal.any([signal,abort])),
+        remove:()=>save({action:'delete',id:existing.id,rev:existing.rev},null,pid),
+        save:(body,step)=>save(body,step,pid)});
     } catch(e){if(valid(token))setError(e);}
   }
   function embedded(box,d) {
@@ -391,12 +404,14 @@ export function mountWorkflows(root,{signal,params,filters,devices,projects,sync
       ${source?`<button class="wf-thumb" data-act="preview" aria-label="Preview design v${f.design.version}"><span data-thumb>Loading v${f.design.version}…</span><b>v${f.design.version} ${icon('expand')}</b></button>`:''}
       ${s.kind==='design' && s.feedback?'<div data-revision-options></div>':''}
       <div class="wf-actions">${action}
+        ${ss && !canDraft && !s.waiting.length && !s.completedAt?'<button data-act="draft">Prepare task in session</button>':''}
         ${s.state==='ready'?'<button data-act="link">Link session</button>':''}
         ${canReturn?'<button data-act="return">Send back</button>':''}
         ${canDraft && canDeliver?'<button data-act="deliver">Submit revision</button>':''}
         ${ss && s.state!=='question'?`<a href="${href(s)}">Open session ${icon('session')}</a>`:''}
         ${source?`<button data-act="designer">${s.feedback?'Revise in session':'Open canvas'} ${icon('session')}</button>`:''}
       </div>
+      <button data-act="edit">Edit step…</button>
       ${ss?`<small>${esc(ss.id)} ${esc(ss.branch || '')}</small>`:''}
       ${s.needs.length?`<section><h3>Inputs · ${s.needs.length-s.waiting.length}/${s.needs.length}</h3>${s.needs.map(k=>{
         const p=pick(f,k);
@@ -436,9 +451,9 @@ export function mountWorkflows(root,{signal,params,filters,devices,projects,sync
   function runOptions(f,s,ctrl){
     const input=q('[data-step-device]'), notice=q('[data-launch-status]'), place=q('[data-launch-action]');
     const project=projects().find(p=>p.id===f.projectId);
-    const pinned=project?.launch_node || (project?.execution_node!=='local' && project?.execution_node);
+    const pinned=projectDevice(project);
     const available=devices().filter(d=>d.online && (!pinned || d.id===pinned));
-    const preferred=[choices.get(f.id),pinned,f.device,...(activeCard()?.devices || []),available.find(d=>d.default)?.id]
+    const preferred=[choices.get(f.id),pinned,f.device,...(activeCard()?.devices || []),workflowDevice(project,available)]
       .find(id=>available.some(d=>d.id===id));
     input.innerHTML=available.map(d=>option(d.id,d.label,d.id===preferred)).join('') || option('','No connected device');
     input.disabled=!available.length;
@@ -467,6 +482,7 @@ export function mountWorkflows(root,{signal,params,filters,devices,projects,sync
   async function act(key,proposal) {
     const f=flow,s=current();
     const body={id:f.id,step:s.id,rev:f.rev,action:key};
+    if(key==='edit')return editCard(f.id,s.id);
     if(key==='preview')return preview();
     if(key==='session' && s.session)return navigate(href(s));
     if(key==='designer')return navigate(designURL(f.design,f.id));
@@ -475,7 +491,7 @@ export function mountWorkflows(root,{signal,params,filters,devices,projects,sync
       const token=epoch,reference=f.designId?await design():null;
       if(!valid(token) || current()!==s)return;
       const brief=workflowBrief(f,s,reference);
-      return openWorkflowDraft(s.sid,'Please revise '+s.name+' using the updated inputs and report the new result.\n\n'+brief);
+      return openWorkflowDraft(s.sid,s.feedback?'Please revise '+s.name+' using the updated inputs and report the new result.\n\n'+brief:brief);
     }
     if(key==='launch'){
       const token=epoch,chosen=choices.get(f.id);
@@ -497,11 +513,13 @@ export function mountWorkflows(root,{signal,params,filters,devices,projects,sync
     }
     if(key==='approve'){
       const inputs=s.needs.map(k=>pick(f,k));
+      const unlocks=f.steps.filter(n=>n.waiting.length===1 && n.waiting[0]===s.id);
       const dlg=studioDialog(root,s.id==='approval'?'Approve design v'+f.design.version:s.name,`
         <p>${esc(s.task)}</p>${inputs.map(n=>`<h3>${esc(n.name)}</h3><p>${esc(n.output)}</p>`).join('')}
         ${s.checks?`<h3>Acceptance criteria</h3><p>${esc(s.checks)}</p>`:''}
         ${s.id!=='approval'?'<label>Decision notes<textarea rows="3" maxlength="2000" placeholder="What should the next agent use?"></textarea></label>':''}
-        <p>Confirm this step only. No session starts automatically.</p>`,'Confirm approval');
+        ${unlocks.length?`<h3>After approval</h3>${unlocks.map(n=>`<p>${esc(n.name)} · ${esc(label(f,n))}${n.kind==='agent'?' · '+esc(n.session?.title || n.sid || 'Choose a session'):''}</p>`).join('')}`:''}
+        <p>No session starts automatically. No message will be sent.</p>`,'Confirm approval');
       dlg.submit(()=>save({...body,designId:f.designId,output:dlg.q('textarea')?.value}));
     }
     if(key==='deliver'){
@@ -529,6 +547,7 @@ export function mountWorkflows(root,{signal,params,filters,devices,projects,sync
   root.onclick=e=>{
     const b=e.target.closest('button');
     if(!b || b.closest('dialog') || b.disabled || editing)return;
+    if(b.hasAttribute('data-edit-flow')){void editCard(b.closest('[data-card]').dataset.card);return;}
     if(b.hasAttribute('data-create')){void create();return;}
     if(b.hasAttribute('data-clear')){
       filters.project=filters.device='';

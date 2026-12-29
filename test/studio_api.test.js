@@ -159,6 +159,9 @@ try {
   assert.equal(board.data.items[0].steps[2].state,'ready');
   assert.doesNotMatch(JSON.stringify(board.data),/Build the approved|Check both views|history|brief/);
   assert.equal((await request('studio/workflows?project=p_missing&id='+flowId)).status,404);
+  assert.equal((await request('studio/workflows',{action:'plan',projectId,intent:' '})).status,400);
+  assert.equal((await request('studio/workflows',{action:'plan',projectId:'p_missing',intent:'Review'})).status,404);
+  assert.equal((await request('studio/workflows',{action:'delete',id:flowId,projectId,rev:1},false)).status,400);
   const fromFlow={...handoff,studioFlow:{id:flowId,step:'n0',rev:1}};
   assert.equal((await request('session',{...fromFlow,studioDesign:null})).status,409);
   assert.equal((await request('session',{...fromFlow,tool:'claude',studioFlow:{...fromFlow.studioFlow,step:'n1'}})).status,409);

@@ -17,6 +17,8 @@ import { authorizeDeviceSetup } from './execution_pair_authority.js';
 import { executionNode, nodeRequest } from './execution_transport.js';
 import { sessionArtifactRoot } from './storage_continuation.js';
 import { studioDesigns, readCanvas } from './studio_designs.js';
+import { planWorkflow } from './studio_planner.js';
+import { projectDevice } from '../web/workflow-plan.js';
 import { studioWorkflows } from './studio_workflows.js';
 import { sessionChanges } from './studio_changes.js';
 
@@ -107,8 +109,17 @@ if (EXECUTION_NODE === 'local') {
       flows.load(url.searchParams.get('project'), url.searchParams.get('id'))));
   route('POST', '/api/studio/workflows', handle(async req => {
     const request=await studioRequest(req,300000);
-    if(request?.action==='create' && request.device && !executionDeviceList().some(d=>d.id===request.device && d.launchable!==false))
-      throw invalid('Choose a registered device.');
+    if(request?.action==='plan'){
+      const p=typeof request.projectId==='string' && getProject(request.projectId);
+      return planWorkflow(request,p,defaults.tools());
+    }
+    if(['create','edit'].includes(request?.action) && request.device){
+      const p=typeof request.projectId==='string' && getProject(request.projectId);
+      const pinned=projectDevice(p);
+      if(pinned && pinned!==request.device)throw invalid('Use the project’s registered device.');
+      if(!pinned && !executionDeviceList().some(d=>d.id===request.device && d.launchable!==false))
+        throw invalid('Choose a registered device.');
+    }
     return flows.submit(request);
   }));
   route('GET', '/api/studio/designs', handle(async (_req, _params, url) => {

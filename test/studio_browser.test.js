@@ -93,6 +93,26 @@ try {
           if(req.method()==='GET')return json(url.searchParams.has('overview')?workflows.overview():
             workflows.load(url.searchParams.get('project'),url.searchParams.get('id')));
           assert.equal(req.headers()['x-aios-studio'],'1');
+          if(req.postDataJSON().action==='plan'){
+            const {intent,current,goal}=req.postDataJSON();
+            assert(intent);
+            if(intent==='Add final sign-off'){
+              assert.match(goal,/Compare two New session designs/);
+              assert.equal(current.length,5);
+              assert.doesNotMatch(JSON.stringify(current),/s_codex/);
+              return json({title:'Changed draft',steps:[
+                ...current.map((s,ref)=>({...s,ref,kind:s.tool?'agent':'human'})),
+                {name:'Confirm delivery',kind:'human',task:'Review the finished work.',after:[4]}
+              ]});
+            }
+            return json({title:'New session · Design review',steps:[
+              {name:'Prototype A',kind:'agent',tool:'opendesign',task:'Design a quick start flow.',after:[]},
+              {name:'Prototype B',kind:'agent',tool:'impeccable',task:'Try a compact layout.',after:[]},
+              {name:'Select design',kind:'human',task:'Choose a direction.',after:[0,1]},
+              {name:'Build',kind:'agent',tool:'codex',task:'Build the selected design.',after:[2]},
+              {name:'Verify',kind:'agent',tool:'claude',task:'Review the evidence.',after:[3]}
+            ]});
+          }
           return json(workflows.submit(req.postDataJSON()));
         }catch(error){return route.fulfill({status:error.status||400,json:{error:error.message}});}
       }
@@ -181,7 +201,8 @@ try {
     const flowShot=async name=>{
       await page.waitForTimeout(150);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-      if(process.env.AIOS_TEST_SCREENSHOTS)await pick('#view').screenshot({path:join(process.env.AIOS_TEST_SCREENSHOTS,`${name}-${width}.png`),animations:'disabled'});
+      const container=await pick('dialog[open]').count()?pick('dialog[open]').last():pick('#view');
+      if(process.env.AIOS_TEST_SCREENSHOTS)await container.screenshot({path:join(process.env.AIOS_TEST_SCREENSHOTS,`${name}-${width}.png`),animations:'disabled'});
     };
     await flowShot('workflow');
     if(width===1440){
@@ -207,7 +228,10 @@ try {
       assert.match(await pick('.wf-why').innerText(),/Build A.*Build B/);
       assert.equal(await pick('[data-act=launch]').count(),0);
       await pick('.wf-switch [data-mode=queue]').click();await pick('.wf-events [data-jump=approval]').click();
-      await pick('[data-act=approve]').click();await pick('dialog button[type=submit]').click();
+      await pick('[data-act=approve]').click();
+      assert.match(await pick('dialog').innerText(),/After approval[\s\S]*Build A[\s\S]*Build B[\s\S]*No session starts/);
+      await flowShot('approval-preview');
+      await pick('dialog button[type=submit]').click();
       await pick('[data-act=launch]').waitFor();
       assert.equal(await pick('[data-node=n0]').getAttribute('data-state'),'ready');
       for(const [step,sid] of [['n0','s_codex'],['n1','s_claude']]){
@@ -258,9 +282,12 @@ try {
       await pick('[data-scale=plus]').click();await pick('[data-scale=fit]').click();
       await pick('[data-create]').click();
       await pick('[data-wf-name]').fill('Same role, different settings');
+      await pick('[data-wf-template]').selectOption('pair');
+      await flowShot('visual-builder');
       await pick('[data-wf-template]').selectOption('series');
       await pick('[data-row="0"] [data-prop=task]').fill('Compare screen candidates');
       await pick('[data-copy]').first().click();
+      await pick('[data-more] summary').click();
       await pick('[data-row="1"] [data-prop=effort]').selectOption('low');
       await flowShot('builder');
       await pick('dialog button[type=submit]').click();
@@ -642,7 +669,7 @@ try {
     }
     // Exercise independent cards and queue routing with identical step IDs.
     const other='p_audio';
-    projects.push({id:other,name:'Voice Studio',lifecycle:'persistent',path:'/audio'});
+    projects.push({id:other,name:'Voice Studio',lifecycle:'persistent',path:'/audio',launch_node:'other'});
     const add=(projectId,title,steps,device)=>workflows.submit({action:'create',id:randomUUID(),projectId,title,steps,device}).flow;
     const agent=(name,tool,needs=[],sid)=>({kind:'agent',name,task:'Check '+name,tool,needs,sid});
     const review=(name,needs,task)=>({kind:'human',name,needs,task});
@@ -760,8 +787,108 @@ try {
     await pick('[data-choose-project]').selectOption(other);
     await pick('dialog button[type=submit]').click();
     await pick('[data-wf-device]').waitFor();
-    assert.equal(await pick('.wf-builder input[readonly]').inputValue(),'Voice Studio');
+    assert.equal(await pick('.wb-project').innerText(),'Voice Studio');
+    assert.equal(await pick('[data-wf-device]').inputValue(),'other');
+    assert(await pick('[data-wf-device]').isDisabled());
     await page.keyboard.press('Escape');
+    if(width===1440 || width===390){
+      await pick('[data-project]').selectOption(projectId);
+      await pick('.wf-header [data-create]').click();
+      await pick('[data-wf-device]').selectOption('other');
+      await pick('[data-wf-brief]').fill('Compare two New session designs. Let me choose one before implementation and review.');
+      const savedCount=workflows.overview().items.length;
+      await pick('[data-generate]').click();
+      await pick('[data-wb-note]').filter({hasText:'Draft ready'}).waitFor();
+      assert.equal(workflows.overview().items.length,savedCount);
+      assert.equal(await pick('[data-block]').count(),5);
+      assert.equal(await pick('.wb-lines path').count(),4);
+      const block=(name,part='[data-pick]')=>pick('[data-block]').filter({hasText:name}).locator(part);
+      await block('Build').click();
+      assert.equal(await pick('[data-prop=tool]').inputValue(),'codex');
+      await pick('[data-prop=sid]').selectOption('s_codex');
+      await page.mouse.move(1,1);
+      await flowShot('graph-editor');
+      const stageHeight=async()=>(await pick('[data-work-view]').boundingBox()).height;
+      const heightBefore=await stageHeight();
+      await pick('[data-expand-canvas]').click();
+      assert(await pick('.wb-side').isHidden());
+      assert.equal(await pick('[data-expand-canvas]').getAttribute('aria-pressed'),'true');
+      if(width===390)assert((await stageHeight())>heightBefore+100);
+      await pick('[data-zoom=fit]').click();
+      await flowShot('graph-expanded');
+      await pick('[data-expand-canvas]').click();
+      assert(await pick('.wb-side').isVisible());
+      await pick('[data-undo-step]').click();
+      assert.equal(await pick('[data-prop=sid]').inputValue(),'');
+      await pick('[data-redo-step]').click();
+      assert.equal(await pick('[data-prop=sid]').inputValue(),'s_codex');
+      // Connect a second input, reject a cycle, then remove that connection.
+      await block('Prototype A','[data-port]').click();
+      await block('Build').click();
+      assert.equal(await pick('.wb-lines path').count(),5);
+      await block('Verify','[data-port]').click();
+      await block('Build').click();
+      await pick('[data-wb-note]').filter({hasText:'loop'}).waitFor();
+      if(width===1440){
+        await block('Prototype A','[data-port]').dragTo(block('Build'));
+      }else{
+        await block('Prototype A','[data-port]').click();await block('Build').click();
+      }
+      assert.equal(await pick('.wb-lines path').count(),4);
+      if(width===1440){
+        const b=await block('Build').boundingBox();
+        await page.mouse.move(b.x+55,b.y+40);
+        await page.mouse.down();
+        await page.mouse.move(b.x+66,b.y+110,{steps:12});
+        await page.mouse.up();
+        assert((await block('Build').boundingBox()).y>b.y+20);
+      }
+      await pick('.wf-builder [type=submit]').click();
+      await pick('.wf-builder').waitFor({state:'detached'});
+      const created=workflows.overview().items.find(item=>item.title==='New session · Design review');
+      const loadSaved=()=>workflows.load(projectId,created.id).flow;
+      assert.equal(loadSaved().steps[3].sid,'s_codex');
+      assert.equal(loadSaved().steps[3].state,'locked');
+      assert.equal(loadSaved().device,'other');
+      if(width===1440)assert(loadSaved().steps[3].point);
+      await card(created).locator('[data-edit-flow]').click();
+      await pick('[data-wf-change]').fill('Add final sign-off');
+      await pick('[data-generate]').click();
+      await pick('[data-wb-note]').filter({hasText:'Draft ready'}).waitFor();
+      assert.equal(await pick('[data-block]').count(),6);
+      assert.equal(loadSaved().rev,1);
+      await pick('[data-switch-goal]').click();
+      assert.equal(await pick('[data-wf-brief]').inputValue(),loadSaved().goal);
+      await pick('[data-switch-goal]').click();
+      await block('Build').click();
+      assert.equal(await pick('[data-prop=sid]').inputValue(),'s_codex');
+      await block('Confirm delivery').click();
+      await pick('[data-remove]').click();
+      await block('Build').click();
+      await pick('[data-prop=sid]').selectOption('s_inspect');
+      await block('Select design').click();
+      await pick('[data-remove]').click();
+      await pick('.wf-builder [type=submit]').click();
+      await pick('dialog[open]').last().filter({hasText:'Review workflow changes'}).locator('[type=submit]').click();
+      await pick('.wf-builder').waitFor({state:'detached'});
+      assert.equal(loadSaved().steps.length,4);
+      assert.match(loadSaved().goal,/^Compare two New session designs/);
+      assert.doesNotMatch(loadSaved().goal,/sign-off/);
+      assert.deepEqual(loadSaved().steps[2].needs,['n0','n1']);
+      assert.equal(loadSaved().steps[2].sid,'s_inspect');
+      await card(created).locator('[data-node=n3]').click();
+      await pick('[data-act=edit]').click();
+      await pick('[data-delete-flow]').click();
+      await flowShot('delete-dialog');
+      await pick('.wb-delete [data-dismiss]').click();
+      assert.equal(loadSaved().rev,2);
+      await pick('[data-delete-flow]').click();
+      await pick('.wb-delete [type=submit]').click();
+      await card(created).waitFor({state:'detached'});
+      assert.equal(workflows.overview().items.length,savedCount);
+      assert(getSession('s_inspect'));
+      assert.deepEqual(sends,[]);
+    }
     assert.deepEqual(errors,[]);
     await page.close(); db.close(); console.log(`Shared sessions and Studio ${width} · workflows, versions, rework, review, Pi consent, same-ID retry and handoff passed`);
   }

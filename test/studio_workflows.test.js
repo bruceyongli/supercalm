@@ -4,6 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { setImmediate as tick } from 'node:timers/promises';
 import { studioDesigns } from '../src/studio_designs.js';
 import { studioWorkflows, claimWorkflowLaunch } from '../src/studio_workflows.js';
+import { planWorkflow } from '../src/studio_planner.js';
+import { workflowDevice, orderSteps } from '../web/workflow-plan.js';
+import { templates, templateSteps } from '../web/workflow-templates.js';
 import { layout } from '../web/workflow-graph.js';
 import { workflowBrief, suggestedReturn } from '../web/studio-workflows.js';
 const db = new DatabaseSync(':memory:');
@@ -156,6 +159,16 @@ assert.equal(g.design.id,final);
 assert.equal(g.steps[1].state,'decision');
 assert.equal(g.steps[2].state,'locked');
 assert.equal(reopened.load(projectId,sibling).flow.design.id,designId);
+// Editing a pending design can preassign an existing session without
+// approving the chosen design, even with additional direct approval inputs.
+const savedSource=g.steps.slice(0,2);
+g=reopened.submit({id:fid,projectId,rev:g.rev,action:'edit',designId:final,title:'Release plan',
+  steps:[{...g.steps[2],sid:'s_b'},{...human('Check',['approval','n0']),id:'n1'}]}).flow;
+assert.deepEqual(g.steps.slice(0,2),savedSource);
+assert.deepEqual(g.steps[3].needs,['approval','n0']);
+assert.equal(g.steps[2].sid,'s_b');
+assert.equal(g.steps[2].state,'locked');
+assert(!g.design.approvedAt);
 const also=randomUUID();
 reopened.submit({id:also,projectId,title:'Reuse',action:'create',steps:[{...step('Build'),sid:'s_a'}]});
 assert(reopened.references('s_a').some(f=>f.id===also));
@@ -164,5 +177,81 @@ assert(!(await designs.list(projectId,designId)).design.approvedAt);
 sessions[0].project_id='p_x';assert.equal(reopened.reference('s_a'),null);
 assert.equal(reopened.load(projectId,id).flow.steps[0].session,null);
 assert.deepEqual(card(id).devices,['bb2'],'a session that moved cannot supply another project’s device');
+// A preassigned session remains independent from the workflow. Editing or
+// deleting the graph must never message, stop, launch or delete it.
+sessions[0].project_id=projectId;
+const originalSessions=structuredClone(sessions);
+const chain=randomUUID();
+const setup={action:'create',id:chain,projectId,title:'Local testing',goal:'Keep my draft.',
+  steps:[human('Proceed',[]),{...step('Code',['n0']),sid:'s_a'},step('Check',['n1']),human('Accept',['n2'])]};
+const reload=()=>reopened.load(projectId,chain).flow;
+let draft=reopened.submit(setup).flow;
+assert.equal(draft.steps[1].state,'locked');
+const change=(steps,extra={})=>reopened.submit({id:chain,projectId,rev:draft.rev,title:draft.title,goal:draft.goal,steps,action:'edit',...extra}).flow;
+const del=(rev,project=projectId)=>reopened.submit({action:'delete',id:chain,projectId:project,rev});
+assert.throws(()=>del(1,'p_x'),/unavailable/);
+assert.throws(()=>change(draft.steps.map(s=>s.id==='n0'?{...s,needs:['n2']}:s)),/loop/);
+assert.throws(()=>change(draft.steps.map(s=>s.id==='n1'?{...s,sid:'s_other'}:s)),/project/);
+assert.throws(()=>change(draft.steps.map(s=>s.id==='n2'?{...s,sid:'s_a'}:s)),/session/);
+assert.throws(()=>change(draft.steps,{rev:0}),/changed/);
+assert.throws(()=>del(2),/changed/);
+assert.equal(reload().rev,1);
+draft=change(draft.steps.map(s=>s.id==='n1'?{...s,sid:'s_b',point:{x:82,y:123},completedAt:10,output:'injected'}:s));
+assert.equal(draft.steps[1].state,'locked');
+assert(!draft.steps[1].output);
+assert.equal(reopened.references('s_a').some(row=>row.id===chain),false);
+assert(reopened.references('s_b').some(row=>row.id===chain));
+draft=reopened.submit({action:'approve',projectId,id:chain,rev:draft.rev,step:'n0'}).flow;
+assert.equal(draft.steps[1].state,'waiting');
+assert.match(workflowBrief(draft,draft.steps[1]),/Keep my draft/);
+draft=change(draft.steps,{title:'Renamed'});
+assert.equal(draft.steps[0].state,'done');
+assert.deepEqual(draft.steps[1].point,{x:82,y:123});
+draft=reopened.submit({action:'deliver',projectId,id:chain,rev:draft.rev,step:'n1',sid:'s_b',sessionRevision:3,output:'Report'}).flow;
+const flight=claimWorkflowLaunch(db,projectId,{studioFlow:{id:chain,rev:draft.rev,step:'n2'},tool:'codex'},{});
+assert.throws(()=>change(draft.steps),/progress/);
+assert.throws(()=>del(draft.rev),/progress/);
+flight.cancel();
+draft=change(draft.steps.map(s=>s.id==='n1'?{...s,name:'Renamed step'}:s));
+assert.equal(draft.steps[1].output,'Report');
+const replace=draft.steps.map(s=>s.id==='n1'?{...s,sid:'s_a'}:s);
+assert.throws(()=>change(replace),/reopen/);
+draft=change(replace,{confirmReset:true});
+assert.equal(draft.steps[0].state,'done');
+assert(!draft.steps[1].output);
+assert.equal(draft.steps[2].state,'locked');
+draft=change([draft.steps[0],draft.steps[1],{...draft.steps[3],needs:['n1']}]);
+assert.equal(draft.steps[2].id,'n3');
+assert.throws(()=>change([...draft.steps,{id:'n2',...step('Reuse deleted')}]),/ID/);
+assert.deepEqual(del(draft.rev),{deleted:chain,projectId});
+assert(!card(chain));
+assert(!reopened.references('s_a').some(row=>row.id===chain));
+assert.throws(reload,/unavailable/);
+assert.deepEqual(sessions,originalSessions);
+const tools=[{id:'codex',label:'Codex'},{id:'claude',label:'Claude Code'}];
+for(const [key] of templates){
+  const nodes=templateSteps(key,tools).map((s,i)=>({...s,id:'n'+i,needs:s.after.map(n=>'n'+n)}));
+  assert.deepEqual(orderSteps(nodes),nodes);
+}
+const devices=[{id:'bb2',online:true,default:true},{id:'bb1',online:true}];
+assert.equal(workflowDevice({launch_node:'bb1'},devices,'bb2'),'bb1');
+assert.equal(workflowDevice({execution_node:'bb1'},devices),'bb1');
+assert.equal(workflowDevice({},devices,'bb1'),'bb1');
+assert.equal(workflowDevice({},devices),'bb2');
+const demo={name:'Build',task:'Test it',after:[],agent:'codex',sid:'forged',completedAt:123};
+const generate=steps=>planWorkflow({intent:'Build and review',current:[{...demo,tool:'codex',summary:'private'}]},getProject(projectId),tools,async messages=>{
+  assert.doesNotMatch(JSON.stringify(messages),/forged|private/);
+  return {obj:{title:'Example',steps}};
+});
+const proposal=await generate([demo,{...demo,agent:'human',after:[0]}]);
+assert.deepEqual(proposal.steps[0],{kind:'agent',tool:'codex',task:'Test it',name:'Build',after:[]});
+const longTask='Recheck. '.repeat(120);
+const revised=await planWorkflow({intent:'Add review',current:[{...demo,tool:'codex',task:longTask}]},getProject(projectId),tools,
+  async()=>({obj:{steps:[{...demo,task:longTask.slice(0,500),ref:0}]}}));
+assert.equal(revised.steps[0].task,longTask.trim());
+assert.equal(revised.steps[0].ref,0);
+await assert.rejects(generate([{...demo,after:[0]}]),/incomplete/);
+await assert.rejects(generate([{...demo,agent:'unknown'}]),/incomplete/);
+await assert.rejects(generate([]),/incomplete/);
 db.close();
 console.log('Workflows: parallel inputs, approval, selective rework, review, configuration, version & session ownership passed');
