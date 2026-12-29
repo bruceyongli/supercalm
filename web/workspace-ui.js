@@ -42,7 +42,7 @@ export function quotedPrompt(quote, draft) {
 }
 
 // The quote is separate from the editable draft and scoped to one session in this tab.
-export function installQuote(root, id, input) {
+export function installQuote(root, id, input, storage) {
   const key = () => 'aios_quote_' + (typeof id === 'function' ? id() : id);
   const preview = root.querySelector('[data-quote-text]');
   let value;
@@ -52,12 +52,12 @@ export function installQuote(root, id, input) {
     preview.textContent = value ? value.author + ': ' + value.text : '';
     preview.setAttribute('aria-expanded', 'false');
     try {
-      if (value) sessionStorage.setItem(key(), JSON.stringify(value));
-      else sessionStorage.removeItem(key());
+      if (value) (storage || sessionStorage).setItem(key(), JSON.stringify(value));
+      else (storage || sessionStorage).removeItem(key());
     } catch { /* In-memory drafts still work with storage disabled. */ }
   }
   function restore() {
-    try { set(JSON.parse(sessionStorage.getItem(key()))); } catch { set(null); }
+    try { set(JSON.parse((storage || sessionStorage).getItem(key()))); } catch { set(null); }
   }
   restore();
   preview.onclick = () => preview.setAttribute('aria-expanded', String(preview.getAttribute('aria-expanded') !== 'true'));

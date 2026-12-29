@@ -14,7 +14,7 @@ export function sessionMatch(s, query, pinned = false) {
     .filter(Boolean).join(' ').toLowerCase();
   const indicator = sessionIndicator(s);
   return query.toLowerCase().trim().split(/\s+/).every(term => {
-    if (term.startsWith('@') && term.length > 1) return String(s.tool || '').toLowerCase() === term.slice(1);
+    if (term.startsWith('@') && term.length > 1) return [s.tool,s.toolLabel].some(name=>String(name || '').toLowerCase()===term.slice(1));
     if (term.startsWith('#') && term.length > 1) return String(s.project || '').toLowerCase() === term.slice(1);
     if (term.startsWith('is:')) {
       const type = term.slice(3);

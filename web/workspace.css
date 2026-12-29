@@ -433,3 +433,27 @@ body.session-page .cmd-item.sel { background: #32363c; }
 #terminal-find output { font: 12px var(--ui); }
 #terminal-find button { width: 28px; height: 30px; cursor: pointer; background: none; border: none; color: var(--ink); }
 #terminal-find button:disabled { opacity: .45; }
+
+/* Provider controls use the session toolbar, file pane and composer. */
+#session-shell.desktop-session [hidden] { display:none !important; }
+#session-shell.desktop-session #workspace-menu { width:min(320px,92vw); grid-template-columns:1fr; }
+.desktop-session .dc-files { overflow:auto; padding:0 14px 18px; }
+.desktop-session .dc-files > div { display:grid; gap:5px; padding:12px 4px; border-bottom:1px solid var(--line); }
+.desktop-session .dc-files small, .desktop-session #s-settings small { color:var(--dim); font-size:12px; line-height:1.5; }
+.desktop-session .dc-turn-files { display:flex; flex-wrap:wrap; margin-top:10px; gap:6px; }
+.desktop-session :is(.dc-turn-files,.dc-files) :is(button,span),
+.desktop-session :is(#s-settings,#composer-notice) button {
+  display:inline-flex; align-items:center; text-align:left; gap:8px; border-radius:8px; padding:7px 10px;
+  color:var(--ink); background:var(--panel2); border:1px solid var(--line2); font:500 13px/1.4 var(--ui);
+  max-width:100%; width:fit-content; overflow-wrap:anywhere;
+}
+.desktop-session :is(.dc-turn-files,.dc-files) svg { flex:none; width:16px; height:16px; }
+.desktop-session :is(.dc-turn-files,.dc-files,#s-settings,#composer-notice) button:enabled { cursor:pointer; color:#a4d7ff; }
+.desktop-session :is(.dc-turn-files,.dc-files,#s-settings,#composer-notice) button:enabled:hover { background:#24364a; }
+.desktop-session #composer-notice button { margin:3px 0 3px 6px; }
+.desktop-session #s-settings, .desktop-session [data-options] { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+.desktop-session [data-options]:empty { display:none; }
+.desktop-session .workspace-head { justify-content:space-between; }
+#session-actions-menu [data-copy-session] code { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.desktop-session #workspace-menu .workspace-column > button { flex-direction:column; gap:2px; align-items:flex-start; }
+.desktop-session #workspace-menu .workspace-column > button span { display:block; }

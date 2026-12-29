@@ -34,12 +34,7 @@ export function init(host, params = {}) {
   }
   if(params.tab==='design')void openLaunch({projectId:params.project,signal:ctrl.signal});
   const header = `<header class="st-heading"><h1>Agent Studio</h1>
-    <nav class="st-tabs" aria-label="Agent Studio"><button data-tab-studio="flow">Workflows</button><button data-tab-studio="agents">Capabilities</button><button data-tab-studio="runs">Parallel runs</button><button data-tab-studio="desktop">Desktop</button></nav><button type="button" data-refresh>Refresh</button></header>`;
-  if (params.tab==='desktop') {
-    return import('../desktop-agent.js').then(({mountDesktop})=>{
-      if(alive())mountDesktop(host,header,params,ctrl.signal);
-    });
-  }
+    <nav class="st-tabs" aria-label="Agent Studio"><button data-tab-studio="flow">Workflows</button><button data-tab-studio="agents">Capabilities</button><button data-tab-studio="runs">Parallel runs</button></nav><button type="button" data-refresh>Refresh</button></header>`;
   host.innerHTML = `<section class="studio st-ui">${header}
     <div class="st-target"><label>Project <select data-project></select></label><label><span data-device-label>Run on</span><select data-device></select></label><span data-device-info role="status"></span></div>
     <div data-load role="status">Loading projects…</div>
@@ -335,21 +330,15 @@ export function init(host, params = {}) {
     }
   };
   function tab(name) {
-    if (name==='desktop') {
-      const query=new URLSearchParams({tab:name});
-      if (device.value && device.value!=='@none') query.set('device',device.value);
-      navigate('studio?'+query);
-      return;
-    }
     const switched=browsing()!==(name==='flow');
     if(switched && name==='flow' && projects.length)Object.assign(target,{project:project.value,device:device.value});
-    if(switched && projects.length)++epoch;
+    if(switched && (projects.length || devices.length))++epoch;
     q('[data-agent-setup]').hidden=name!=='agents';
     q('[data-runs]').hidden = name !== 'runs'; q('[data-agents]').hidden = name !== 'agents';
     q('[data-workflows]').hidden = name !== 'flow';
     root.classList.toggle('show-workflows',name==='flow');
     if(name!=='flow') workflows.stop();
-    if(switched && projects.length){
+    if(switched && (projects.length || devices.length)){
       targets();
       if(name!=='flow')void inspect();
     }

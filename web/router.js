@@ -3,6 +3,7 @@
 // Views are modules exporting init(host, params, navigation) + teardown(); the router tears the current one down,
 // swaps #view, mounts the next, and pushState's the URL. Built alongside the legacy pages (served at
 // /aios/app) until verified, then the server points every app route here (see src/server.js).
+import { desktopRequest,desktopURL } from './desktop-client.js';
 import { mountShell } from './shell.js';
 import { setNavigationHandler } from './navigation.js';
 
@@ -58,6 +59,19 @@ async function render() {
   const canonical = canonicalAppPath(location.pathname);
   if (canonical !== location.pathname) history.replaceState(history.state, '', canonical + location.search + location.hash);
   const params = Object.fromEntries(new URLSearchParams(location.search));
+  if (p==='/studio' && params.tab==='desktop') {
+    // Old bookmarks may resolve an existing link, never import or focus another chat.
+    let target='./';
+    if (/^[a-z][\w-]{0,39}$/.test(params.device || '') && params.chat) {
+      try {
+        await desktopRequest(params.device,'directory',{},navigation.signal);
+        target=desktopURL(params.device,params.chat);
+      } catch { /* An unavailable Mac still leaves Sessions accessible. */ }
+    }
+    if (!navigation.isCurrent())return;
+    history.replaceState(history.state,'',target);
+    return render();
+  }
   // Saved prototype links from before profiles used real sessions.
   if (p === '/session' && params.id?.startsWith('d_')) {
     params.canvas=params.id.slice(2);

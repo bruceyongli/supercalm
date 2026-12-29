@@ -190,7 +190,7 @@ let feedPersistT = 0;   // throttle timer for the per-session persist
 let feedResizeObserver = null;
 const SCROLL_KEY = (id) => `aios_story_scroll_${id}`;
 function persistScroll() {
-  if (!sid) return;
+  if (!sid || feedSource?.private) return;
   try { sessionStorage.setItem(SCROLL_KEY(sid), JSON.stringify({ top: Math.round(feedTop), latest: followLatest, anchor: feedAnchor })); } catch {}
 }
 function restoreScrollPreference() {
@@ -593,7 +593,7 @@ function askHtml(ev) {
 
 // One report entry point into the same interactive Voice Assistant used by Needs You and PWA.
 function listenRowHtml(ev) {
-  if (ev.kind !== 'report' || !String(ev.body || ev.text || '').trim()) return '';
+  if (feedSource?.private || ev.kind !== 'report' || !String(ev.body || ev.text || '').trim()) return '';
   return `<button type="button" class="story-listen" data-story-listen data-evkey="${esc(evKey(ev))}" title="Explain this report and ask follow-up questions">${storyIcon('listen')}Listen</button>`;
 }
 
@@ -1291,7 +1291,7 @@ function eventHtml(ev, previewVideo = false) {
     ? answerHtml(ev, linkHref)
     : rich ? renderMarkdown(bodyText, { linkHref })
     : ev.kind === 'you' ? operatorText(bodyText, linkHref) : renderLinkedText(bodyText, { linkHref });
-  const exportLink = ev.kind === 'report' && ev.ts && bodyText
+  const exportLink = !feedSource?.private && ev.kind === 'report' && ev.ts && bodyText
     ? `<div class="story-export"><a download href="api/session/${encodeURIComponent(sid)}/report.zip?ts=${encodeURIComponent(ev.ts)}&amp;key=${encodeURIComponent(ev.reportKey || '')}" aria-label="Download ZIP" title="Download the report and linked local files">${storyIcon('download')}Download ZIP</a></div>` : '';
   const videosHtml = videoPaths ? storyVideoPreviews(videoPaths) : '';
   // Files not already linked in the operator's text remain accessible, including
@@ -2217,6 +2217,7 @@ export function destroyStoryView(sessionId) {
   stopListen();
   storyGeneration++; panelEl = null; sid = null; catchup = null;
   mountSignal = null;
+  if (feedSource?.private) {events=[];feedAnchor=null;lastSig='';}
   feedSource = null;
   actionListeners?.abort(); actionListeners = null;
   liveProviderIssue = null; continueAttempt = null;

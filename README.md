@@ -96,8 +96,10 @@ and the optional **Already have a pairing code?** field remain available as a fa
 Choose **Connect ChatGPT Desktop** on first use, or **New session → Add agent → General**
 to connect a signed-in Mac. Choose **Import session** to continue a private chat.
 **New session → ChatGPT Desktop** opens a draft in a ChatGPT project without requiring a repository.
-Reopen linked chats in Sessions, the phone inbox, or Command-K. In **Agent Studio → Desktop**
-you can follow generation status, reply, change visible settings and find files. See the
+Only conversations you import or create appear in **Sessions**, the sidebar, phone inbox
+and Command-K. Open one in the standard Story workspace to reply, change settings, or browse
+Files. You can pin, rename, park and resume it. Removing a session keeps the original ChatGPT
+conversation intact. See the
 [Mac setup and local agent guide](docs/chatgpt-desktop.md) for Accessibility, clipboard
 behavior, file limits and the JSON command-line interface.
 

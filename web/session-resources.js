@@ -1,3 +1,4 @@
+import { desktopDevice } from './desktop-client.js';
 import { api, escapeHtml as esc } from './common.js';
 
 const metrics = [['cpu', 'CPU'], ['memory', 'RAM'], ['disk', 'Disk']];
@@ -49,7 +50,7 @@ export function mountSessionResources(container, { request = api, interval = 15_
   const rows = () => {
     if (side?.inert) return [];
     const bounds = viewport?.getBoundingClientRect();
-    return [...container.querySelectorAll('[data-dk-sess]')].filter(el => visible(el, bounds)).slice(0, 80);
+    return [...container.querySelectorAll('[data-dk-sess]')].filter(el => !desktopDevice(el.dataset.sid) && visible(el, bounds)).slice(0, 80);
   };
   function paint() {
     const preview = side?.querySelector('#rail-session-menu:not([hidden])');
@@ -130,7 +131,7 @@ export function compareSessionResources(families, title, request = api, { includ
   const samples = new Map();
   const metrics = ['cpu_percent', 'memory_bytes', 'disk_bytes'];
   let sort = metrics[0], load = 0, note = '';
-  const rows = () => families.flatMap(f => helpers.checked ? f.live : f.live.filter(s => s.id === f.id));
+  const rows = () => families.flatMap(f => helpers.checked ? f.live : f.live.filter(s => s.id === f.id)).filter(s=>!desktopDevice(s.id));
   function render() {
     const list = rows();
     const value = (s, k) => samples.get(s.id)?.[k] ?? -1;

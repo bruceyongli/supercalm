@@ -1,3 +1,4 @@
+import { desktopDevice } from './desktop-client.js';
 import { sessionFamilies } from './session-family.js';
 import { compareSessionResources } from './session-resources.js';
 import { glyph, installPageDrop, installDivider } from './workspace-ui.js';
@@ -203,7 +204,9 @@ export function mountSession(hostEl, { id: startId = '', embedded = true } = {})
   // One-tap capability mint (v4 S1): a kernel-escalation push deep-links session?id=<sid>&mint=<class>.
   // Native confirm keeps it zero-chrome (house rule: no visible controls for rare edge cases); the minted
   // capability is single-use + 15min TTL, and the supervisor's next attempt consumes it and proceeds.
-  const mintClass = params.get('mint');
+  const desktopMac = desktopDevice(id);
+  let desktop;
+  const mintClass = !desktopMac && params.get('mint');
   if (mintClass && /^[a-z_]{3,24}$/.test(mintClass)) {
     const requestToken = requestScope.capture();
     setTimeout(() => {
@@ -315,7 +318,7 @@ if ('ResizeObserver' in window) {
   headerObserver.observe(shell.querySelector('header'));
 }
 
-installSessionCleanup($('#session-actions-menu'), id, _sig);
+if (!desktopMac) installSessionCleanup($('#session-actions-menu'), id, _sig);
 const openHandoff = installSessionHandoff($('#session-actions-menu'), id, _sig);
 $('#session-voice').onclick = async () => {
   const { startVoiceMode } = await import('./voicemode.js');
@@ -339,7 +342,7 @@ function setSessionActionsOpen(open) {
 }
 $('#session-more')?.addEventListener('click', (event) => {
   event.stopPropagation();
-  setComposerSettingsOpen(false);
+  if (desktopMac) desktop?.closeSettings(); else setComposerSettingsOpen(false);
   setSessionActionsOpen($('#session-more').getAttribute('aria-expanded') !== 'true');
 });
 $('#session-actions-menu')?.addEventListener('click', () => setSessionActionsOpen(false));
@@ -352,6 +355,40 @@ document.addEventListener('keydown', event => {
   if(shell.classList.contains('workspace-menu-open') || shell.classList.contains('session-actions-open')) event.preventDefault();
   setSessionActionsOpen(false);
 }, { signal:_sig });
+
+const TITLE_ICON_SAVE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>';
+const TITLE_ICON_CANCEL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"></path><path d="M6 6l12 12"></path></svg>';
+let titleEditing = false;
+let titleBusy = false;
+bindSessionDetails();
+if (desktopMac) {
+  // Share the normal header, actions, title editing, Story, files and composer.
+  // A Mac conversation has no local process, terminal, worktree or CLI event stream.
+  shell.classList.add('desktop-session','rail-pinned','story-mode');
+  shell.inert=true;
+  $('#send').disabled=$('#reply').disabled=true;
+  $('#session-toolbar').hidden=true;
+  _destroy=()=>{
+    _ac.abort();
+    requestScope.destroy();
+    _obs.forEach(observer=>observer.disconnect());
+    stopStoryVoice();
+    _destroy=null;
+  };
+  void import('./desktop-agent.js').then(({mountDesktopSession})=>{
+    if (_sig.aborted) return;
+    desktop=mountDesktopSession({shell,id,device:desktopMac,signal:_sig,renderHeaderTitle,
+      closeActions:()=>setSessionActionsOpen(false)});
+    shell.inert=false;
+    $('#session-toolbar').hidden=false;
+  }).catch(()=>{
+    if (!_sig.aborted) {
+      shell.inert=false;
+      shell.textContent='Unable to load this workspace. Reload to try again.';
+    }
+  });
+  return;
+}
 
 function availableWidth() {
   return Math.max(640, shell.clientWidth || window.innerWidth);
@@ -2114,10 +2151,7 @@ async function loadTimeline() {
 // ---- header info ------------------------------------------------------------
 const TITLE_ICON_EDIT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg>';
 const TITLE_ICON_AI = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"></path><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"></path></svg>';
-const TITLE_ICON_SAVE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>';
-const TITLE_ICON_CANCEL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"></path><path d="M6 6l12 12"></path></svg>';
-let titleEditing = false;
-let titleBusy = false;
+
 
 function fetchSessionInfo(reqId = id) {
   if (sessionInfoRequest?.id === reqId) return sessionInfoRequest.promise;
@@ -2156,9 +2190,9 @@ function setDetailsOpen(open, focus = false) {
     if (focus) button?.focus({ preventScroll: true });
     return;
   }
-  closeWorkspaceMenu();
+  if (desktopMac) desktop?.closeSettings();
+  else {closeWorkspaceMenu();setComposerSettingsOpen(false);}
   setSessionActionsOpen(false);
-  setComposerSettingsOpen(false);
   const s = latestSessionInfo;
   const pid = s.project?.id || s.project_id;
   const family = sessionFamily();
@@ -2170,7 +2204,7 @@ function setDetailsOpen(open, focus = false) {
   menu.querySelector('small').textContent = [rollup, count + (count === 1 ? ' helper' : ' helpers')].filter(Boolean).join(' · ');
   menu.querySelector('a').href = pid ? 'projects?project=' + encodeURIComponent(pid) : 'projects';
   menu.style.left = Math.min(button.offsetLeft, Math.max(6, shell.clientWidth - menu.offsetWidth - 8)) + 'px';
-  if (focus) menu.querySelector('a').focus();
+  if (focus) menu.querySelector('a:not([hidden]),button:not([hidden])')?.focus();
 }
 
 // In-session project links keep the live terminal and draft mounted. Modified clicks
@@ -2188,6 +2222,7 @@ window.addEventListener('click', async event => {
   } catch { if (!_sig.aborted) alert('Could not load project settings. Try again.'); }
 }, { capture:true, signal:_sig });
 
+function bindSessionDetails() {
 $('#session-details').addEventListener('click', e => {
   const target = e.target.closest('a,button');
   if (!target) return;
@@ -2221,6 +2256,7 @@ window.addEventListener('aios:rename-session', () => {
   setDetailsOpen(false);
   startTitleEdit();
 }, {signal:_sig});
+}
 
 function renderHeaderTitle(s) {
   if (!s) return;
@@ -2352,6 +2388,12 @@ async function saveTitle() {
   const requestToken = requestScope.capture();
   titleBusy = true;
   try {
+    if (desktopMac) {
+      await desktop.rename(title);
+      requestScope.guard(requestToken);
+      titleEditing=false;
+      return;
+    }
     const r = await api(`api/session/${requestToken.id}/title`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

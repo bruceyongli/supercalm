@@ -5,7 +5,7 @@ import {navigate} from './navigation.js';
 import {desktopRequest,desktopURL,rememberDevices,registeredDesktop} from './desktop-client.js';
 
 const option=(id,label)=>`<option value="${esc(id)}">${esc(label)}</option>`;
-export function openDesktopSetup({mode='setup',device='',host=document.body,signal,onOpen,onClose,onDone}={}) {
+export function openDesktopSetup({mode='setup',device='',projectHint,host=document.body,signal,onOpen,onClose,onDone}={}) {
   if(signal?.aborted || document.querySelector('dialog.dc-connect'))return;
   const modal=document.createElement('dialog');
   modal.className='dc-connect st-ui';
@@ -26,7 +26,11 @@ export function openDesktopSetup({mode='setup',device='',host=document.body,sign
   // this dialog, scoped to the Mac that will receive the operation.
   const forms=new Map();
   function formFor(device) {
-    if(!forms.has(device))forms.set(device,{project:'',url:''});
+    if(!forms.has(device)) {
+      const hint=projectHint?.device===device && projectHint.project;
+      const matches=hint && overview?.projects?.filter(p=>p.title===hint);
+      forms.set(device,{project:hint?(matches?.length===1?matches[0].id:'missing'):'',url:''});
+    }
     return forms.get(device);
   }
   const call=(action,fields)=>desktopRequest(mac.value,action,fields,ctrl.signal);
@@ -85,11 +89,15 @@ export function openDesktopSetup({mode='setup',device='',host=document.body,sign
     }
   }
   const finish=result=>{
-    if(!live() || result.device!==mac.value || !result.session?.id)throw Error('No conversation was confirmed.');
+    if(!live() || result.device!==mac.value || !result.session?.id || desktopURL(result.device,result.session.id)==='./')throw Error('No conversation was confirmed.');
     opened=true;
     close();
+    const target=desktopURL(result.device,result.session.id);
+    if(target==='session'+location.search)window.dispatchEvent(new CustomEvent('aios:desktop-opened',{
+      detail:new URLSearchParams(location.search).get('id'),
+    }));
     if(onOpen)onOpen(result);
-    else navigate(desktopURL(result.device,result.session.id));
+    else navigate(target);
   };
   function ready() {
     const form=formFor(mac.value);
@@ -105,7 +113,14 @@ export function openDesktopSetup({mode='setup',device='',host=document.body,sign
       <button data-import aria-pressed="${importing}">Import session</button></div>
       <div data-intent-view></div>`;
     q('[data-new]').onclick=()=>{mode='new';ready();};
-    q('[data-import]').onclick=()=>{mode='import';ready();};
+    q('[data-import]').onclick=()=>{
+      mode='import';
+      if(overview.chats)return ready();
+      void run('Checking the open conversation…',async()=>{
+        overview=await call('list',{candidates:true});
+        if(live())ready();
+      });
+    };
     const area=q('[data-intent-view]');
     if(create) {
       const projects=overview.projects||[];
@@ -141,8 +156,8 @@ export function openDesktopSetup({mode='setup',device='',host=document.body,sign
       area.innerHTML=`${current?'<button class="dc-current" data-current>Import open chat · '+esc(current)+'</button>':''}
         <form data-url><label>Private conversation link<input autocomplete="off" type="url" required placeholder="https://chatgpt.com/c/…"></label>
         <button class="st-primary">Import</button></form>
-        <small>Open the conversation in ChatGPT first. Verification copies its private link to the Mac clipboard. Your chat stays in ChatGPT.</small>
-        ${visible.length?'<h3>Visible on this Mac</h3><div class="dc-visible">'+visible.map(c=>`<button data-row="${esc(c.id)}">${esc(c.title)}${c.project?' · '+esc(c.project):''}</button>`).join('')+'</div>':''}`;
+        <small>Open the conversation in ChatGPT first. Verification copies its private link to the Mac clipboard. Only the conversation you choose appears in Sessions.</small>
+        ${visible.length?'<h3>Choose one chat from this Mac</h3><div class="dc-visible">'+visible.map(c=>`<button data-row="${esc(c.id)}">${esc(c.title)}${c.project?' · '+esc(c.project):''}</button>`).join('')+'</div>':''}`;
       const open=id=>run('Checking the conversation…',async()=>finish(await call('open',
         id==='current'?{id,currentTitle:current}:{id})),true);
       if(current)q('[data-current]').onclick=()=>open('current');
@@ -157,7 +172,7 @@ export function openDesktopSetup({mode='setup',device='',host=document.body,sign
       };
     } else {
       area.innerHTML='<p>ChatGPT Desktop is available on this Mac. Start a conversation or bring in a chat you already use.</p>';
-      next.hidden=false;next.textContent='Open workspace';
+      next.hidden=false;next.textContent='Back to sessions';
       next.onclick=()=>{
         const device=mac.value;
         opened=true;
@@ -204,7 +219,7 @@ export function openDesktopSetup({mode='setup',device='',host=document.body,sign
       return page(1,'Verify the connection','Allow Supercalm to read the visible ChatGPT controls on this Mac. Verification does not send a message or change settings.',
         'Verify and add',()=>run('Verifying the ChatGPT window…',()=>check('register'),true));
     }
-    overview=await call(registered?'list':'register');
+    overview=await call(registered?'list':'register',{candidates:mode==='import'});
     if(live())ready();
   }
   const load=()=>run('Checking devices…',async()=>{

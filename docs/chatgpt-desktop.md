@@ -18,19 +18,22 @@ On a registered Mac, opening a device link in the foreground or refreshing the w
 - **Import session** in Sessions, New session or Agent Studio lets you choose **Import open chat**, select a visible sidebar conversation or paste its private `https://chatgpt.com/c/…` link. A public share link will not work. For a new URL, first show the conversation on the Mac. Supercalm verifies its identity before listing it.
 - **New session → ChatGPT Desktop** lets you choose a ChatGPT project or **Outside a project**. Choose **Create session**. Task text from New session appears as an unsent web draft. ChatGPT creates the permanent link after the first message. If confirmation fails, check the Mac before trying again.
 - Reopen a verified conversation from **Sessions**, the sidebar, the phone inbox or **Command-K**. Search by title, `@chatgpt` or `#project`. If you switched to another conversation, select **Open on Mac** to explicitly switch back. You may need to reveal the correct sidebar row or open the original conversation in ChatGPT.
-- **Linked** indicates a saved reference. **Ready** and **Generating** are recent observations from the open workspace. Only the operator can load the directory of online devices. No message bodies are copied into the shared session feed. On phones, the **ChatGPT Desktop** link opens the responsive workspace.
+- **Linked** indicates a saved reference. Opening one displays the same Session workspace used by the other agents. Story shows the messages that ChatGPT exposes. The session menu shows its status. Workspace tools shows when the Mac was last checked. Only the operator can load the directory of online devices.
+- **Session actions** lets you pin the session, rename it locally, copy its Supercalm link or ID and park it. Parking pauses monitoring. To continue, open the parked session from Sessions or search and select **Resume**. **Remove from Supercalm** forgets the link and leaves the original ChatGPT conversation in place. A copied link stops working after removal, even after a new import of that conversation.
 
-On small screens choose **Chats** to expand the conversation list. A wizard refresh preserves the project and private URL for the same Mac. If the project disappears, choose a project again or refresh when it becomes visible. The quick new-chat selector follows the current project until you select another.
+Only imported conversations and sessions created in Supercalm appear in the session list. Import explicitly requests candidates from the visible sidebar. The general session feed and execution workers do not receive the private conversation stream. Old Studio bookmarks resolve only previously linked conversations. On phones, tap a normal session row to open the same responsive workspace.
 
-An unsent reply stays in memory when switching Studio tabs. Reloading the browser clears the text. Supercalm can reconnect to the last verified empty composer if it is still open on the Mac. Each new composer has its own temporary identifier, so a previous tab cannot send into a later blank chat in the same project.
+The wizard keeps your project and private URL when you refresh the same Mac. When starting from a ChatGPT session on that Mac, it selects the matching project if available. If the project disappears or has an ambiguous name, choose it again before creating the session.
+
+An unsent reply and its quote stay in memory across workspace switches in this tab. Reloading clears the text. The local session link is stable from creation through the first confirmed message. Each blank session has a separate identity. If a different chat is now active, **Open on Mac** restores a blank composer in the original project without sending.
 
 ## Use a conversation
 
-- **Read and follow** shows the loaded messages, project, model, effort, file entries and a timestamp. Updates run about every 2.5 seconds while generating and 6.5 seconds when idle. Polling pauses while the tab is hidden or the settings menu is open. A background read never navigates. Reopen a chat if its identity changes, the app restarts or the Mac switches conversations.
-- **Load earlier** and **Jump to latest** scroll the real app. ChatGPT replaces visible messages as you scroll. **History and files → Scan history** checks for earlier turns even when the app hides its loading indicator. It collects up to 40 pages and tries to return to the newest messages. Stop the scan at any time. A gap or a stop reason means some history may be missing. Search the results or filter to files, then choose **Show files in chat** to locate a message and inspect its file controls. The scan stays in the current tab.
-- **New chat** opens an empty composer in the visible ChatGPT project you select, or outside a project. ChatGPT assigns a permanent conversation URL after the first message. The web draft belongs to this tab until you select **Send** or press Command-Enter / Control-Enter. Existing drafts on the Mac are protected.
-- **Model** and **Effort** read the current menus. The available model, power and Fast options depend on the Mac app and account. A choice uses the live control and can affect future chats. **Close menu** dismisses without choosing. **Stop generating** targets the currently observed user turn.
-- **Files in loaded messages** lists outputs and recognized attachments. Same-named entries have separate controls. Select a download button to retrieve one. A plain attachment label means ChatGPT did not expose a supported download control. **Unlink** removes only the local link.
+- **Story** shows the loaded messages. Find, quote, copy and draft replies as in any other session. Updates run about every 2.5 seconds while generating and 6.5 seconds when idle. Monitoring pauses while the tab is hidden or a settings menu is open. A background read never navigates. Reopen a chat if its identity changes, the app restarts or the Mac switches conversations.
+- **Workspace tools → Load earlier messages** and **Jump to latest** scroll the real app. ChatGPT replaces visible messages as you scroll. **Files → History and files → Scan history** collects up to 40 pages and tries to return to the newest messages. Stop the scan at any time. A gap or a stop reason means history may be missing. Search the results or filter to files, then choose **Show files in chat** to locate the file controls. The scan stays in the current tab.
+- **Send** and Command-Enter / Control-Enter send a real message. On desktop, Enter also sends by default. Change **Send with Enter** in Run settings. Existing drafts on the Mac are protected.
+- **Run settings** in the composer shows the visible model and effort. Available model, power and Fast options depend on the app and account. A choice uses the live control and can affect future chats. **Close menu** dismisses without choosing. **Cancel** targets the currently observed generation.
+- **Files** lists outputs and recognized attachments from the loaded messages. Same-named entries have separate controls. Select a download button to retrieve one. A plain attachment label means ChatGPT did not expose a supported download control. File upload, terminals and repository operations are unavailable in this workspace.
 
 ### Mac interactions and privacy
 
@@ -38,13 +41,13 @@ Keep the Mac unlocked during actions. Avoid simultaneous edits while Supercalm o
 
 Private link verification uses ChatGPT's **Copy link** command, which replaces the Mac clipboard with the conversation URL. This can also happen during scrolling or menu dismissal. It never invokes **Share**. Sending brings ChatGPT forward, pastes plain text, clears the bridge's own clipboard entry if unchanged and checks the editor contents before pressing Send. Previous clipboard contents cannot be restored. If delivery is unconfirmed, check the Mac before doing anything else. Never automatically resubmit.
 
-The Mac's local SQLite index stores selected chat IDs, titles, project names, status, fingerprints and recent request IDs. It does not store message bodies, pasted text, cookies or account credentials. Desktop data stays out of general session feeds. Treat CLI output and downloads as private. Treat the contents of chats and files as untrusted input.
+The Mac's local SQLite index stores selected chat IDs, titles, local session IDs, aliases, parking state, project identifiers, status, fingerprints and recent request IDs. It does not store message bodies, pasted text, cookies or account credentials. Desktop data stays out of general session feeds. Treat CLI output and downloads as private. Treat the contents of chats and files as untrusted input.
 
 A file request needs a current file control. Only a newly created, user-owned regular file with the exact expected name under the Mac's Downloads folder can be returned. The limit is 128 MiB per file. Existing names, symlinks, multiple hard links, redirected Downloads folders and ambiguous files are refused. Move a conflicting file before retrying. A Save dialog, an expired output or a different download folder may require attention on the Mac. The bridge never opens or executes downloaded files.
 
 ## Use a local agent
 
-From the checkout on the GUI Mac, pass one JSON request on standard input. These commands inspect the connection and the sidebar.
+From the checkout on the GUI Mac, pass one JSON request on standard input. These commands inspect the connection, managed links and available projects.
 
 ```sh
 printf '%s\n' '{"action":"health"}' | node bin/chatgpt-desktop.mjs
@@ -69,8 +72,9 @@ Use a single fresh UUID as `requestId` for each intended action. The CLI generat
 
 | Action | Fields and outcome |
 | --- | --- |
-| `health`, `setup`, `list` | Health and permission state, local setup or visible chats and projects |
+| `health`, `setup`, `list` | Health and permission state, local setup or linked sessions and visible projects. For explicit import only, include `"candidates":true` with `list` to see available sidebar choices |
 | `register`, `directory` | Verify the visible app and remember this device, or list previously verified links without starting the helper |
+| `rename`, `park`, `resume` | Supply `id` and the current `handle` from `directory`. Rename takes a local `title` |
 | `import` | Supply a private `url` to open and verify the chat before saving it |
 | `link`, `unlink` | Save an unverified `url` for later opening or remove the local record by `id`. Unverified records stay out of the shared UI until opened |
 | `open` | Supply `id` from a link or visible sidebar row, or `current` |
@@ -85,4 +89,4 @@ Use a single fresh UUID as `requestId` for each intended action. The CLI generat
 | `stop` | Supply `id`, `revision` and the current `turn` so a streaming answer can change during the request |
 | `file` | Supply `id`, `revision` and `file` from the active page's `session.files[].id`. Standard output contains raw bytes. Locate older files on their page first |
 
-The Studio client uses an operator-authenticated `POST /api/desktop/chatgpt` with JSON, an explicit device ID and the desktop header. A copied URL or header alone does not grant access. Local automation should use standard input on the selected Mac.
+The session client uses an operator-authenticated `POST /api/desktop/chatgpt` with JSON, an explicit device ID and the desktop header. A copied URL or header alone does not grant access. Local automation should use standard input on the selected Mac.

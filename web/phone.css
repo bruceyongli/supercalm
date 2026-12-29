@@ -165,8 +165,6 @@ a { color: var(--blue); text-decoration: none; }
 .ph-app-foot button { min-height: 34px; color: var(--tx-mut); text-decoration: underline; text-underline-offset: 3px; }
 .ph-app-foot button:active { color: var(--tx); }
 .sec-label .cnt.neutral { background: rgba(120, 170, 255, .16); color: #79b8ff; }
-.sec-label .ph-chatgpt { margin-left:auto; padding:10px 0 10px 10px; font:550 13px/1.5 system-ui,sans-serif; letter-spacing:normal; color:#8edbc8; text-decoration:none; }
-.dc-linked:not([hidden]) + .stale-strip { display:none; }
 .dot { width: 8px; height: 8px; border-radius: 4px; flex-shrink: 0; }
 .dot.pulse { animation: scPulse 2.8s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .dot.pulse { animation: none; } }

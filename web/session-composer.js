@@ -83,14 +83,14 @@ export function fitSettingSelect(el) {
 
 export function mountComposer({
   shell,id,signal:_sig,sendInput,updateSendState,revealDraft,fork,hint:agentHint,stt,
-  onSize,onViewport,onOpenSettings,closeActions,onTyping,commands=()=>[],
+  onSize,onViewport,onOpenSettings,closeActions,onTyping,commands=()=>[],storage,onCloseSettings,
 }) {
   const $=selector=>shell.querySelector(selector);
   const reply=$('#reply'),messageBox=$('#message-box'),fileInput=$('#file-input');
   const micBtn=$('#mic'),sendBtn=$('#send'),speechPreview=$('#dictation-preview');
   const attachBtns=[...messageBox.querySelectorAll('.attach-btn')];
   const draftKey=`aios_draft_${id}`;
-  const quote=installQuote($('#composer-quote'),id,reply);
+  const quote=installQuote($('#composer-quote'),id,reply,storage);
   const finePointer=matchMedia('(pointer: fine)');
   $('#composer-settings-popover').append($('#composer-hint'));
   sendBtn.onclick=sendInput;
@@ -117,6 +117,7 @@ export function mountComposer({
       closePalette();
       closeAddMenu();
     }
+    if (!open && composer.classList.contains('settings-open')) onCloseSettings?.();
     composer.classList.toggle('settings-open', open);
     trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
@@ -259,12 +260,12 @@ export function mountComposer({
   let cmdHistory = [];
   let histIdx = null; // null = editing the live draft; otherwise an index into cmdHistory
   let histStash = ''; // the live draft, parked here while you browse history
-  try { cmdHistory = (JSON.parse(localStorage.getItem(HIST_KEY) || '[]') || []).filter((x) => typeof x === 'string'); } catch {}
+  try { cmdHistory = (JSON.parse((storage || localStorage).getItem(HIST_KEY) || '[]') || []).filter((x) => typeof x === 'string'); } catch {}
 
   function persistDraft() {
     // Save the REAL unsent draft, never a peeked history entry: while navigating that's the stash.
     const v = histIdx === null ? reply.value : histStash;
-    try { v ? localStorage.setItem(draftKey, v) : localStorage.removeItem(draftKey); } catch {}
+    try { v ? (storage || localStorage).setItem(draftKey, v) : (storage || localStorage).removeItem(draftKey); } catch {}
   }
   function rememberHistory(text) {
     const t = String(text || '').trim();
@@ -274,14 +275,14 @@ export function mountComposer({
         cmdHistory = cmdHistory.slice(-HIST_MAX);
         if (histIdx !== null) histIdx = Math.max(0, histIdx - 1);
       }
-      try { localStorage.setItem(HIST_KEY, JSON.stringify(cmdHistory)); } catch {}
+      try { (storage || localStorage).setItem(HIST_KEY, JSON.stringify(cmdHistory)); } catch {}
     }
   }
   function pushHistory(text) {
     rememberHistory(text);
     histIdx = null;
     histStash = '';
-    try { localStorage.removeItem(draftKey); } catch {}
+    try { (storage || localStorage).removeItem(draftKey); } catch {}
   }
 
   function setComposer(val) {
@@ -314,7 +315,7 @@ export function mountComposer({
     histIdx=null;
     histStash='';
     let saved='';
-    try { saved=localStorage.getItem(draftKey) || ''; } catch {}
+    try { saved=(storage || localStorage).getItem(draftKey) || ''; } catch {}
     setComposer(saved);
     lastFreeText=saved;
     quote.restore();

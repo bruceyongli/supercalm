@@ -14,18 +14,8 @@ import { renderGroupedSessionList, parentContextHtml } from '../session-groups.j
 import { relatedSessionOrder } from '../session-family.js';
 import { reportKind, sessionMatch } from '../workspace-actions.js';
 import { sameAttentionMessage } from '../attention-preview.js';
-import { desktopRows,hasDesktopAgent,renderDesktopLinks } from '../desktop-client.js';
+import { hasDesktopAgent } from '../desktop-client.js';
 import { openDesktopSetup } from '../desktop-setup.js';
-function desktopSection(){
-  renderDesktopLinks(host?.querySelector('[data-chatgpt-list]'));
-  // The private directory can arrive after an empty terminal-session snapshot.
-  const home=getHome();
-  const showWelcome=!home.sessions.length && !desktopRows().length;
-  if(host && !home.sessions.length && showWelcome!==!!host.querySelector('#dk-hero-start'))renderInbox(home);
-  const line=host?.querySelector('[data-dk-setupline]');
-  if(line)paintSetupLine(line);
-}
-
 // The empty-inbox hero's setup line is HONEST: "setup complete" only when the onboarding gates
 // (a CLI installed + a credential) actually pass; otherwise it points at the wizard. Checked once
 // per mount (three tiny GETs), painted in place — the hero renders instantly either way.
@@ -239,7 +229,7 @@ function renderInbox(home) {
     </div>` };
   };
   const cardSpecs = recentCards.map(cardSpec);
-  if (!cards.length) cardSpecs.push((home.sessions || []).length === 0 && !desktopRows().length
+  if (!cards.length) cardSpecs.push((home.sessions || []).length === 0
     ? { key: 'empty:first', html: `<div class="dk-hero" data-dk-allclear><span data-dk-setupline><span class="ok">✓ this box is yours</span></span><p>Start with ChatGPT Desktop on a Mac or choose a project for a coding or design agent.</p><button class="dk-new" id="dk-hero-start">▶ Start first session</button></div>` }
     : { key: 'empty:clear', html: '<div class="dk-allclear" data-dk-allclear>All clear — nothing needs you.</div>' });
   const olderCardsEl = $('#dk-older-cards');
@@ -542,15 +532,12 @@ export function init(el, params = {}) {
         </section>
         <div class="dk-sec-row dc-session-head">SESSIONS <div><button type="button" data-import-chat>Import session</button>
           <button type="button" data-new-session>New session</button></div></div>
-        <div data-chatgpt-list class="dc-linked" hidden></div>
         <div id="dk-rows"></div>
       </section>
     </div>`;
   reportFilter = 'all';
   host.querySelector('[data-import-chat]').onclick=()=>openDesktopSetup({mode:'import'});
   host.querySelector('[data-new-session]').onclick=()=>openLaunch();
-  desktopSection();
-  window.addEventListener('aios:desktop-links',desktopSection);
   const query = $('#dk-filter-q');
   const filter = kind => {
     reportFilter = kind;
@@ -611,7 +598,6 @@ export function init(el, params = {}) {
 }
 
 export function teardown() {
-  window.removeEventListener('aios:desktop-links',desktopSection);
   try { unsub?.(); } catch {}
   try { unsubOnTheGo?.(); } catch {}
   unsub = null; unsubOnTheGo = null; host = null; statusFilter = ''; choiceSelections.clear();

@@ -13,7 +13,7 @@ export function sessionIndicator(session = {}) {
   }
   const state = session.status || 'starting';
   const label = failedLaunch(session) ? 'Launch failed' : state === 'starting' && session.status_reason === 'execution-copying' ? 'Preparing workspace'
-    : { working: 'Working', waiting: 'Waiting', starting: 'Starting', exited: 'Stopped', error: 'Failed' }[state] || state;
+    : { linked: 'Linked', working: 'Working', waiting: 'Waiting', starting: 'Starting', exited: 'Stopped', error: 'Failed' }[state] || state;
   return { state, label, detail: state === 'waiting' ? 'Waiting for your reply or review' : label,
     dot: state === 'working' ? 'ok pulse' : state === 'waiting' ? 'warn' : state === 'error' ? 'error' : '',
     color: { working: '#3fb950', waiting: '#d29922', starting: '#58a6ff', error: '#f85149' }[state] || '#8b949e', blocked: false };

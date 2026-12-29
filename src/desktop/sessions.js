@@ -12,29 +12,63 @@ export function desktopIndex(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS links (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, seen INTEGER, state TEXT, identity TEXT, project TEXT
   );
+  CREATE TABLE IF NOT EXISTS managed (
+    id TEXT PRIMARY KEY, handle TEXT UNIQUE NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+    alias TEXT, parked INTEGER NOT NULL DEFAULT 0, project_key TEXT
+  );
+  INSERT OR IGNORE INTO managed(id) SELECT id FROM links WHERE seen IS NOT NULL;
   CREATE TABLE IF NOT EXISTS receipts (nonce TEXT PRIMARY KEY, started INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS blank_chat (slot INTEGER PRIMARY KEY CHECK(slot=1), fingerprint TEXT, handle TEXT);
   CREATE TABLE IF NOT EXISTS connection (id INTEGER PRIMARY KEY CHECK(id=1), verified INTEGER NOT NULL);`);
   const register=db.prepare('INSERT OR REPLACE INTO connection VALUES(1,?)');
   const saved=db.prepare('SELECT 1 FROM connection WHERE id=1 UNION ALL SELECT 1 FROM links WHERE seen IS NOT NULL LIMIT 1');
-  const list=db.prepare('SELECT id,title,seen,state,project FROM links ORDER BY seen DESC, rowid DESC');
+  const list=db.prepare(`SELECT l.id,l.title,l.seen,l.state,l.project,m.handle,m.alias,m.parked
+    FROM links l LEFT JOIN managed m ON l.id=m.id ORDER BY l.seen DESC,l.rowid DESC`);
   const bindings=db.prepare('SELECT id,identity,project FROM links WHERE identity IS NOT NULL AND title=?');
   const bind=db.prepare('UPDATE links SET identity=?, project=? WHERE id=?');
   const remember=db.prepare('INSERT OR IGNORE INTO links(id,title) VALUES(?,?)');
   const update=db.prepare('UPDATE links SET title=?, seen=?, state=?, project=COALESCE(?,project) WHERE id=?');
+  const unchanged=db.prepare('SELECT 1 FROM links WHERE id=? AND title=? AND state=? AND project IS ? AND seen IS NOT NULL');
+  const manage=db.prepare('INSERT OR IGNORE INTO managed(id,project_key) VALUES(?,?)');
+  const find=db.prepare('SELECT * FROM managed WHERE id=?');
+  const rename=db.prepare('UPDATE managed SET alias=? WHERE id=?');
+  const park=db.prepare('UPDATE managed SET parked=? WHERE id=?');
+  const forget=db.prepare('DELETE FROM managed WHERE id=?');
+  const promote=db.prepare('UPDATE managed SET id=? WHERE id=?');
   const remove=db.prepare('DELETE FROM links WHERE id=?');
   const reserve=db.prepare('INSERT OR IGNORE INTO receipts VALUES(?,?)');
   const expire=db.prepare('DELETE FROM receipts WHERE started<?');
   const currentBlank=db.prepare('SELECT handle FROM blank_chat WHERE slot=1 AND fingerprint=?');
   const saveBlank=db.prepare('INSERT OR REPLACE INTO blank_chat VALUES (1,?,?)');
+  const dropBlank=db.prepare('DELETE FROM blank_chat WHERE handle=?');
   const clearBlank=db.prepare('DELETE FROM blank_chat WHERE slot=1');
   return {
     list:()=>list.all(),
     register:()=>register.run(Date.now()),
     registered:()=>!!saved.get(),
     link:(id,title)=>remember.run(id,title),
-    seen:(id,title,state,project)=>update.run(title,Date.now(),state,project||null,id),
-    remove:id=>remove.run(id),
+    seen(id,title,state,project,projectKey=null,observing=false) {
+      // Polling an unchanged idle chat must not move it ahead of active work.
+      if(observing && unchanged.get(id,title,state,project||null))return;
+      manage.run(id,projectKey);
+      update.run(title,Date.now(),state,project||null,id);
+    },
+    find:id=>find.get(id),
+    rename:(id,title)=>rename.run(title || null,id),
+    park:(id,value)=>park.run(value?1:0,id),
+    remove(id) {forget.run(id);remove.run(id);dropBlank.run(id);},
+    promote(draft,id) {
+      // The private URL only exists after the first confirmed user turn.
+      // Keep the same workspace link, pin, name and draft scope across that transition.
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        forget.run(id);
+        promote.run(id,draft);
+        remove.run(draft);
+        clearBlank.run();
+        db.exec('COMMIT');
+      } catch(e) {db.exec('ROLLBACK');throw e;}
+    },
     bind:(id,identity,project)=>bind.run(JSON.stringify(identity),project || null,id),
     bindings:title=>bindings.all(title).map(b=>({...b,identity:JSON.parse(b.identity)})),
     blank:fingerprint=>currentBlank.get(fingerprint)?.handle,
@@ -54,7 +88,7 @@ const invalid = () => issue('Choose a conversation or paste its https://chatgpt.
 const changed = () => issue('This conversation changed. Refresh to check it before continuing.');
 const unconfirmed = () => issue('Delivery unconfirmed. Check the conversation and draft on the Mac before sending again.');
 const writable = new Set(['open','new','reply','stop','options','configure','file','dismiss','older','latest','recheck']);
-const actions = new Set([...writable,'health','setup','list','link','unlink','read','directory','register','import']);
+const actions = new Set([...writable,'health','setup','list','link','unlink','read','directory','register','import','rename','park','resume']);
 const metadata = ({id,title,project})=>({id,title,...(project?{project}:{})});
 const configOf = v => Object.fromEntries(Object.entries(v.settings).filter(([,c])=>c).map(([k,c])=>[k,c.label]));
 function revision(v) {
@@ -136,19 +170,23 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     const result=await run({pid,stamp,index:control.index,...(text?{op:'type',text}:{op})});
     if (!result?.ok) throw issue('The action is unconfirmed. Check the Mac.');
   }
-  function catalog(v) {
-    return {links:index.list(),active:v.active,blank:isBlank(v)?v.blank:undefined,
-      chats:v.chats.map(metadata),currentTitle:v.heading?.label,
+  const links=()=>index.list().filter(l=>l.seen && l.handle);
+  function catalog(v,candidates=false) {
+    // Sidebar titles are only needed while explicitly choosing an import.
+    const known=links();
+    return {links:known,active:known.some(l=>l.id===v.active)?v.active:undefined,
+      blank:isBlank(v) && known.some(l=>l.id===v.blank)?v.blank:undefined,
+      ...(candidates?{chats:v.chats.map(metadata),currentTitle:v.heading?.label || (v.active?v.title:undefined)}:{}),
       projects:v.projects.map(metadata),canStart:!!v.newChat || !!v.projects.length};
   }
-  function snapshot(v,id) {
+  function snapshot(v,id,observing=false) {
     if (!matches(v,id)) throw changed();
     const title=v.title || index.list().find(s=>s.id===id)?.title || (v.active?'ChatGPT':'New chat');
     if (v.active) {
-      index.seen(id,title,v.status,v.project?.title);
+      index.seen(id,title,v.status,v.project?.title,null,observing);
       if (v.desktop && v.heading && identity(v).turns.length) index.bind(id,identity(v),v.project?.title);
     }
-    return {...catalog(v),session:{id,title,url:v.active?chatUrl(id):null,project:v.project?.title,
+    return {links:links(),session:{id,title,url:v.active?chatUrl(id):null,project:v.project?.title,
       status:v.status,turn:turnKey(v),header:headerKey(v,id),observedAt:Date.now(),revision:revision(v),messages:v.messages,config:configOf(v),
       files:v.files.map(({id,name,message,downloadable,preview})=>({id,name,message,downloadable,preview})),
       older:v.older && !!v.first,canProbeEarlier:canProbeEarlier(v,id),latest:!!v.bottom,hasDraft:!!v.value || !!v.send?.enabled,
@@ -280,6 +318,7 @@ export function desktopSessions({index, run=native, check=setup, download=collec
       (next.value===text || next.value===text+'\n') && next.send?.enabled && !next.stop && !next.items.length && !next.viewer,
       issue('Text or send control unconfirmed. Check the draft on the Mac. Send was not pressed.'));
     const starting=!v.active;
+    const existing=starting && new Set(index.list().filter(l=>l.seen).map(l=>l.id));
     try {
       await use(ready,ready.send);
       const sent=await until(next=>{
@@ -289,30 +328,36 @@ export function desktopSessions({index, run=native, check=setup, download=collec
       },unconfirmed());
       if (starting && !sent.active) {
         const linked=await verify(sent);
+        if(existing.has(linked.active))throw unconfirmed();
+        index.promote(id,linked.active);
         return snapshot(linked,linked.active);
       }
-      if (starting) index.link(sent.active,sent.title||'New chat');
+      if (starting) {
+        if(existing.has(sent.active))throw unconfirmed();
+        index.link(sent.active,sent.title||'New chat');
+        index.promote(id,sent.active);
+      }
       return snapshot(sent,sent.active);
     } catch { throw unconfirmed(); }
   }
   return async function submit(body) {
     const {action,id}=body || {};
     if (!actions.has(action)) throw issue('Unknown desktop action.',400);
-    if (action==='directory') return {registered:index.registered(),links:index.list().filter(l=>l.seen)};
+    if (action==='directory') return {registered:index.registered(),links:links()};
     if (action==='health' || action==='setup') {
       const registered=index.registered();
       const health=await check(action,{
         wake:action==='health' && registered && body.wake===true && !body.lockCheck,
         lockCheck:action==='health' && body.lockCheck===true,
       });
-      return {health,registered,links:index.list()};
+      return {health,registered,links:links()};
     }
     if (action==='register') {
       const v=await inspect();
       if (v.conflict || v.viewer || !v.composer && !v.stop)
         throw issue('Sign in to ChatGPT, open a chat in the main window and check again.');
       index.register();
-      return {...catalog(v),registered:true};
+      return {...catalog(v,body.candidates===true),registered:true};
     }
     if (action==='import') {
       const target=chatId(body.url);
@@ -321,6 +366,7 @@ export function desktopSessions({index, run=native, check=setup, download=collec
       const v=await openChat(await inspect(),target);
       if (!matches(v,target)) throw changed();
       index.link(target,v.title || target);
+      index.park(target,false);
       return snapshot(v,target);
     }
     if (action==='link') {
@@ -331,35 +377,60 @@ export function desktopSessions({index, run=native, check=setup, download=collec
       return {links:index.list(),linked:target};
     }
     if (!['list','new'].includes(action) && !validChat(id) && !(action==='open' && typeof id==='string' && /^(?:current|row-[a-f0-9]{32})$/.test(id))) throw invalid();
+    const managed=id && index.find(id);
+    // A stale tab cannot reopen a removed conversation or act on a later re-import.
+    if (body.handle!==undefined && (!managed || managed.handle!==body.handle || (action==='open' && managed.parked))) throw changed();
+    if (['rename','park','resume'].includes(action)) {
+      if (!managed || !body.handle) throw changed();
+      index.claim(body.requestId);
+      if (action==='rename') {
+        if(typeof body.title!=='string' || body.title.length>160 || /[\x00-\x1f]/.test(body.title))
+          throw issue('Choose a single-line name up to 160 characters.',400);
+        index.rename(id,body.title.trim());
+      } else index.park(id,action==='park');
+      return {links:links()};
+    }
     if (action==='unlink') {
+      index.claim(body.requestId);
       // Older installations verified chats before there was a device record.
       if(index.registered())index.register();
       index.remove(id);
-      return {links:index.list()};
+      return {links:links()};
+    }
+    if (!['list','new','open'].includes(action) && (!managed || managed.parked)) {
+      if (action==='read') return {away:true,links:links()};
+      throw changed();
     }
     if (writable.has(action)) index.claim(body.requestId);
     let v=await inspect();
-    if (action==='list') return catalog(v);
-    if (action==='new') {
+    if (action==='list') return catalog(v,body.candidates===true);
+    const reopen=action==='open' && id.startsWith('draft-');
+    if (reopen && (!managed || !body.handle || managed.parked)) throw changed();
+    if (action==='new' || reopen) {
       if (v.value || v.send?.enabled || v.stop || v.viewer || v.items.length)
         throw issue('Finish the existing draft or action on the Mac before starting a chat.');
-      const blank=await newChat(v,body.project);
+      const blank=await newChat(v,reopen?managed.project_key:body.project);
       await sleep(350);
       v=await inspect();
       if(!isBlank(v) || blankFingerprint(v)!==blankFingerprint(blank)) throw changed();
-      v.blank='draft-'+key(body.requestId);
+      v.blank=reopen?id:'draft-'+key(body.requestId);
       index.beginBlank(blankFingerprint(v),v.blank);
-      return body.text ? reply(v,v.blank,body.text) : snapshot(v,v.blank);
+      index.link(v.blank,'New chat');
+      index.seen(v.blank,'New chat',v.status,v.project?.title,v.project?.id);
+      return !reopen && body.text ? reply(v,v.blank,body.text) : snapshot(v,v.blank);
     }
     if (action==='open') {
       if(id==='current' && body.currentTitle && body.currentTitle!==(v.heading?.label || v.title))throw changed();
       v=await openChat(v,id);
-      if (v.active) index.link(v.active,v.title||v.active);
+      if (v.active) {
+        index.link(v.active,v.title||v.active);
+        index.park(v.active,false);
+      }
       return snapshot(v,v.active || id);
     }
     if (action==='read') {
-      if (!matches(v,id)) return {away:true,links:index.list()};
-      return snapshot(v,id);
+      if (!matches(v,id)) return {away:true,links:links()};
+      return snapshot(v,id,true);
     }
     if(action==='recheck') {
       if(!body.header || body.header!==headerKey(v,id) || v.conflict || v.active && v.active!==id ||

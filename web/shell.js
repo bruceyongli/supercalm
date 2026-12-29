@@ -7,7 +7,7 @@ import { api, escapeHtml as esc, fmtAgo, wireMic } from './common.js';
 import { navigate } from './navigation.js';
 import { isStaleSessionPatch, mergeSessionPatch, mergeSessionSnapshot } from './session-state.js';
 import { openAgentSetup } from './agent-setup.js';
-import { desktopRows, desktopState, desktopURL, keepDesktopDraft, loadDesktopLinks, renderDesktopLinks } from './desktop-client.js';
+import { desktopDevice, desktopRow, withDesktopSessions, desktopURL, keepDesktopDraft, loadDesktopLinks } from './desktop-client.js';
 import { openDesktopSetup } from './desktop-setup.js';
 import { modelPicker } from './model-select.js';
 import { attentionCopy, cleanAttentionText } from './attention-preview.js';
@@ -34,6 +34,7 @@ try {
   const saved = JSON.parse(localStorage.getItem(PIN_KEY) || '[]');
   if (Array.isArray(saved)) for (const id of saved.slice(-100)) if (typeof id === 'string') pins.add(id);
 } catch {}
+export const isPinned=id=>pins.has(id);
 export function pinLabel(id) { return pins.has(id) ? 'Unpin session' : 'Pin session'; }
 export function togglePin(id) {
   if (!id) return;
@@ -127,10 +128,10 @@ function recalcHome() {
     sessionOrder.push(id);
   }
   // Keep raw execution metadata in sessionsById for the session view and agent operations.
-  const sessions = mergedInto.size ? ordered.map(row => {
+  const sessions = withDesktopSessions(mergedInto.size ? ordered.map(row => {
     const owner = mergedInto.get(row.project_id);
     return owner ? { ...row, project_id: owner.id, project: owner.name, original_project_id: row.project_id } : row;
-  }) : ordered;
+  }) : ordered);
   home = {
     ...home,
     sessions,
@@ -138,7 +139,7 @@ function recalcHome() {
       waiting: sessionsByStatus(sessions, 'waiting').length,
       blocked: sessionsByStatus(sessions, 'blocked').length,
       working: sessionsByStatus(sessions, 'working').length,
-      live: sessions.filter((s) => ['starting', 'working', 'waiting'].includes(s.status)).length,
+      live: sessions.filter(isLiveSession).length,
       dismissed: sessions.filter((s) => s.dismissed).length,
     },
   };
@@ -383,7 +384,7 @@ function mountRail(side) {
     menu.style.top = `${up ? target.top - bounds.top - menu.offsetHeight - 3 : target.bottom - bounds.top + 3}px`;
   }
   function sessionActions(id) {
-    const session = sessionsById.get(id);
+    const session = home.sessions.find(row=>row.id===id);
     if (!session) return false;
     const family = sessionFamilies(home.sessions).find(f => f.members.some(s => s.id === id));
     const parent = family?.root;
@@ -394,14 +395,14 @@ function mountRail(side) {
     const isCurrent = new URLSearchParams(location.search).get('id') === id;
     menu.innerHTML = `<div class="rail-preview"><b>${esc(railTitle(session))}</b><span>${esc(title)}</span>
       <span>${esc(railIndicator(session).label)} · ${esc(fmtAgo(session.last_activity))}</span>
-      ${resourceLineHtml()}</div><hr>
+      ${desktopDevice(id)?'':resourceLineHtml()}</div><hr>
       <a href="${link(id)}">${isCurrent ? 'Back to conversation' : 'Open session'}</a>
       <button type="button" data-rail-pin="${esc(id)}">${pinLabel(id)}</button>
       ${session.project_id ? `<a href="projects?project=${encodeURIComponent(session.project_id)}">Project settings</a>` : ''}
       ${parent && parent.id !== id ? `<a href="${link(parent.id)}">Parent session</a>` : ''}
       ${helpers.length ? `<button type="button" data-rail-family="${esc(id)}" data-rail-filter="all">All helpers <span>${helpers.length}</span></button>` : ''}
       ${needs.length ? `<button type="button" data-rail-family="${esc(id)}" data-rail-filter="needs">Needs you <span>${needs.length}</span></button>` : ''}
-      <button type="button" data-rail-compare>Compare resources</button>
+      ${desktopDevice(id)?'':'<button type="button" data-rail-compare>Compare resources</button>'}
       ${isCurrent && $('#session-title-value') ? '<button type="button" data-rail-rename>Rename session</button>' : ''}`;
     menu.dataset.resourceId = id;
     return true;
@@ -417,8 +418,8 @@ function mountRail(side) {
       menu.innerHTML = projectMenu(project);
     }
     if (menu.id === 'rail-preferences') {
-      const active = sessionsById.get(new URLSearchParams(location.search).get('id'));
-      const pid = active?.project_id || stateCache?.projects?.find(p => p.name === active?.project)?.id;
+      const active = home.sessions.find(s=>s.id===new URLSearchParams(location.search).get('id'));
+      const pid = desktopDevice(active?.id)?null:active?.project_id || stateCache?.projects?.find(p => p.name === active?.project)?.id;
       menu.querySelector('[data-run-options]').hidden = !$('#composer-settings-toggle');
       menu.querySelector('[data-current-project]').href = pid ? 'projects?project=' + encodeURIComponent(pid) : 'projects';
       menu.querySelector('[data-open-group] span').textContent = railGroup === 'project' ? 'Project' : 'Recent';
@@ -508,15 +509,15 @@ function updateSidebarTrigger(button, expanded) {
   button.setAttribute('aria-label', button.title = (expanded ? 'Hide sidebar' : 'Show sidebar') + (count ? ' · ' + summary : ''));
 }
 
-function renderChatGPTLinks() {
-  renderDesktopLinks($('#dk-desktop-sessions'),{rail:true,hidden:railFilter!=='all'||!!railFamily});
+function refreshManagedSessions() {
+  recalcHome();
+  publishHome();
 }
 function renderSide() {
   const trigger = $('[data-rail-toggle]');
   if (trigger) updateSidebarTrigger(trigger, trigger.getAttribute('aria-expanded') === 'true');
   if (!$('#dk-counters')) return; // page without the shell mounted
   const workspace = !!$('#rail-scroll');
-  renderChatGPTLinks();
   const c = home.counts || {};
   const onHome = /\/(?:aios\/)?(?:index\.html)?$/.test(location.pathname);
   const activeFilter = onHome ? new URLSearchParams(location.search).get('status') : '';
@@ -560,7 +561,7 @@ function renderSide() {
        ${needsSessionAttention(s) ? `data-attention="${reportKind(s)}"` : ''} ${cleaning.has(s.id) ? 'data-cleaning' : ''}
        title="${esc(railTitle(s) + (cleaning.has(s.id) ? ' · ' + cleaning.get(s.id) : '') + hint)}">
       <span class="dk-sess-l1"><i class="dk-dot ${indicator.dot}" data-indicator="${esc(indicator.kind)}" role="img" aria-label="${esc(detail)}" title="${esc(detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool,s.toolLabel)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
-      <span class="dk-sess-l2">${s.project ? `<span class="dk-sess-proj" title="${esc(s.project)}">${esc(s.project)}</span>` : ''}${resourceLineHtml()}</span>
+      <span class="dk-sess-l2">${s.project ? `<span class="dk-sess-proj" title="${esc(s.project)}">${esc(s.project)}</span>` : ''}${desktopDevice(s.id)?'':resourceLineHtml()}</span>
     </a>` };
   };
   if (workspace) {
@@ -625,7 +626,7 @@ let appVersion = null; // footer build stamp; renderSide falls back to the hostn
 // operator is about to open, so the click paints instantly. Once per session per page; bounded to ~200 KB.
 const _prefetched = new Set();
 export function prefetchStory(id) {
-  if (!id || _prefetched.has(id)) return;
+  if (!id || desktopDevice(id) || _prefetched.has(id)) return;
   _prefetched.add(id);
   api(`api/session/${id}/story`).then((r) => {
     if (r?.sessionId !== id || !Array.isArray(r.events) || !r.events.length) return;
@@ -640,7 +641,7 @@ export function prefetchStory(id) {
 const SCREENS = [['Inbox', './'], ['Agent Studio', 'studio'], ['Parallel runs', 'studio?tab=runs'], ['Projects', 'projects'], ['Decisions', 'decisions'], ['Records', 'records'], ['Usage', 'usage'], ['Health', 'health'], ['Settings', 'settings']];
 // Snapshot membership/order on open. A new SSE row arriving between ArrowDown and Enter must
 // never switch the target under the operator. Reopen the palette to pick up a new ordering.
-let palSessions = [], palDesktop = [], palResults = [], palSel = 0, palOrigin = null;
+let palSessions = [], palResults = [], palSel = 0, palOrigin = null;
 function paletteItems(q) {
   const needle = q.trim().toLowerCase();
   const commands = SCREENS.map(([label, href]) => ({ kind: 'go', label, run: () => navigate(href) }));
@@ -649,18 +650,14 @@ function paletteItems(q) {
   commands.push({ kind:'action', label:'New ChatGPT session', run:()=>openDesktopSetup({mode:'new'}) });
   commands.push({ kind: 'action', label: 'Re-auth CLIs', run: () => (location.href = 'auth') });
   const current = new URLSearchParams(location.search).get('id');
-  if (current && sessionsById.has(current)) commands.push({ kind: 'action', label: pinLabel(current), run: () => togglePin(current) });
+  if (current && home.sessions.some(s=>s.id===current)) commands.push({ kind: 'action', label: pinLabel(current), run: () => togglePin(current) });
   const sessions = palSessions.filter(s => needle ? sessionMatch(s, needle, pins.has(s.id)) : isLiveSession(s) || pins.has(s.id));
   const rows = (needle ? sessions : sessions.slice(0, 6)).map(s => ({
     kind: s.toolLabel || s.tool || 'agent', label: railTitle(s), session: s,
     sub: [s.project, sessionIndicator(s).label, fmtAgo(s.last_activity)].filter(Boolean).join(' / '),
     run: () => navigate(`session?id=${encodeURIComponent(s.id)}`),
   }));
-  const chats=palDesktop.filter(s=>sessionMatch({title:s.title,project:s.project,tool:'chatgpt',id:s.id,
-    execution_node:s.mac,status:desktopState(s)==='Generating'?'working':'linked'},needle))
-    .slice(0,needle?50:3).map(s=>({kind:'ChatGPT',label:s.title,sub:[s.project,s.mac,desktopState(s)].filter(Boolean).join(' / '),
-      run:()=>navigate(desktopURL(s.device,s.id))}));
-  return [...rows,...chats,...commands.filter(c => c.label.toLowerCase().includes(needle))];
+  return [...rows,...commands.filter(c => c.label.toLowerCase().includes(needle))];
 }
 function renderPalette() {
   const input = $('#dk-palette-q');
@@ -725,7 +722,6 @@ function openPalette() {
   if (!$('#dk-palette') || $('#dk-launch')) return;
   palOrigin = document.activeElement;
   palSessions = jumpOrder(home.sessions, pins);
-  palDesktop = desktopRows();
   $('#dk-palette').hidden = false;
   $('#dk-palette-q').value = '';
   renderPalette();
@@ -735,7 +731,7 @@ function closePalette() {
   const dialog = $('#dk-palette');
   if (!dialog || dialog.hidden) return;
   dialog.hidden = true;
-  palSessions = []; palDesktop = []; palResults = [];
+  palSessions = []; palResults = [];
   $('#dk-palette-list').replaceChildren();
   if (palOrigin?.isConnected) palOrigin.focus({ preventScroll: true });
   palOrigin = null;
@@ -950,7 +946,8 @@ export async function openLaunch(opts = {}) {
   drawAgents(tools);
   function desktop(mode){
     if(!m.isConnected || opts.signal?.aborted)return;
-    openDesktopSetup({host:m,mode,device:device.value,signal:opts.signal,onDone({device}){
+    const active=desktopRow(new URLSearchParams(location.search).get('id'));
+    openDesktopSetup({host:m,mode,device:device.value,projectHint:active,signal:opts.signal,onDone({device}){
       if(!m.isConnected)return;
       closeLaunch();
       navigate(desktopURL(device));
@@ -1280,7 +1277,7 @@ export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
   const importSession=$('#dk-import-session');
   if(importSession){
     importSession.onclick=()=>{setDrawer(false);openDesktopSetup({mode:'import'});};
-    window.addEventListener('aios:desktop-links',renderChatGPTLinks);
+    window.addEventListener('aios:desktop-links',refreshManagedSessions);
     const reload=async()=>loadDesktopLinks((await getLaunchOptions())?.executionDevices||[]);
     void reload();
     window.addEventListener('execution-devices-changed',reload);

@@ -10,7 +10,7 @@ export const designers = [
 ].map(agent=>({...agent,role:'designer',workspace:'canvas',runtime:'codex'}));
 
 export const chatGPTAgent = {
-  id:'chatgpt-desktop',label:'ChatGPT Desktop',role:'general',workspace:'desktop',
+  id:'chatgpt-desktop',label:'ChatGPT Desktop',role:'general',workspace:'story',
   description:'Research, write and analyze files with the signed-in ChatGPT app on a Mac.',
 };
 

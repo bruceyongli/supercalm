@@ -1,5 +1,5 @@
 // Explicit ownership only. Same project, similar names and nearby timestamps are not parentage.
-export const isLiveSession = s => ['starting', 'working', 'waiting'].includes(s?.status);
+export const isLiveSession = s => ['starting', 'working', 'waiting', 'linked'].includes(s?.status);
 export const needsSessionAttention = s => !s?.dismissed && !!s?.unread && !!s?.category && s.category !== 'working'
   && (s.status === 'waiting' || (s.status === 'working' && s.pending_input));
 
