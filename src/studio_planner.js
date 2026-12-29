@@ -34,8 +34,7 @@ export async function planWorkflow({intent,current,goal},project,tools,model=cha
       s.after.some(n=>!Number.isInteger(n) || n<0 || n>=i))throw invalid();
     const keep=Number.isInteger(s.ref) && prior[s.ref]?.agent===s.agent && !refs.has(s.ref);
     if(keep)refs.add(s.ref);
-    // A prior task may have been shortened for the model. Never truncate
-    // the assignment when the model echoes that excerpt unchanged.
+    // Keep the full assignment when the model returns the same short excerpt.
     const assignment=keep && task===prior[s.ref].task.trim()?clean(current[s.ref].task,3000):task;
     return {name,task:assignment,kind:human?'human':'agent',...(!human && {tool:s.agent}),after:[...new Set(s.after)],...(keep && {ref:s.ref})};
   });
