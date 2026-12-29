@@ -40,7 +40,7 @@ let liveStatus = null; // the CLI's OWN status line while working: {verb, detail
 let pendingQuestion = null; // terminal-only prompt projected by the API (not part of transcript/cache)
 let liveProviderIssue = null; // fresh live projection, never cached or merged into historical events
 let continueAttempt = null;
-let openSteps = new Set(); // indices with the steps expander open
+const openSteps = new Set(); // Event identities survive prepending earlier history.
 let learnedEvidence = new Set(); // event timestamps whose exception produced a saved project rule
 let learnedListenerWired = false;
 const storyVideoState = new Map(); // path -> playback state preserved across live Story re-renders
@@ -294,8 +294,8 @@ function storyToLatest() {
 // v13: durable accepted-input identities replace page-local queue echoes.
 // v14: Codex input identities/floor and native compaction provenance; discard leaked handoffs.
 // v15: discard automatic Codex goal instructions cached as operator messages.
-// v16: answers include the original question and its call identity.
-export const STORY_CACHE_KEY = (id) => `aios_story16_${id}`;
+// v17: failed Claude calls carry their outcome in the original activity group.
+export const STORY_CACHE_KEY = (id) => `aios_story17_${id}`;
 const STORY_CACHE_MAX = 220_000; // ~200 KB serialized cap per entry
 function readStoryCache(id) {
   try { const cached = JSON.parse(sessionStorage.getItem(STORY_CACHE_KEY(id))); return cached?.sessionId === id ? cached : null; }
@@ -394,16 +394,16 @@ function rollup(evs) {
 
 function stepsBodyHtml(steps) {
   return `<div class="story-steps" data-story-steps>${steps.map((st) => `
-      <div class="story-step">${esc(st.human || '')}</div>
+      <div class="story-step">${st.failed ? '<span class="story-step-failed">Failed</span> ' : ''}${esc(st.human || '')}</div>
       ${st.cmd ? `<div class="story-cmd">$ ${esc(String(st.cmd))}</div>` : ''}
       ${st.output ? `<pre class="story-tool-output">${esc(st.output)}</pre>` : ''}`).join('')}</div>`;
 }
-function stepsHtml(ev, i) {
+function stepsHtml(ev) {
   const steps = ev.steps || [];
   if (!steps.length) return '';
-  const open = openSteps.has(i);
+  const open = openSteps.has(evKey(ev));
   return `
-    <div class="story-steps-toggle${open ? ' open' : ''}" data-story-steps-toggle data-i="${i}">${open ? '▾' : '▸'} ${ev.kind === 'fail' ? 'show error details' : steps.length > 1 ? steps.length + ' steps' : 'show the command'}</div>
+    <div class="story-steps-toggle${open ? ' open' : ''}" data-story-steps-toggle>${open ? '▾' : '▸'} ${steps.length > 1 ? steps.length + ' steps' : 'show the command'}</div>
     ${open ? stepsBodyHtml(steps) : ''}`;
 }
 
@@ -529,20 +529,48 @@ function listenRowHtml(ev) {
 // A compact outcome entry point, not a second transcript. It appears only on events that can prove,
 // contradict, or summarize work; opening it focuses the right-side Evidence drawer on this timestamp.
 function evidenceResultHtml(ev) {
-  // Reports and shipped results already explain themselves. Adding an inspector button there merely
-  // renders the same prose twice; reserve the entry point for an exception or an actual verification.
-  if (!['fail', 'check'].includes(ev.kind) || ev.providerIssue) return '';
-  const labels = {
-    fail: ['Exception', 'Inspect what failed'],
-    check: ['Check', 'Inspect verification'],
-  };
-  const [label, action] = labels[ev.kind];
+  if (ev.kind !== 'check' || ev.providerIssue) return '';
   const learned = learnedEvidence.has(Number(ev.ts) || 0);
   return `<div class="story-result-card ${ev.kind}${learned ? ' learned' : ''}" tabindex="0"
       data-story-result data-evidence-ts="${Number(ev.ts) || 0}" data-evidence-kind="${esc(ev.kind)}">
-    <span class="story-result-label">${learned ? '✓ learned' : label}</span>
-    <button type="button" data-story-evidence>${action}</button>
+    <span class="story-result-label">${learned ? '✓ learned' : 'Check'}</span>
+    <button type="button" data-story-evidence>Inspect verification</button>
     <span class="story-result-key">E</span>
+  </div>`;
+}
+
+// A command failure belongs to the activity timeline. Session termination
+// and provider interruptions have their own authoritative status controls.
+function stepFailureHtml(ev) {
+  const open = openSteps.has(evKey(ev));
+  const learned = learnedEvidence.has(Number(ev.ts) || 0);
+  const reason = ev.body || ev.text || ev.title || 'No diagnostic returned';
+  const title = String(ev.title || '').replace(/^Failed:\s*/i, '');
+  const inspect = 'Open evidence (E)';
+  return `<div class="story-ev story-failure${ev.indent ? ' sub-indent' : ''}" data-kind="fail" data-story-ev="fail">
+    <div class="story-main" data-story-result data-evidence-ts="${Number(ev.ts) || 0}" data-evidence-kind="fail">
+      <div class="story-failure-line">
+        <button type="button" class="story-failure-toggle" data-story-steps-toggle aria-expanded="${open}" title="${esc(title)}">
+          <span class="story-step-failed">${storyIcon('warning', 15)}Step failed</span>
+          <span class="story-body">${esc(reason)}</span>${storyIcon('next', 14)}
+        </button>
+        <button type="button" data-story-evidence aria-label="${inspect}" title="${inspect}">${learned ? 'Learned' : ''}${storyIcon('arrow', 15)}</button>
+      </div>
+      ${open ? failureDetails(ev) : ''}
+    </div>
+  </div>`;
+}
+
+function failureDetails(ev) {
+  const title = String(ev.title || '').replace(/^Failed:\s*/i, '');
+  const steps = ev.steps || [];
+  const showTitle = title && title !== 'Hit a snag' && title !== steps[0]?.human && title !== (ev.body || ev.text);
+  const exitInOutput = steps.some(st => /^Exit code \d+\b/.test(st.output || ''));
+  return `<div class="story-failure-details">
+    ${showTitle ? `<div class="story-step">${esc(title)}</div>` : ''}
+    ${ev.exitCode != null && !exitInOutput ? `<span class="story-exit">Exit code ${esc(ev.exitCode)}</span>` : ''}
+    ${steps.length ? stepsBodyHtml(steps) : ''}
+    ${messageTools(ev)}
   </div>`;
 }
 let narration;
@@ -691,6 +719,8 @@ const storyIcons = {
   sent: 'm4 12 5 5L20 6',
   queued: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3 2',
   checks: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7.5 12l3 3L17 8',
+  warning: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 7v6m0 4h.01',
+  steps: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
   sketch: 'M4 15 16 3l5 5L9 20l-6 1zM13 6l5 5',
   code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
   listen: 'M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v7H5a2 2 0 0 1-2-2zM21 13h-4v7h2a2 2 0 0 0 2-2z',
@@ -996,8 +1026,8 @@ function toggleReportDetail(row, button) {
 // Command invocation alone cannot prove that a test passed.
 function withReportChecks(source) {
   let checks = [];
-  return source.map((event, index) => {
-    const ev = { ...event, _sourceIndex: index };
+  return source.map(event => {
+    const ev = { ...event };
     if (event.indent) return ev;
     if (event.kind === 'you') checks = [];
     if (event.kind === 'check' || event.kind === 'fail') checks.push(event);
@@ -1128,8 +1158,8 @@ function storyFileCards(files, fileHref, artifact) {
   }).join('')}</div>` : '';
 }
 
-function eventHtml(ev, i, previewVideo = false) {
-  if (Number.isInteger(ev._sourceIndex)) i = ev._sourceIndex;
+function eventHtml(ev, previewVideo = false) {
+  if (ev.kind === 'fail' && !ev.providerIssue) return stepFailureHtml(ev);
   if (ev.kind === 'gap') {
     const mins = Math.max(1, Math.round((ev.durationMs || 0) / 60000));
     const fallback = ev.durationMs ? `quiet for ${mins >= 60 ? Math.round(mins / 6) / 10 + ' hr' : mins + ' min'}` : 'quiet stretch';
@@ -1240,7 +1270,7 @@ function eventHtml(ev, i, previewVideo = false) {
     ${ev.kind === 'plan' ? planHtml(ev) : ''}
     ${(ev.chips || []).length ? `<div class="story-chips">${ev.chips.map((c) => `<span class="story-chip">${esc(c)}</span>`).join('')}</div>` : ''}
     ${shot ? `<div class="story-shot-wrap"><img class="story-shot" data-story-shot src="${esc(shot)}" alt="screenshot" loading="lazy" decoding="async" /><span class="story-shot-cap">screenshot.png · click to enlarge</span></div>` : ''}
-    ${stepsHtml(ev, i)}
+    ${stepsHtml(ev)}
     ${isAsk ? askHtml(ev) : ''}`;
   return `
     <div class="story-ev${asyncAsk && live && ev.questionIndex < groupSize - 1 ? ' story-question-continues' : ''}${ev.indent ? ' sub-indent' : ''}" tabindex="0" data-story-ev="${esc(ev.kind)}" data-kind="${esc(ev.kind)}">
@@ -1346,8 +1376,10 @@ function groupActivity(feed) {
     const count = group.reduce((n,row) => n + (row._storyEvent.steps?.length || 1),0);
     const last = group.at(-1);
     const pending = working && !last.nextElementSibling?._storyEvent;
-    const label = count + (count === 1 ? ' step' : ' steps') + (pending ? '' : ' completed');
-    if (toggle.textContent !== label) toggle.innerHTML = storyIcon('checks',14) + label + storyIcon('next',13);
+    const failed = group.some(row => row._storyEvent.steps?.some(st => st.failed));
+    const complete = !pending && !failed;
+    const label = count + (count === 1 ? ' step' : ' steps') + (complete ? ' completed' : '');
+    if (toggle.textContent !== label) toggle.innerHTML = storyIcon(complete ? 'checks' : 'steps',14) + label + storyIcon('next',13);
     const members = group;
     function expand(open) {
       toggle.setAttribute('aria-expanded',String(open));
@@ -1417,7 +1449,8 @@ function installStoryFind(panel, feed) {
       if (kind.value === 'artifact' ? !row._storyEvent?.artifact
           : kind.value === 'evidence' ? !['edit', 'check', 'fail', 'ship'].includes(row.dataset.kind)
           : kind.value && row.dataset.kind !== kind.value) continue;
-      if (!query || row.textContent.toLowerCase().includes(query)) matches.push(row);
+      if (!query || row.textContent.toLowerCase().includes(query) ||
+          (row.dataset.kind === 'fail' && row._storyEvent?.title?.toLowerCase().includes(query))) matches.push(row);
     }
     let index = matches.findIndex(row => row.dataset.storyKey === selectedKey);
     if (index < 0) index = matches.length - 1;
@@ -1430,6 +1463,7 @@ function installStoryFind(panel, feed) {
     row.classList.add('story-match');
     if (reveal && visibleFeed(feed)) {
       if (row._activityToggle?.getAttribute('aria-expanded') === 'false') row._activityToggle.click();
+      if (query && !row.textContent.toLowerCase().includes(query)) row.querySelector('.story-failure-toggle[aria-expanded="false"]')?.click();
       feed.scrollTop += row.getBoundingClientRect().top - feed.getBoundingClientRect().top - 12;
       rememberFeedScroll(feed); // record synchronously: a Find jump must not trigger infinite paging
     }
@@ -1588,7 +1622,7 @@ function render(previews) {
   const byClientId = new Map([...old.values()].filter(row => row._storyEvent?.clientMessageId)
     .map(row => [row._storyEvent.clientMessageId, row]));
   let previous = bar, question = '', showAuthor = true;
-  feedEvents.forEach((ev, i) => {
+  feedEvents.forEach(ev => {
     if (!ev.indent && ev.kind === 'you') {
       question = ev.body || ev.text || '';
       showAuthor = true;
@@ -1597,8 +1631,7 @@ function render(previews) {
       showAuthor = false;
     }
     const key = evKey(ev);
-    const sourceIndex = Number.isInteger(ev._sourceIndex) ? ev._sourceIndex : i;
-    const signature = JSON.stringify({ ...ev, _sourceIndex: undefined }) + `|${key === latestReportKey}|${openSteps.has(sourceIndex)}|${answeredAsks.get(askKey(ev))}|${readMarks.has(key)}|${learnedEvidence.has(ev.ts)}|${ev._echo ? working : ''}|${asyncSending.has(ev.askId)}|${asyncErrors.get(ev.askId) || ''}`;
+    const signature = JSON.stringify(ev) + `|${key === latestReportKey}|${answeredAsks.get(askKey(ev))}|${readMarks.has(key)}|${learnedEvidence.has(ev.ts)}|${ev._echo ? working : ''}|${asyncSending.has(ev.askId)}|${asyncErrors.get(ev.askId) || ''}`;
     let row = old.get(key) || byClientId.get(ev.clientMessageId);
     if (row) {
       old.delete(row.dataset.storyKey);
@@ -1606,7 +1639,7 @@ function render(previews) {
     }
     if (!row || row._storySignature !== signature) {
       const template = document.createElement('template');
-      template.innerHTML = eventHtml(ev, sourceIndex, evKey(ev) === latestReportKey).trim();
+      template.innerHTML = eventHtml(ev, key === latestReportKey).trim();
       const next = template.content.firstElementChild;
       next.dataset.storyKey = key;
       if (sameUserContent(row?._storyEvent, ev)) {
@@ -1623,8 +1656,6 @@ function render(previews) {
     }
     row._storyEvent = ev;
     row._storyQuestion = question;
-    const steps = row.querySelector('[data-story-steps-toggle]');
-    if (steps) { steps.dataset.i = sourceIndex; steps._storySteps = ev.steps || []; }
     if (previous.nextElementSibling !== row) previous.after(row);
     previous = row;
   });
@@ -1819,16 +1850,23 @@ function wire() {
       // toggle IN PLACE — a full re-render would detach the element mid-interaction (verifier
       // holds the handle across open/close, and a user double-click would misfire too)
       // per-block, independent (spec): toggle ONLY this cluster, in place
-      const i = Number(t.dataset.i);
-      const open = openSteps.has(i);
+      const row = t.closest('[data-story-key]');
+      const key = row.dataset.storyKey;
+      const open = openSteps.has(key);
+      if (open) openSteps.delete(key);
+      else openSteps.add(key);
+      if (t.classList.contains('story-failure-toggle')) {
+        t.setAttribute('aria-expanded', String(!open));
+        if (open) row.querySelector('.story-failure-details')?.remove();
+        else t.parentElement.insertAdjacentHTML('afterend', failureDetails(row._storyEvent));
+        return;
+      }
       if (open) {
-        openSteps.delete(i);
         if (t.nextElementSibling?.matches('[data-story-steps]')) t.nextElementSibling.remove();
         t.classList.remove('open');
         t.textContent = `▸ ${t.textContent.replace(/^[▸▾]\s*/, '')}`;
       } else {
-        openSteps.add(i);
-        t.insertAdjacentHTML('afterend', stepsBodyHtml(t._storySteps || events[i]?.steps || []));
+        t.insertAdjacentHTML('afterend', stepsBodyHtml(row._storyEvent.steps || []));
         t.classList.add('open');
         t.textContent = `▾ ${t.textContent.replace(/^[▸▾]\s*/, '')}`;
       }
@@ -1906,7 +1944,7 @@ function wire() {
     const evidence = card.querySelector('[data-story-evidence]');
     if (evidence) evidence.onclick = () => openEvidence(card);
     card.onkeydown = (event) => {
-      if (event.key.toLowerCase() === 'e' || event.key === 'Enter') {
+      if (event.key.toLowerCase() === 'e' || (event.key === 'Enter' && event.target === card)) {
         event.preventDefault();
         openEvidence(card);
       }

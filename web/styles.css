@@ -3184,13 +3184,11 @@ body.map-expanded-open { overflow: hidden; }
   background: #0c121a; color: #8a95a5; outline: none;
 }
 .story-result-card:focus, .story-result-card:focus-within { border-color: #365a86; box-shadow: 0 0 0 2px #132338; }
-.story-result-card.fail { border-color: #4b2b2d; background: #151014; }
 .story-result-card.learned { border-color: #235538; background: #0c1711; }
 .story-result-label {
   color: #8a95a5; font: 800 9.5px/1 'IBM Plex Sans', system-ui, sans-serif;
   letter-spacing: .08em; text-transform: uppercase; white-space: nowrap;
 }
-.story-result-card.fail .story-result-label { color: #f28b82; }
 .story-result-card.learned .story-result-label { color: #4ecb6c; }
 .story-result-card button {
   min-height: 26px; padding: 3px 8px; border: 0; border-radius: 6px; cursor: pointer;

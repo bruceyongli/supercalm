@@ -644,6 +644,12 @@ function claudeFailureSummary(output) {
   const lines = deMd(output).split('\n').map(line => line.trim()).filter(Boolean);
   const blocked = lines.find(line => /^(?:Error: )?Blocked:.*followed by:/i.test(line));
   if (blocked) return blocked.split(/ followed by:/i)[0].slice(0, 600);
+  // Keep unknown keys distinct from a changed identity or rejected login.
+  if (lines.at(-1) === 'Host key verification failed.') {
+    const missing = lines.at(-2)?.match(/^No [\w-]+ host key is known for ([\w.:[\]-]{1,255}) and you have requested strict checking\.$/);
+    if (missing) return `SSH has no trusted host key for ${missing[1]}`;
+    if (lines.some(line => line.includes('REMOTE HOST IDENTIFICATION HAS CHANGED'))) return 'SSH detected a changed host key';
+  }
   // CLI Bash output starts with "Exit code 1", and successful stdout may precede the traceback.
   // Prefer the actual diagnostic (usually at the tail), never "Exit code 1 · ok" or Python source.
   const diagnostic = lines.findLast(line => /^[\w.]+(?:Error|Exception):|^(?:error|fatal):|\bcommand not found\b|\bpermission denied\b|\bno such file or directory\b|^\(eval\):.*not found/i.test(line));
@@ -653,6 +659,9 @@ function claudeFailureSummary(output) {
 // ---------- clustering: atoms -> story events ----------
 function buildStory(atoms) {
   const out = [];
+  // A Claude result can arrive after several other calls. Attribute it to its
+  // invocation even when two commands have identical text.
+  const failedCalls = new Set(atoms.filter(a => a.kind === 'fail' && a.toolId).map(a => a.toolId));
   let cluster = null;
   const flush = () => { if (cluster) { out.push(cluster); cluster = null; } };
   let lastTs = 0;
@@ -664,13 +673,15 @@ function buildStory(atoms) {
 
     const clusterable = a.kind === 'work' || a.kind === 'web' || a.kind === 'edit' || a.kind === 'check';
     if (clusterable) {
+      const step = { human: a.human, cmd: a.cmd };
+      if (failedCalls.has(a.toolId)) step.failed = true;
       if (cluster && cluster.kind === a.kind && !!cluster.indent === !!a.indent && a.ts - cluster.lastTs <= CLUSTER_WINDOW_MS) {
-        cluster.steps.push({ human: a.human, cmd: a.cmd });
+        cluster.steps.push(step);
         if (a.humanTitle) cluster.title = a.humanTitle;
         cluster.lastTs = a.ts;
       } else {
         flush();
-        cluster = { kind: a.kind, ts: a.ts, lastTs: a.ts, indent: a.indent, title: a.humanTitle, toolId: a.toolId, steps: [{ human: a.human, cmd: a.cmd }] };
+        cluster = { kind: a.kind, ts: a.ts, lastTs: a.ts, indent: a.indent, title: a.humanTitle, toolId: a.toolId, steps: [step] };
       }
       continue;
     }

@@ -96,12 +96,21 @@ const operations = parse([
 ]);
 assert.equal(operations[0].title, 'Test the list parser', 'specific CLI description survives the generic cluster headline');
 assert.equal(operations[0].steps.length, 2, 'a replayed tool id is not another step');
+assert.deepEqual(operations[0].steps.map(s => !!s.failed), [false, true]);
 const fail = operations.find(e => e.kind === 'fail');
 assert.equal(fail.title, 'Failed: Test the list parser', 'parallel result attributed by tool_use_id, not nearest/previous call');
 assert.equal(fail.exitCode, 1);
 assert.equal(fail.body, 'TypeError: argument of type NoneType is not iterable', 'the real diagnostic replaces Exit code 1 · ok');
 assert.equal(fail.steps[0].cmd, 'python sample.py');
 assert.equal(fail.steps[0].output, failureOutput, 'bounded original output remains available for inspection');
+const hostError = 'Exit code 255\nNo ED25519 host key is known for build.test and you have requested strict checking.\r\nHost key verification failed.';
+const ssh = parse([call(0,'one','Bash',{command:'ssh build.test'}),
+  call(1,'two','Bash',{command:'ssh build.test'}),result(2,'one',hostError,true),result(3,'two','ok')]);
+assert.deepEqual(ssh[0].steps.map(s => !!s.failed), [true,false], 'parallel commands are attributed by id');
+assert.equal(ssh[1].body, 'SSH has no trusted host key for build.test');
+assert.equal(ssh[1].steps[0].output, hostError);
+assert.equal(parse([result(0,'changed','WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.',true)])[0].body,
+  'SSH detected a changed host key');
 const huge = parse([result(0, 'unknown', 'x'.repeat(12000) + '\nError: useful tail', true)])[0];
 assert.equal(huge.body, 'Error: useful tail');
 assert.equal(huge.steps[0].output.length, 8000, 'tool output is bounded even on long results');

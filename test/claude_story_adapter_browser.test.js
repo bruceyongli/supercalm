@@ -74,15 +74,33 @@ try {
     assert.match(await page.locator('[data-kind="work"] .story-title').innerText(), /Compare the report boundary/);
     const failed = page.locator('[data-kind="fail"]');
     assert.equal(await failed.locator('.story-body').innerText(), 'TypeError: invalid boundary');
-    await failed.locator('[data-story-steps-toggle]').click();
+    const toggle = failed.locator('[data-story-steps-toggle]');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('.story-activity').first().innerText(), '2 steps');
+    assert.equal(await failed.locator('.story-result-card,.story-tool-output').count(), 0);
+    await page.evaluate(() => {
+      window.evidence = [];
+      addEventListener('aios:inspect-evidence', e => window.evidence.push(e.detail));
+    });
+    await toggle.press('Enter');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await page.evaluate(() => window.evidence.length), 0);
+    await toggle.press('e');
+    await failed.locator('[data-story-evidence]').click();
+    assert.deepEqual(await page.evaluate(() => window.evidence), Array(2).fill({
+      kind: 'fail', sessionId: 's_native', ts: Date.UTC(2026,9,6,8,0,4),
+    }));
     assert.match(await failed.locator('.story-tool-output').innerText(), /Exit code 1\nok/);
     assert.equal(await page.evaluate(() => window.injected), undefined, 'tool output is escaped, never executed');
     await page.evaluate(() => story.refreshStory());
-    assert.equal(await failed.locator('.story-tool-output').count(), 1, 'expanded error remains open across refresh, using the source index');
+    assert.equal(await failed.locator('.story-tool-output').count(), 1, 'expanded error remains open across refresh');
     await page.evaluate(async () => { await fetch('/revise'); await story.refreshStory(); });
     assert.equal(await page.locator('[data-kind="note"]').count(), 1, 'rewritten message block updates in place without a ghost duplicate');
     assert.equal(await page.locator('[data-kind="work"]').count(), 1, 'a changed tool headline does not duplicate the same invocation');
     assert.match(await page.locator('[data-kind="work"] .story-title').innerText(), /Check the explicit completion boundary/);
+    assert.equal(await failed.locator('.story-tool-output').count(), 1, 'details follow the failed call when its description changes');
+    await toggle.click();
+    assert.equal(await failed.locator('.story-tool-output').count(), 0);
     await page.getByRole('button', { name: 'Story', exact: true }).click();
     assert.deepEqual(received, [{ handler: '/api/session/s_native/input', body: { text: 'Story', source: 'text' } }], 'native question choice reaches the shared input handler exactly once');
     await page.evaluate(() => story.refreshStory());

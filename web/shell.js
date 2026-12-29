@@ -622,7 +622,7 @@ export function prefetchStory(id) {
     const storySource = r.meta?.source || 'transcript';
     const payload = JSON.stringify({ sessionId: id, events: r.events, cursor: r.meta?.cursor || null, trimmed: !!r.meta?.trimmed, working: r.status === 'working', liveStatus: r.liveStatus || null,
       storySource, storyIdentity: `${storySource}|${r.meta?.file || ''}` });
-    if (payload.length <= 220_000) { try { sessionStorage.setItem(`aios_story16_${id}`, payload); } catch {} } // key must match story-view.js STORY_CACHE_KEY (v16)
+    if (payload.length <= 220_000) { try { sessionStorage.setItem(`aios_story17_${id}`, payload); } catch {} } // key must match story-view.js STORY_CACHE_KEY (v17)
   }).catch(() => _prefetched.delete(id));
 }
 
