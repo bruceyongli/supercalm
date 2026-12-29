@@ -238,6 +238,12 @@ and read context.workflow. AIOS_NO_DEPLOY protects direct deployment from isolat
 Its presence alone never establishes that the project cannot ship. Its absence grants no permission.
 For operator-authorized releases use the project's reviewed workflow without routine reconfirmation.
 Commit and verify the intended source first. Never publish from a stale branch.
+For self_integration only, the operator's request to fix or update SuperCalm includes testing,
+release and live verification unless they asked to hold or review first. The standing instruction
+covers subsequent fixes. Never assume it expires per build. Use the current session's workflow.check
+and workflow.submit with POST, then GET workflow.status until GREEN. The controller handles execution
+devices, exact Git imports and local checks. Correct routine test, storage or connection failures
+without asking for permission again. Never clear a safety hold, modify privileges or skip checks.
 Use /integrate only for AIOS itself. For reviewed_package, from the declared package directory run
 <release_runner.node> <release_runner.script> --check npm run <reviewed-script> to verify without
 publishing. After verification use the same runner without --check. It revalidates the live contract

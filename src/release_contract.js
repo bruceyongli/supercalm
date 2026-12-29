@@ -23,7 +23,12 @@ export function requiresControllerGuard({ session, project, node, selfDeploy, co
 export function releaseWorkflow(context) {
   if (context?.self_deploy) return {
     route: 'self_integration',
-    guidance: 'AIOS itself must use the canonical bin/deploy integration workflow. Submit the verified session commit through /integrate.',
+    controller: true, blocker: context.release_blocker || null,
+    ...(context.session_id && { check: '/api/session/' + context.session_id + '/integration-check',
+      submit: '/api/session/' + context.session_id + '/integrate', status: '/api/session/' + context.session_id + '/integration-status' }),
+    guidance: context.release_blocker
+      ? 'Controller integration unavailable (' + context.release_blocker + '). Respect the configured permissions and fix the actual prerequisite.'
+      : 'Unless the operator requested no deployment, a SuperCalm fix or update includes gated release and verification. No per-commit confirmation. POST /integrate from this session. The controller imports the clean HEAD, runs the checks on local SSD and uses the canonical bin/deploy workflow. Read /integration-status until GREEN. Diagnose and fix routine failures without asking for a new release grant. Preserve safety holds.',
   };
   if (context?.auto_release) {
     if (!context.source_dir || !context.source_branch || !context.project_path || !context.release_scripts?.length) {

@@ -38,6 +38,7 @@ import { buildDependencyRebuildPolicy } from './execution_dependency_policy.js';
 import { parseExecutionPane } from './execution_pane.js';
 import { registerDesktop } from './desktop/routes.js';
 import { registerLivePreview } from './live_preview_routes.js';
+import { controllerProjectId, rememberControllerProject, registerExecutionRelease, routeSelfRelease } from './execution_release.js';
 import { registerToolRoutes } from './execution_tool_routes.js';
 
 const exec = promisify(execFile), flights = new Map(), syncFlights = new Map();
@@ -385,7 +386,8 @@ async function syncNode(node) {
       const cursor = store.db.prepare('SELECT cursor FROM execution_sync WHERE node=?').get(node.id)?.cursor || 0;
       // A relayed device can miss one five-second tick. syncFlights keeps
       // the longer poll single-flight within the 20 s online freshness window.
-      const data = await nodeRequest(node, `/api/execution/state?after=${cursor}`, { timeout: 14000 });
+      const project = encodeURIComponent(controllerProjectId() || '');
+      const data = await nodeRequest(node, `/api/execution/state?after=${cursor}&controllerProject=${project}`, { timeout: 14000 });
       mirrorExecutionSnapshot(node, data);
     } catch (error) {
       store.db.prepare(`INSERT INTO execution_sync(node,online,error,checked_at) VALUES(?,0,?,?)
@@ -504,6 +506,7 @@ route('POST', '/api/execution/artifact-reference', workerOnly(async req => {
     && await import('./sessions.js').then(m => m.reportedArtifact(from,path)) };
 }));
 route('GET', '/api/execution/state', workerOnly(async (_req, _params, url) => {
+  rememberControllerProject(url.searchParams.get('controllerProject'));
   const after = Math.max(0, Number(url.searchParams.get('after')) || 0);
   const messages = store.db.prepare('SELECT m.* FROM messages m JOIN sessions s ON s.id=m.session_id WHERE m.id>? AND s.execution_dormant=0 ORDER BY m.id LIMIT 1000').all(after);
   return { protocol: 1, node: EXECUTION_NODE, version: VERSION, projects: store.listProjects(),
@@ -615,6 +618,8 @@ setExecutionRouter(async (req, res, url) => {
     try { assertExecutionAvailable(sid); }
     catch (error) { json(res, error.status, { error: error.message, code: error.code }); return true; }
   }
+  const release = await routeSelfRelease(req, res, url, sid, match[2], json);
+  if (release !== undefined) return release;
   let node;
   try {
     const owner = EXECUTION_NODE === 'local' && req.method === 'GET' && match[2] === 'file'
@@ -629,6 +634,7 @@ setExecutionRouter(async (req, res, url) => {
 
 await loadExecutionNodes();
 registerToolRoutes({handle,workerOnly});
+registerExecutionRelease({route,json,readJson,workerAuthorized});
 registerLivePreview({route,json,workerAuthorized});
 registerDesktop({route,json,readBody,workerAuthorized});
 if (EXECUTION_NODE === 'local') {

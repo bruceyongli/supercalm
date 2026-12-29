@@ -67,7 +67,7 @@ export function createStorageSettings({ data = DATA_DIR, projectParent = homedir
   };
   const policies = config => [
     { kind: 'project', sourceParent: projectParent, targetParent: join(config.mount, 'projects'), exclude: ['aios', 'proxy'] },
-    { kind: 'worktree', sourceParent: worktrees, targetParent: join(config.mount, 'worktrees') },
+    { kind: 'worktree', sourceParent: worktrees, targetParent: join(config.mount, 'worktrees'), exclude: ['_gate'] },
     { kind: 'session', sourceParent: join(data, 'session-storage'), targetParent: join(config.mount, 'session-storage') },
     { kind: 'artifacts', sourceParent: join(data, 'session-artifacts'), targetParent: join(config.mount, 'session-artifacts') },
   ];

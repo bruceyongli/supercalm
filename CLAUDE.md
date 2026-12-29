@@ -20,6 +20,12 @@ argument. (Your own broken tooling you fix directly — that IS system improveme
   release through `bin/deploy`; do not ask for routine release confirmation again. Edit only the session
   worktree, integrate committed code, and verify the served version. Failed safety gates still require
   diagnosis and recovery, never silently bypassing them or reporting queued work as deployed.
+- **SuperCalm on execution devices.** An update also covers the follow-up fixes found during
+  verification. Routine confirmation does not expire after a build. Respect a request to hold,
+  review first or avoid deployment. Use the session's live release context and the controller
+  submission procedure in [the release guide](docs/wiki/release-system.md#controller-submission).
+  Never use a separate administrator process to submit, move storage links, run direct deployments
+  from a session, or clear a genuine hold to get through the queue.
 - **Native project release permission is separate from AIOS autopublish.** `/api/session/:id/integrate`
   only deploys AIOS. Other projects keep their own reviewed release workflow. The operator-owned
   `/api/project/:id/release` contract can enable `auto_release` with a source directory + branch and

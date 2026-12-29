@@ -21,6 +21,7 @@ import { route, json, readJson } from './server.js';
 import { assertCompleteReleaseSource, releaseWorkflow } from './release_contract.js';
 import { EXECUTION_NODE, remoteSession } from './execution_identity.js';
 import { executionNode, nodeRequest } from './execution_transport.js';
+import { selfReleaseWorkflow } from './execution_release.js';
 import { projectReleaseEnvironment } from './project_release_environment.js';
 
 db.exec(`
@@ -229,7 +230,7 @@ route('GET', '/api/session/:id/release-context', (req, res, { id }) => {
     project_repository_paths: projectRepositoryPaths(project.id),
   };
   // Put the decision ahead of potentially hundreds of registered paths.
-  json(res, 200, { ok: true, context: { workflow: releaseWorkflow(context), ...context } });
+  json(res, 200, { ok: true, context: { workflow: context.self_deploy ? selfReleaseWorkflow(id) : releaseWorkflow(context), ...context } });
 });
 
 route('GET', '/api/project/:id/release', async (req, res, { id }) => {

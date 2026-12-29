@@ -115,6 +115,35 @@ or `HELD`). **Turn it on:** Projects view → *Autonomous deploy* (`autoPublish`
 deploy_breaker,deploy_orchestrator,deploy_reviewers,deploy_api}.js`. Full design + stages + the 7-step build
 order (all ✅): **[`docs/specs/autonomous-deploy-plan.md`](../specs/autonomous-deploy-plan.md)**.
 
+### Controller submission
+
+For this project, a requested update or fix includes testing, gated publication and live verification
+unless the operator asks to hold, review first or keep it private. Routine follow-up fixes have the
+same scope. A release does not consume an approval. This policy applies to SuperCalm only.
+
+Keep your existing session on its device. Verify and commit the intended changes on its own branch.
+Use its local `AIOS_URL` for all four calls. The release context supplies the paths relative to that URL.
+
+| Method and path | Result |
+|---|---|
+| GET `/api/session/:id/release-context` | Confirm `workflow.route` is `self_integration` and check `workflow.blocker`. |
+| POST `workflow.check` | Check the registered branch, clean HEAD, controller and local scratch without queueing or importing. Compare `candidateSha` with your commit. |
+| POST `workflow.submit` | Submit the clean session HEAD once. The controller verifies it again, imports missing Git objects and queues the full checks. Save `integration.id`. |
+| GET `workflow.status?id=<integration-id>` | Read the controller's decision on either device. Without an ID, the response contains the latest entry for this session. |
+
+The execution device never receives publishing privileges. Its paired connection carries the bound
+session and project identity. The controller reads the current checkout on that device. A recovered
+local clone can supply its commit directly. The controller keeps the Git index, branches, remote refs
+and other sessions' working files intact. The integration worktree parent `_gate` stays on the
+controller SSD. Its location is independent of session storage and the availability of network mounts.
+
+If a connection drops after submission, look up the receipt before retrying. The controller retries
+transient read failures and can recreate a missing local check directory. It never replays publication
+on a timeout. When ordinary tests fail, diagnose and fix the failure, retest and submit the corrected
+commit. Do not ask for another routine publish authorization. Respect disabled automation, safety
+holds, protected files and the circuit breaker. Request a decision only when the specific action
+needs human review. Check the deployed version and requested behavior after `GREEN`.
+
 ## Quick reference
 - Deploy: `bin/deploy [patch|minor|major|X.Y.Z]` · Stable release: `bin/release [level]`
 - Version now: `curl -sS http://127.0.0.1:8793/api/version` → `{version, channel}`

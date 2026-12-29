@@ -34,6 +34,9 @@ function deps(over = {}) {
     getProject: (id) => id === project.id ? (over.project || project) : null,
     helperEnabled: (_pid, key) => !!flags[key],
     root,
+    localGate: async () => "/controller/checks",
+    checkUpstream: async () => {},
+    importCandidate: async () => {},
     sameRepo: over.sameRepo || ((a, b) => a === b),
     expectedCandidateSha: over.expectedCandidateSha || '',
     gitOut: async (cwd, args) => responses[`${args.join(' ')}@${cwd}`] || { text: '', error: 'unexpected git call' },
@@ -124,4 +127,27 @@ function deps(over = {}) {
   assert.equal(d._enqueued.length, 0, 'failed exact candidate is never blindly retried');
 }
 
+{
+  const rebased = { id:'int_rebased', stage:'GREEN', session_id:session.id, source_sha:'candidate123', candidate_sha:'rebased' };
+  const d = deps({rows:[rebased]});
+  const r = await requestSessionIntegration(session.id,d);
+  assert.equal(r.integration.id,rebased.id);
+  assert.equal(d._kicked(),0);
+}
+{
+  const d = deps();
+  d.importCandidate = async () => { d.helperEnabled = () => false; };
+  assert.equal((await requestSessionIntegration(session.id,d)).code,'autopublish_off','revocation while importing takes effect');
+  assert.equal(d._kicked(),0);
+}
+{
+  const d = deps();
+  const run = d.gitOut;
+  let changed = false;
+  d.importCandidate = async () => { changed = true; };
+  d.gitOut = (path,args) => changed && path===session.worktree_path && args[0]==='rev-parse'
+    ? {text:'changed',error:''} : run(path,args);
+  assert.equal((await requestSessionIntegration(session.id,d)).code,'candidate_changed');
+  assert.equal(d._enqueued.length,0);
+}
 console.log('integration_request.test ok');
