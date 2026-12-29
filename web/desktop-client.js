@@ -94,7 +94,16 @@ export async function desktopRequest(device,action,fields={},signal) {
     setTimeout(()=>URL.revokeObjectURL(a.href),60000);
     return;
   }
-  const data=await api(path,opts);
+  let data;
+  try {data=await api(path,opts);}
+  catch(error) {
+    // Only retry the read-only index. The controller may briefly limit
+    // simultaneous operator checks. Never replay a Mac action.
+    if(action!=='directory' || error.status!==429 || opts.signal.aborted)throw error;
+    await new Promise(resolve=>setTimeout(resolve,350));
+    opts.signal.throwIfAborted();
+    data=await api(path,opts);
+  }
   if(data.device!==device || signal?.aborted)throw Error('Desktop changed.');
   // An old directory response or in-flight read cannot undo a later import or unlink.
   const latest=revisions.get(device);
@@ -117,6 +126,10 @@ export async function loadDesktopLinks(devices) {
     if(!online || ctrl.signal.aborted)continue;
     const seq=revisions.get(id);
     try {await desktopRequest(id,'directory',{},ctrl.signal);}
-    catch {if(!ctrl.signal.aborted && seq===revisions.get(id) && directory.delete(id))refresh();}
+    catch(error) {
+      // A busy response says nothing about membership. Keep the last
+      // verified links for this device, but clear them on access failure.
+      if(error.status!==429 && !ctrl.signal.aborted && seq===revisions.get(id) && directory.delete(id))refresh();
+    }
   }
 }

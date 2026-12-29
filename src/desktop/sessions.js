@@ -8,6 +8,28 @@ import { withFileLease } from '../archive_lock.js';
 import { issue, native, setup, directory, collectDownload, copiedChatLink } from './access.js';
 import { chatId, chatUrl, decode, key } from './view.js';
 
+const savedSQL='SELECT 1 FROM connection WHERE id=1 UNION ALL SELECT 1 FROM links WHERE seen IS NOT NULL LIMIT 1';
+const listSQL=`SELECT l.id,l.title,l.seen,l.state,l.project,m.handle,m.alias,m.parked
+  FROM links l LEFT JOIN managed m ON l.id=m.id ORDER BY l.seen DESC,l.rowid DESC`;
+const verified=link=>link.seen && link.handle;
+
+// Listing the sidebar never operates ChatGPT. Read one committed SQLite
+// snapshot even while the Mac is waking, scanning history or downloading.
+function directorySnapshot(file) {
+  if(!existsSync(file))return {registered:false,links:[]};
+  const db=new DatabaseSync(file,{readOnly:true,timeout:100});
+  try {
+    db.exec('BEGIN');
+    // Let desktopIndex migrate old or partially initialized databases
+    // under the normal exclusive lease before exposing session handles.
+    const tables=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('links','managed','connection')").all();
+    if(tables.length!==3)return null;
+    const rows=db.prepare(listSQL).all();
+    if(rows.some(l=>l.seen && !l.handle))return null;
+    return {registered:!!db.prepare(savedSQL).get(),links:rows.filter(verified)};
+  } finally {db.close();}
+}
+
 export function desktopIndex(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS links (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, seen INTEGER, state TEXT, identity TEXT, project TEXT
@@ -21,9 +43,8 @@ export function desktopIndex(db) {
   CREATE TABLE IF NOT EXISTS blank_chat (slot INTEGER PRIMARY KEY CHECK(slot=1), fingerprint TEXT, handle TEXT);
   CREATE TABLE IF NOT EXISTS connection (id INTEGER PRIMARY KEY CHECK(id=1), verified INTEGER NOT NULL);`);
   const register=db.prepare('INSERT OR REPLACE INTO connection VALUES(1,?)');
-  const saved=db.prepare('SELECT 1 FROM connection WHERE id=1 UNION ALL SELECT 1 FROM links WHERE seen IS NOT NULL LIMIT 1');
-  const list=db.prepare(`SELECT l.id,l.title,l.seen,l.state,l.project,m.handle,m.alias,m.parked
-    FROM links l LEFT JOIN managed m ON l.id=m.id ORDER BY l.seen DESC,l.rowid DESC`);
+  const saved=db.prepare(savedSQL);
+  const list=db.prepare(listSQL);
   const bindings=db.prepare('SELECT id,identity,project FROM links WHERE identity IS NOT NULL AND title=?');
   const bind=db.prepare('UPDATE links SET identity=?, project=? WHERE id=?');
   const remember=db.prepare('INSERT OR IGNORE INTO links(id,title) VALUES(?,?)');
@@ -170,7 +191,7 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     const result=await run({pid,stamp,index:control.index,...(text?{op:'type',text}:{op})});
     if (!result?.ok) throw issue('The action is unconfirmed. Check the Mac.');
   }
-  const links=()=>index.list().filter(l=>l.seen && l.handle);
+  const links=()=>index.list().filter(verified);
   function catalog(v,candidates=false) {
     // Sidebar titles are only needed while explicitly choosing an import.
     const known=links();
@@ -515,12 +536,14 @@ export function desktopSessions({index, run=native, check=setup, download=collec
 }
 
 export async function chatGPT(body) {
-  // Listing linked sessions must never launch the bridge, prompt for access
-  // or create an index on a device where the operator hasn't used ChatGPT.
-  if(body?.action==='directory' && !existsSync(join(directory,'chatgpt.db')))return {registered:false,links:[]};
+  const file=join(directory,'chatgpt.db');
+  if(body?.action==='directory'){
+    const snapshot=directorySnapshot(file);
+    if(snapshot)return snapshot;
+  }
   const busy=issue('ChatGPT is handling another action. Refresh shortly.',429);
   const lease=()=>withFileLease(join(directory,'chatgpt.lock'),()=>busy,async()=>{
-    const db=new DatabaseSync(join(directory,'chatgpt.db'));
+    const db=new DatabaseSync(file);
     try { return await desktopSessions({index:desktopIndex(db)})(body); }
     finally { db.close(); }
   });

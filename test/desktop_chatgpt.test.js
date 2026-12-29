@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { withFileLease } from '../src/archive_lock.js';
 import { collectDownload } from '../src/desktop/access.js';
 import { history } from '../web/desktop-history.js';
 import { desktopIndex, desktopSessions } from '../src/desktop/sessions.js';
@@ -79,6 +83,39 @@ const directory=await desktopSessions({index:upgraded})({action:'directory'});
 assert.deepEqual(directory.links.map(l=>l.title),['Verified']);
 assert.equal(desktopIndex(legacy).list()[0].handle,directory.links[0].handle);
 legacy.close();
+
+// A wake, history scan or file download can own the Mac for seconds.
+// A second process must still see committed links without taking that lease.
+const home=await mkdtemp(join(tmpdir(),'desktop-directory-'));
+try {
+  const cli=fileURLToPath(new URL('../bin/chatgpt-desktop.mjs',import.meta.url));
+  const readLinks=()=>JSON.parse(execFileSync(process.execPath,[cli],{
+    input:JSON.stringify({action:'directory'}),timeout:8000,
+    env:{...process.env,AIOS_DATA:home,AIOS_ENV_FILE:join(home,'absent.env')},
+  }));
+  const dir=join(home,'desktop'),file=join(dir,'chatgpt.db');
+  assert.deepEqual(readLinks(),{registered:false,links:[]});
+  assert(!existsSync(dir),'an unused Mac stays untouched');
+  await mkdir(dir);
+  const owner=new DatabaseSync(file);
+  try {
+    owner.exec('CREATE TABLE links (id TEXT PRIMARY KEY,title TEXT NOT NULL,seen INTEGER,state TEXT,identity TEXT,project TEXT)');
+    const add=owner.prepare('INSERT INTO links(id,title,seen) VALUES(?,?,?)');
+    add.run(id,'Linked',1234);
+    add.run(randomUUID(),'Unverified',null);
+    const before=readLinks(); // First access migrates the legacy index under the lease.
+    assert.equal(before.registered,true);
+    assert.deepEqual(before.links.map(l=>l.title),['Linked']);
+    assert.match(before.links[0].handle,/^[0-9a-f]{32}$/);
+    await withFileLease(join(dir,'chatgpt.lock'),()=>Error('unexpected owner'),async()=>{
+      owner.exec("BEGIN IMMEDIATE; UPDATE managed SET alias='Uncommitted'");
+      assert.deepEqual(readLinks(),before);
+      owner.exec('ROLLBACK');
+    });
+    desktopIndex(owner).remove(id);
+    assert.deepEqual(readLinks(),{registered:false,links:[]});
+  } finally {owner.close();}
+} finally {await rm(home,{recursive:true,force:true});}
 
 const index=desktopIndex(db);
 const run=async req=>{

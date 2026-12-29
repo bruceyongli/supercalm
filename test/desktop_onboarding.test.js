@@ -26,7 +26,7 @@ try {
     const health={supported:true,installed:false,trusted:false,running:false,locked:false,appFound:false};
     const id=randomUUID(), title='Create visual report', url='https://chatgpt.com/c/'+id;
     const draft='draft-'+'a'.repeat(32), project='project-'+'b'.repeat(32), row='row-'+'c'.repeat(32);
-    const errors=[],calls=[],handle='d'.repeat(32),sid='s_chatgpt_mac_'+handle;
+    const errors=[],calls=[],directoryFailures=[],handle='d'.repeat(32),sid='s_chatgpt_mac_'+handle;
     let registered=false,links=[],active='',rejectOnce=true,setupComplete=false,alternateLocked=true;
     const coding={id:'s_coding',project:'Atlas',tool:'codex',title:'Review workspace changes',last_activity:Date.now(),status:'waiting'};
     let showProject=true,includeCoding=false;
@@ -60,6 +60,7 @@ try {
         if(device==='other')return json({device,links:[],registered:true,health:{...health,locked:alternateLocked},
           chats:[],projects:[],active:null,canStart:true});
         const base={device,registered,links};
+        if(action==='directory' && directoryFailures.length)return json({error:'Directory unavailable'},directoryFailures.shift());
         if(action==='directory')return json(base);
         if(action==='setup')health.installed=true;
         if(['health','setup'].includes(action))return json({...base,health});
@@ -228,13 +229,38 @@ try {
     assert(!await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]).includes('Keep my in-tab reply')));
     await q('#reply').fill('');
     includeCoding=true;
+    const lastDevice=()=>page.waitForResponse(r=>r.url().endsWith('/api/desktop/chatgpt') &&
+      r.request().postDataJSON().device==='other' && r.request().postDataJSON().action==='directory');
+    const initialDirectory=lastDevice();
     await page.goto(home);
+    await initialDirectory;
     await card.waitFor();
     assert.equal(await q('#dk-hero-start').count(),0);
     assert.equal(await rail.count(),1);
     assert.equal(await q('[data-chatgpt-list],#dk-desktop-sessions').count(),0);
     assert(!await q('body').evaluate(el=>el.textContent.includes('Research notes')));
     await check('sessions');
+    // Refresh the device directory on focus. A busy Mac keeps the current
+    // row, a denied operator loses it, and a verified refresh restores it.
+    const refreshDirectory=async (...failures)=>{
+      directoryFailures.push(...failures);
+      const start=calls.length;
+      const done=lastDevice();
+      await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+      await done;
+      const requests=calls.slice(start).filter(b=>b.device==='mac');
+      assert.deepEqual(requests.map(b=>b.action),failures[0]===429?['directory','directory']:['directory']);
+      assert.equal(directoryFailures.length,0);
+    };
+    await refreshDirectory(429,429);
+    assert.equal(await rail.count(),1);
+    assert.equal(await card.count(),1);
+    await refreshDirectory(403);
+    await rail.waitFor({state:'detached'});
+    await card.waitFor({state:'detached'});
+    await refreshDirectory(429);
+    await card.waitFor();
+    assert.equal(await rail.count(),1);
     await card.click();
     await q('#story-panel').filter({hasText:'Here is your report'}).waitFor();
     await q('#reply').fill('Private ChatGPT draft');
