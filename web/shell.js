@@ -1247,9 +1247,12 @@ export function mountShell({ onData: cb = null, activeNav = '' } = {}) {
     railResources?.stop();
     railResources = mountSessionResources(sessBox);
   }
-  if (sessBox) sessBox.addEventListener('pointerover', (e) => {
+  // Closing the status menu can move a row under a stationary pointer. WebKit
+  // sends pointerover then, even during navigation. Only warm on actual motion.
+  if (sessBox) sessBox.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch' || e.buttons) return;
     const a = e.target.closest?.('[data-dk-sess]'); if (!a) return;
-    try { prefetchStory(new URL(a.href, location.href).searchParams.get('id')); } catch {}
+    prefetchStory(a.dataset.sid);
   });
   // Sidebar collapse (design: "‹ collapse" in the brand row). The body class sets the ONE shared
   // --rail-width token to zero; a fixed left-edge tab restores it. Persisted per browser.

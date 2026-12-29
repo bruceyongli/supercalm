@@ -90,6 +90,21 @@ try {
           await page.waitForFunction(() => document.querySelector('#dk-side').getBoundingClientRect().right <= 0);
         }
         if (evidence && engine === chromium && width !== 820) await page.screenshot({ path: join(evidence, `blocked-${width}.png`) });
+        if (width === 1440) {
+          // A drawer or menu closing over the list can dispatch pointerover without a hover.
+          const row = page.locator('[data-dk-sess][data-sid="s_wait_2"]');
+          const story = base + 'api/session/s_wait_2/story';
+          const seen = [];
+          page.on('request', req => { if (req.url() === story) seen.push(req.url()); });
+          await row.dispatchEvent('pointerover', { pointerType: 'mouse' });
+          await row.dispatchEvent('pointermove', { pointerType: 'touch' });
+          await page.evaluate(() => new Promise(requestAnimationFrame));
+          assert.deepEqual(seen, [], 'layout changes and touch scrolling do not prefetch a story');
+          const [response] = await Promise.all([page.waitForResponse(story), row.hover()]);
+          assert.equal(await response.finished(), null);
+          assert.deepEqual(seen, [story], 'an intentional hover still warms the story once');
+          await page.mouse.move(width - 1, 1);
+        }
         // All counts are useful navigation, and filtering never edits attention or session state.
         await page.goto(base + '?status=waiting', { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => document.querySelectorAll('[data-status-result]').length === 14);
