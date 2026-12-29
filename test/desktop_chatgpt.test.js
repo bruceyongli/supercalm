@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -334,11 +334,16 @@ assert.equal(events.filter(n=>n==='Send').length,2);
 assert(!events.includes('Delete') && !events.includes('Share'));
 db.close();
 
-const folder=await mkdtemp(join(tmpdir(),'desktop-files-'));
+// macOS can supply /var or /tmp aliases. The valid download fixture must
+// use its physical directory. A symlink supplied as a folder must still fail.
+const folder=await realpath(await mkdtemp(join(tmpdir(),'desktop-files-')));
 try {
   let clicks=0;
   const click=async()=>{clicks++;await writeFile(join(folder,'a.txt'),'downloaded');};
   await assert.rejects(collectDownload('../a.txt',click,folder),/Cannot verify/);
+  const alias=join(folder,'alias');
+  await symlink(folder,alias,'dir');
+  await assert.rejects(collectDownload('a.txt',click,alias),/Cannot verify/);
   const file=await collectDownload('a.txt',click,folder);
   assert.equal(file.bytes.toString(),'downloaded');
   await assert.rejects(collectDownload('a.txt',click,folder),/already/);
