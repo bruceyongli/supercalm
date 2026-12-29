@@ -38,6 +38,8 @@ let historyError = '';
 let working = false; // live session status — drives the calming "working" animation at the foot
 let liveStatus = null; // the CLI's OWN status line while working: {verb, detail, bg} (e.g. Roosting… · 1m 57s · ↓ 6.8k tokens)
 let pendingQuestion = null; // terminal-only prompt projected by the API (not part of transcript/cache)
+let liveQuestions = null; // only the current live window can offer replies, never cache or earlier pages
+let locateOnOpen = false;
 let liveProviderIssue = null; // fresh live projection, never cached or merged into historical events
 let continueAttempt = null;
 const openSteps = new Set(); // Event identities survive prepending earlier history.
@@ -53,6 +55,12 @@ const asyncChoices = new Map(); // native call id -> per-question selections
 const asyncSending = new Set();
 const asyncErrors = new Map();
 function askKey(ev) { return ev.askId && ev.questionId != null ? `${ev.askId}|${ev.questionId}` : `${ev.ts || 0}|${String(ev.body || ev.title || '').slice(0, 48)}`; }
+function openQuestion(ev) {
+  return ev.kind === 'ask' && !ev.indent && !ev.answered && !ev.closed && !ev.cancelled && !ev.historical;
+}
+function needsReply(ev) {
+  return openQuestion(ev) && (ev._livePending || liveQuestions?.has(askKey(ev))) && !answeredAsks.has(askKey(ev));
+}
 
 // Follow-up leaves inline narration and opens the interactive Voice Assistant.
 let explainingSession = null; // the shared Voice Assistant owns playback and conversation state
@@ -237,6 +245,7 @@ function sameFeedGeometry(feed) {
   return feedGeometry?.height === feed.scrollHeight && feedGeometry?.viewport === feed.clientHeight;
 }
 function rememberFeedScroll(feed) {
+  locateOnOpen = false;
   const previous = feedTop;
   feedTop = feed.scrollTop;
   // Only moving DOWN to the bottom opts back in. A small upward gesture or layout clamping must
@@ -259,6 +268,10 @@ function restoreFeedScroll() {
   feedTop = feed.scrollTop;
   feedGeometry = { height: feed.scrollHeight, viewport: feed.clientHeight };
   if (!followLatest && !feedAnchor) feedAnchor = captureFeedAnchor(feed);
+  if (locateOnOpen && liveQuestions) {
+    locateOnOpen = false;
+    locateQuestion(feed, true);
+  }
   updateLatestBtn(feed);
 }
 function nearBottom(feed) { return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 8; }
@@ -266,13 +279,69 @@ function updateLatestBtn(feed) {
   feed?.timeline?.position();
   const btn = panelEl && panelEl.querySelector('[data-story-latest]');
   if (btn && feed) btn.hidden = nearBottom(feed); // show it only when the user is NOT already at the newest
+  updateQuestionJump(feed);
 }
 function storyToLatest() {
+  locateOnOpen = false;
   const feed = panelEl?.querySelector('.story-feed');
   if (visibleFeed(feed)) feedTop = feed.scrollTop; // explicit Latest wins over a queued scroll event
   followLatest = true; feedAnchor = null;
   restoreFeedScroll();
   persistScroll();
+}
+
+// A selection is a draft until the group is sent. Use the first empty field
+// in Story order, then the submission row when all fields are ready.
+function questionTarget(feed) {
+  const rows = feed?.questionRows?.filter(row => needsReply(row._storyEvent)) || [];
+  if (!rows.length) return null;
+  const missing = rows.filter(row => row._storyEvent.askMode !== 'async' || !hasAnswer(row._storyEvent));
+  const row = missing[0] || rows.find(el => el.querySelector('[data-story-async-send]'));
+  if (!row) return null;
+  const main = row.querySelector('.story-main');
+  const target = missing.length ? main : main.querySelector('.story-answer-submit');
+  return { row, main, target, count: missing.length, total: rows.length };
+}
+
+function updateQuestionJump(feed) {
+  const button = panelEl?.querySelector('[data-story-questions]');
+  if (!button) return;
+  const item = questionTarget(feed);
+  if (!item || !visibleFeed(feed)) { button.hidden = true; return; }
+  const view = feed.getBoundingClientRect(), rect = item.target.getBoundingClientRect();
+  // Hide the shortcut while its destination is readable, including tall choice lists.
+  const above = rect.top < view.top - 2;
+  button.hidden = !above && rect.top + Math.min(96, rect.height, view.height / 2) <= view.bottom;
+  if (button.hidden) return;
+  const label = item.count ? item.count + (item.count === 1 ? ' question' : ' questions')
+    : item.total === 1 ? 'Review reply' : 'Review answers';
+  const hint = (item.count ? 'Go to unanswered question' : 'Review unsent answers') + (above ? ' above' : ' below');
+  const text = button.querySelector('span');
+  if (text.textContent !== label) text.textContent = label;
+  button.dataset.direction = above ? 'up' : 'down';
+  button.title = hint + '\n' + normText(item.row._storyEvent.body).slice(0, 180);
+  button.setAttribute('aria-label', label + '. ' + hint);
+}
+
+function locateQuestion(feed, automatic = false) {
+  const item = questionTarget(feed);
+  if (!item || !visibleFeed(feed)) return;
+  const view = feed.getBoundingClientRect();
+  const main = item.main.getBoundingClientRect();
+  const rect = !item.count && main.height > view.height - 72 ? item.target.getBoundingClientRect() : main;
+  const inset = Math.max(16, Math.min(68, (view.height - rect.height - 48) / 3));
+  if (!automatic || rect.top < view.top || rect.bottom > view.bottom)
+    feed.scrollTop += rect.top - view.top - inset;
+  rememberFeedScroll(feed);
+  // Pin this row even when it is currently at the end of a short Story.
+  // Subsequent output, loaded media and reconnects should leave it in place.
+  followLatest = false;
+  const key = item.row.dataset.storyKey;
+  const fallback = feedAnchor?.find(anchor => anchor.key !== key);
+  feedAnchor = [{ key, offset: item.row.getBoundingClientRect().top - view.top }];
+  if (fallback) feedAnchor.push(fallback);
+  persistScroll();
+  if (!automatic) item.row.focus({ preventScroll: true });
 }
 
 // Cross-navigation story cache (sessionStorage): a hovered-then-clicked or previously-visited session's
@@ -382,7 +451,7 @@ function rollup(evs) {
   const fails = recent.filter((e, i) => e.kind === 'fail'
     && !recent.slice(i + 1).some(resolvesFailure)).length;
   const checks = recent.filter((e) => e.kind === 'check').length;
-  const asks = evs.filter((e) => e.kind === 'ask' && !e.answered && !e.closed);
+  const asks = evs.filter(needsReply);
   const parts = [];
   if (mins) parts.push(mins >= 90 ? `${Math.round(mins / 6) / 10} hr active` : `${mins} min active`);
   if (files.size) parts.push(`${files.size} file${files.size > 1 ? 's' : ''} touched this round`);
@@ -470,6 +539,7 @@ function paintAnswers(call) {
   }
   asyncErrors.delete(call);
   try { sessionStorage.setItem(draftKey(sid, call), JSON.stringify([...asyncChoices.get(call)])); } catch {}
+  updateQuestionJump(panelEl.querySelector('.story-feed'));
 }
 function asyncFields(ev) {
   const group = questionGroup(ev.askId);
@@ -494,7 +564,7 @@ function asyncFields(ev) {
 
 function askHtml(ev) {
   if (ev.askMode === 'async') {
-    if (ev.answered || ev.closed || ev.historical || answeredAsks.has(askKey(ev))) return '';
+    if (!needsReply(ev)) return '';
     return asyncFields(ev);
   }
   if (ev.historical) return '<div class="story-answered">From saved history · no live reply requested</div>';
@@ -509,6 +579,7 @@ function askHtml(ev) {
       (normText(e.body) === normText(w) || normText(e.body).includes(normText(ev.body) + ': ' + normText(w))))) return '';
     return `<div class="story-answered">answered "${esc(w)}"</div>`;
   }
+  if (!needsReply(ev)) return '';
   if (!opts.length) return `<form class="story-ask-reply" data-story-ask-reply data-askkey="${esc(askKey(ev))}">
     <input type="text" data-story-ask-input autocomplete="off" enterkeyhint="send" aria-label="Reply to this question" placeholder="Type your answer…" />
     <button type="submit">Reply</button>
@@ -733,6 +804,8 @@ const storyIcons = {
   document: 'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h4',
   arrow: 'M6 18 18 6M6 6h12v12',
   next: 'm9 6 6 6-6 6',
+  question: 'M20.5 12a8.5 8.5 0 0 1-12 7.7L3 21l1.4-5.1A8.5 8.5 0 1 1 20.5 12ZM9.6 9.5a2.4 2.4 0 1 1 3.5 2.2Q12 12.3 12 13.6M12 16h.01',
+  up: 'M12 20V4m-7 7 7-7 7 7',
 };
 function storyIcon(name, size = 16) {
   return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${storyIcons[name]}"/></svg>`;
@@ -1232,7 +1305,7 @@ function eventHtml(ev, previewVideo = false) {
   const heading = ev._author ? `<div class="story-author">${/^codex\b/i.test(ev._author) ? codexMark : storyIcon(feedSource?.icon || 'code', 18)}${esc(ev._author)}</div>` : '';
   const asyncAsk = isAsk && ev.askMode === 'async';
   const groupSize = asyncAsk ? questionGroup(ev.askId).length : 0;
-  const live = isAsk && !ev.closed && !ev.historical && !ev.answered && !answeredAsks.has(askKey(ev));
+  const live = needsReply(ev);
   const head = asyncAsk ? `${!ev.questionIndex && live ? `<div class="story-question-label">${groupSize > 1 ? groupSize + ' questions' : 'Question'}</div>` : ''}
     ${ev.title?.includes(' — ') ? `<div class="story-question-topic">${esc(ev.title.split(' — ').slice(1).join(' — '))}</div>` : ''}`
     : untitled || (ev.kind === 'report' && !ev.title)
@@ -1546,6 +1619,7 @@ function render(previews) {
     <div class="story-head">
       <span class="story-rollup" data-story-rollup></span>
       <button class="story-latest-btn" data-story-latest hidden>↓ Latest</button>
+      <button type="button" class="story-question-jump" data-story-questions hidden>${storyIcon('question', 17)}<span></span>${storyIcon('up', 14)}</button>
     </div>
     <div class="story-find" id="story-search-bar" role="search" aria-label="Find in loaded conversation" hidden>
       <select aria-label="Event type"><option value="">All events</option><option value="you">My requests</option><option value="ask">Questions</option><option value="report">Reports</option><option value="evidence">Changes & checks</option><option value="fail">Failures</option></select>
@@ -1624,6 +1698,7 @@ function render(previews) {
   const byClientId = new Map([...old.values()].filter(row => row._storyEvent?.clientMessageId)
     .map(row => [row._storyEvent.clientMessageId, row]));
   let previous = bar, question = '', showAuthor = true;
+  feed.questionRows = [];
   feedEvents.forEach(ev => {
     if (!ev.indent && ev.kind === 'you') {
       question = ev.body || ev.text || '';
@@ -1633,7 +1708,7 @@ function render(previews) {
       showAuthor = false;
     }
     const key = evKey(ev);
-    const signature = JSON.stringify(ev) + `|${key === latestReportKey}|${answeredAsks.get(askKey(ev))}|${readMarks.has(key)}|${learnedEvidence.has(ev.ts)}|${ev._echo ? working : ''}|${asyncSending.has(ev.askId)}|${asyncErrors.get(ev.askId) || ''}`;
+    const signature = JSON.stringify(ev) + `|${key === latestReportKey}|${answeredAsks.get(askKey(ev))}|${readMarks.has(key)}|${learnedEvidence.has(ev.ts)}|${ev._echo ? working : ''}|${asyncSending.has(ev.askId)}|${asyncErrors.get(ev.askId) || ''}|${!!needsReply(ev)}`;
     let row = old.get(key) || byClientId.get(ev.clientMessageId);
     if (row) {
       old.delete(row.dataset.storyKey);
@@ -1657,6 +1732,7 @@ function render(previews) {
       row._storySignature = signature;
     }
     row._storyEvent = ev;
+    if (needsReply(ev)) feed.questionRows.push(row);
     row._storyQuestion = question;
     if (previous.nextElementSibling !== row) previous.after(row);
     previous = row;
@@ -1682,7 +1758,7 @@ function render(previews) {
     feedResizeObserver ||= new ResizeObserver(restoreFeedScroll);
     feedResizeObserver.disconnect();
     feedResizeObserver.observe(feed);
-    for (const row of feed.children) feedResizeObserver.observe(row);
+    for (const row of feed.children) feedResizeObserver.observe(row, { box: 'border-box' });
   }
 }
 
@@ -1844,6 +1920,9 @@ function wire() {
   for (const button of panelEl.querySelectorAll('[data-story-async-send]')) button.onclick = () => { if (current()) void sendAsyncChoices(button.dataset.call); };
   const latest = panelEl.querySelector('[data-story-latest]');
   if (latest) latest.onclick = storyToLatest; // the only path that scrolls to the newest message
+  panelEl.querySelector('[data-story-questions]').onclick = () => {
+    if (current()) locateQuestion(panelEl.querySelector('.story-feed'));
+  };
   // Manual history uses the same visible-content anchor as live/gap updates.
   const prev = panelEl.querySelector('[data-story-prev]');
   if (prev) prev.onclick = () => loadEarlierStory();
@@ -1886,6 +1965,7 @@ function wire() {
         if (b.dataset.askkey) answeredAsks.set(b.dataset.askkey, label); // sticky: survives the next SSE re-render
         if (pendingQuestion && b.dataset.askkey === askKey({ ts: pendingQuestion.ts, body: pendingQuestion.body })) pendingQuestion = null;
         b.closest('.story-ask-opts')?.replaceWith(Object.assign(document.createElement('div'), { className: 'story-answered', textContent: 'Reply sent' }));
+        updateQuestionJump(panelEl.querySelector('.story-feed'));
       } catch (e) { if (current()) { b.disabled = false; b.textContent = '⚠ ' + (e.message || e); } }
     };
   }
@@ -1905,6 +1985,7 @@ function wire() {
         if (form.dataset.askkey) answeredAsks.set(form.dataset.askkey, answer);
         if (pendingQuestion && form.dataset.askkey === askKey({ ts: pendingQuestion.ts, body: pendingQuestion.body })) pendingQuestion = null;
         form.replaceWith(Object.assign(document.createElement('div'), { className: 'story-answered', textContent: 'Reply sent' }));
+        updateQuestionJump(panelEl.querySelector('.story-feed'));
       } catch (e) {
         if (!current()) return;
         if (button) { button.disabled = false; button.textContent = 'Reply'; }
@@ -1969,7 +2050,7 @@ function showAnswerReceipt(receipt, canMatch, replyToAskId) {
 async function sendAsyncChoices(call) {
   if (asyncSending.has(call)) return;
   const group = questionGroup(call);
-  if (!group.length || group.some(q => q.answered || q.closed || q.historical || answeredAsks.has(askKey(q)) || !hasAnswer(q))) return;
+  if (!group.length || group.some(q => !needsReply(q) || !hasAnswer(q))) return;
   const mySid = sid, generation = storyGeneration;
   const current = () => sid === mySid && storyGeneration === generation;
   const answers = group.map(q => {
@@ -2081,7 +2162,9 @@ async function refreshStoryNow({ quiet, flight }) {
     sessionState = r.status;
     working = r.status === 'working';
     liveStatus = r.liveStatus || null;
-    pendingQuestion = r.pendingQuestion || null;
+    const accepting = !['exited', 'error'].includes(sessionState);
+    liveQuestions = new Set(accepting ? incoming.filter(openQuestion).map(askKey) : []);
+    pendingQuestion = accepting ? r.pendingQuestion || null : null;
     const issue = ['working', 'waiting'].includes(r.status) ? providerIssue(r.providerIssue) : null;
     liveProviderIssue = issue ? { ...issue, reportId: r.providerIssue.reportId || null } : null;
     // Only a fresh response for the mounted session can inform the sidebar.
@@ -2095,7 +2178,7 @@ async function refreshStoryNow({ quiet, flight }) {
     // re-render when anything user-visible changes: count, answers landing, a cluster/fail meta update
     // on the last events (count alone left stale ✓/recovered states), the live status line changing,
     // or a composer echo's unread→read state moving.
-    const sig = JSON.stringify(events) + ':' + sessionState + ':' + panelEl.dataset.agent
+    const sig = JSON.stringify(events) + ':' + sessionState + ':' + panelEl.dataset.agent + ':' + JSON.stringify([...liveQuestions])
       + ':' + JSON.stringify(liveProviderIssue)
       + ':' + sendEchoes.map(e => `${e.state}:${e.delivery || ''}:${e.matchedKey || ''}`).join('|') + readMarks.size
       + ':' + (pendingQuestion ? `${pendingQuestion.ts}|${pendingQuestion.body}|${(pendingQuestion.options || []).map((o) => o.label).join('|')}` : '');
@@ -2158,6 +2241,15 @@ export function initStoryView({ sessionId, panel, live = false, signal, source =
   if (remounting) {
     actionListeners?.abort();
     actionListeners = new AbortController();
+    liveQuestions = null;
+    locateOnOpen = !source;
+    // Slow live refresh after a cache paint must not override an intervening gesture or draft.
+    const cancelLocate = () => { locateOnOpen = false; };
+    for (const type of ['pointerdown', 'wheel', 'keydown']) {
+      panel.addEventListener(type, cancelLocate, { once: true, passive: true, signal: actionListeners.signal });
+    }
+    panel.closest('#session-shell')?.querySelector('#reply')?.addEventListener('input', cancelLocate,
+      { once: true, signal: actionListeners.signal });
     bindStoryActions(panel, sessionId, actionListeners.signal);
   }
   if (remounting && signal) {

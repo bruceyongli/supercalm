@@ -32,6 +32,36 @@
   border-color: #3a4047;
   box-shadow: 0 3px 16px #0005;
 }
+/* Keep both shortcuts clear of long choices, message tools and the running
+   agent's Stop button. Scrolling or filling in a choice never resizes Story. */
+.story-panel:has(.story-fields, .story-ask-opts, .story-ask-reply) .story-head {
+  right: max(12px, min(3%, 24px), (100% - var(--story-width)) / 2);
+}
+.story-panel .story-feed:has(.story-fields, .story-ask-opts, .story-ask-reply) {
+  margin-bottom: 54px;
+  padding-bottom: 0;
+}
+.story-panel .story-question-jump {
+  order: -1;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 5px 11px;
+  border-radius: 99px;
+  border: 1px solid #594b37;
+  color: #efc78a;
+  background: #28241f;
+  box-shadow: 0 3px 16px #0005;
+  font: 550 13px/1.4 var(--ui, system-ui, sans-serif);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.story-panel .story-question-jump:hover { background: #352e24; border-color: #886e47; }
+.story-question-jump[data-direction="down"] svg:last-child { transform: rotate(180deg); }
+@media (pointer: coarse) {
+  .story-panel .story-question-jump { min-height: 40px; }
+}
 .story-panel .story-find {
   background: #191c20;
   padding: 7px var(--story-gutter);
