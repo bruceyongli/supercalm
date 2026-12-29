@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,rename,symlink,rm,realpath} from 'node:fs/promises';
 import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {createServer} from 'node:net';
 import {execFileSync} from 'node:child_process';
 
-// Outside the host's generic temp scope, so exact mentions alone cannot mask a
-// broken session-storage boundary. Every file/database here belongs to this test.
-await mkdir(join(process.cwd(),'test-results'),{recursive:true});
-const root=await realpath(await mkdtemp(join(process.cwd(),'test-results/live-storage-preview-')));
+// A recovered gate worktree can itself be under the live controller data
+// directory. Use the runner's isolated database location, then narrow TMPDIR
+// so a generic temp-file grant cannot mask a broken storage boundary.
+const scratch=await realpath(tmpdir());
+const parent=/^\/(private\/)?tmp(\/|$)/.test(scratch) ? join(process.cwd(),'test-results') : scratch;
+await mkdir(parent,{recursive:true});
+const root=await realpath(await mkdtemp(join(parent,'live-storage-preview-')));
+process.env.TMPDIR=join(root,'temp');
+await mkdir(process.env.TMPDIR);
 process.env.AIOS_DATA=join(root,'data');process.env.AIOS_TMUX='/usr/bin/false';
 process.env.AIOS_WORKTREE_ROOT=join(root,'worktrees');process.env.AIOS_CODEX_SESSIONS_DIR=join(root,'native');
 process.env.AIOS_HOST='127.0.0.1';process.env.AIOS_SUMMARY_PORT='1';delete process.env.AIOS_NO_LISTEN;
