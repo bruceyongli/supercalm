@@ -52,6 +52,35 @@ export const composerMarkup=`<div class="message-box footer-composer" id="messag
           </div>
         </div>`;
 
+// All workspaces use these controls. Adapters supply the options they can
+// actually apply, including fixed permissions on restricted runtimes.
+export function settingSelect(label, key, options = '') {
+  return `<label class="setting setting-select setting-${escapeHtml(key)}">${escapeHtml(label)}<select name="session-${escapeHtml(key)}" data-set="${escapeHtml(key)}" aria-label="${escapeHtml(label)}">${options}</select></label>`;
+}
+
+export const fixedSetting = (label, value) =>
+  `<span class="setting"><span>${escapeHtml(label)}</span><span>${escapeHtml(value || 'Unavailable')}</span></span>`;
+
+export function showRunSettings(toggle, { model, permission, effort }) {
+  if (!toggle) return;
+  toggle.dataset.permission = permission || '';
+  toggle.innerHTML = glyph('shield') + '<span>' + escapeHtml(model || 'Model unavailable') + '</span>' + glyph('down');
+  const title = ['Run settings', model, permission, effort].filter(Boolean).join(', ');
+  toggle.setAttribute('aria-label', title);
+  toggle.title = title;
+}
+
+export function fitSettingSelect(el) {
+  if (el.dataset.set === 'model') for (const option of el.options) {
+    option.title = option.textContent;
+    option.textContent = option.textContent.replace(/\s*\(vision\)$/i, '');
+  }
+  const text = el.options[el.selectedIndex]?.textContent || el.value || '';
+  // Safari insets the text by a few pixels. Reserve an extra character.
+  const ch = Math.max(3, Math.min(54, text.length + 1));
+  el.style.setProperty('--select-width', `${ch}ch`);
+}
+
 export function mountComposer({
   shell,id,signal:_sig,sendInput,updateSendState,revealDraft,fork,hint:agentHint,stt,
   onSize,onViewport,onOpenSettings,closeActions,onTyping,commands=()=>[],prompts,
@@ -163,7 +192,8 @@ export function mountComposer({
   function paletteCommands() {
     const cmds = [];
     const LABEL = { autonomy: 'permissions', effort: 'effort', model: 'model', orchestration: 'orchestration' };
-    $('#s-settings')?.querySelectorAll('select[data-set]').forEach((sel) => {
+    $('#s-settings')?.querySelectorAll('select[data-set]:enabled').forEach((sel) => {
+      if (sel.closest('[hidden]')) return;
       const cur = sel.options[sel.selectedIndex]?.text || '';
       cmds.push({ name: LABEL[sel.dataset.set] || sel.dataset.set, hint: cur, run: () => { setComposerSettingsOpen(true); sel.focus(); try { sel.showPicker ? sel.showPicker() : sel.click(); } catch { sel.click(); } } });
     });

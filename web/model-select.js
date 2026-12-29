@@ -84,3 +84,45 @@ export function groupedModelOptions(models, {
   }
   return html;
 }
+
+export function compactModelLabel(model, fallback = '') {
+  return String((model && modelOptionLabel(model)) || fallback)
+    .replace(/^(Codex|Claude Code|Claude|Pi)\s*\/\s*/i, '').replace(/\s*\(\s*vision\s*\)\s*$/i, '');
+}
+
+// Normalize the controller's shared catalog to the same launch metadata as
+// device agents. A missing saved route must be explicitly replaced.
+export function canvasAgent(agent, models = []) {
+  const model = agent?.model || 'spark';
+  const entry = models.find(m => m.id === model);
+  return { ...agent, workspace: 'canvas', model, models, modelLabel: entry?.modelLabel || model,
+    defaultEffort: agent?.effort ?? entry?.defaultEffort, efforts: entry?.efforts || [] };
+}
+
+// Launch, setup and parallel runs use the same provider groups and reasoning
+// levels. Keep a supported effort when switching models within one agent.
+export function modelPicker(model, effort) {
+  let agent;
+  const current = () => agent?.models?.find(m => m.id === model.value);
+  function levels(preferred) {
+    const entry = current();
+    const choices = entry?.efforts ?? (agent.workspace === 'canvas' ? [] : agent.efforts || []);
+    const selected = [preferred, entry?.defaultEffort, agent.defaultEffort].find(level => choices.includes(level));
+    effort.replaceChildren(...choices.map(value => new Option(value, value, false, value === selected)));
+    effort.closest('label').hidden = !choices.length;
+    model.title = entry?.modelLabel || entry?.label || '';
+  }
+  function set(tool) {
+    agent = tool;
+    const models = tool.models || [], selected = tool.model || '';
+    const strict = tool.workspace === 'canvas';
+    model.innerHTML = groupedModelOptions(models, { selected, custom: !strict,
+      leading: !strict && !models.length && !selected ? [{value:'',label:'Default'}] : [] });
+    if (strict && !models.some(m => m.id === selected)) {
+      model.prepend(new Option('Choose an available model…', '', true, true));
+      model.options[0].disabled = true;
+    }
+    levels(tool.defaultEffort);
+  }
+  return { set, levels, current, values: () => ({ model: model.value, effort: effort.value || null }) };
+}

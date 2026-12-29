@@ -93,12 +93,21 @@ export function studioDesigns({db, getProject, guidance=()=>'', getSession = () 
     const p=project(projectId);
     return designContext(p,profiles.added(),guidance(projectId));
   }
+  async function inventory() {
+    const agents=profiles.added();
+    const ready=agents.length>0 && !!await hermes();
+    return agents.map(a=>{
+      let state=ready?'installed':'missing';
+      try { profiles.resolve(a.engine); } catch { state='incompatible'; }
+      return {id:a.id,state,supported:true,parallel:true,version:a.version,skills:[a.skill],flags:[]};
+    });
+  }
   async function list(projectId, id, thread) {
     if (thread != null) projectId = threads.read(thread,projectId).projectId;
     const p = project(projectId);
-    const agents=profiles.added();
-    const installed=agents.length>0 && !!await hermes();
-    const engines=agents.map(a=>({id:a.engine,label:a.label,skill:a.skill,agentId:a.id,installed,
+    const available=await inventory();
+    const engines=profiles.added().map(a=>({id:a.engine,label:a.label,skill:a.skill,agentId:a.id,
+      installed:available.some(entry=>entry.id===a.id && entry.state==='installed'),
       model:a.model || 'spark',effort:a.effort}));
     engines.push({id:'spark',label:'Spark direct',installed:true,model:'spark'});
     const base={projectId,engines,designModels:designModels(),projectContext:context(projectId)};
@@ -273,5 +282,5 @@ export function studioDesigns({db, getProject, guidance=()=>'', getSession = () 
       return {...threads.entry(t,p),launchEngine:t.launchEngine,launchModel:t.launchSettings?.model,launchEffort:t.launchSettings?.effort};
     } catch (e) { if (e.status===404) return null; throw e; }
   }
-  return {list, submit, context, reference, checkBatch, runSession};
+  return {list, submit, context, reference, checkBatch, runSession, inventory};
 }

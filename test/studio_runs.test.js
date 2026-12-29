@@ -135,7 +135,18 @@ try {
   await assert.rejects(offline.createRun({...visual,designModel:'spark'},canvases),{code:'studio-run-conflict'});
   const checks=[];
   const mixed=studioRuns({...deps,checkTools:(device,tools)=>checks.push(tools)});
-  const combined={...source,id:randomUUID(),tools:['codex','impeccable'],designModel:'spark'};
+  const {TOOLS}=await import('../src/session_tools.js');
+  const selection={codex:{model:TOOLS.codex.model,effort:'low'},impeccable:{model:'spark',effort:null}};
+  const combined={...source,id:randomUUID(),tools:['codex','impeccable'],agentSettings:selection};
+  for(const agentSettings of [null,{}, {...selection,pi:selection.codex},
+    {...selection,codex:{...selection.codex,autonomy:'full'}},
+    {...selection,codex:{...selection.codex,model:'unknown'}},
+    {...selection,codex:{...selection.codex,effort:'invalid'}},
+    {...selection,impeccable:{model:'spark',effort:'high'}}]){
+    await assert.rejects(mixed.createRun({...combined,agentSettings},canvases),{status:400});
+  }
+  assert.equal(dispatched.length,2);
+  assert.deepEqual(checks,[]);
   const merged=await mixed.createRun(combined,canvases);
   assert.equal(merged.base,git(repo,'rev-parse','HEAD'));
   assert.deepEqual(checks,[['codex']]);
@@ -147,6 +158,13 @@ try {
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(turns.at(-1),['impeccable',source.task,'spark',null,'',project.name]);
   assert.equal(dispatched.length,3,'only the coding participant starts a CLI');
+  assert.equal(dispatched.at(-1).model,selection.codex.model);
+  assert.equal(dispatched.at(-1).effort,'low');
+  assert.equal(dispatched.at(-1).autonomy,'ask');
+  await assert.rejects(mixed.createRun({...combined,agentSettings:{...selection,codex:{...selection.codex,effort:'high'}}},canvases),{code:'studio-run-conflict'});
+  const custom=await offline.createRun({id:randomUUID(),projectId:project.id,task:visual.task,tools:['impeccable','opendesign'],
+    agentSettings:{impeccable:selection.impeccable,opendesign:{model:'astra',effort:'xhigh'}}},canvases);
+  assert.deepEqual(custom.lanes.map(l=>[l.designModel,l.designEffort]),[['spark',null],['astra','xhigh']]);
 
   const remote = { ...project, path: '/not-on-controller', launch_node: 'device' };
   await assert.rejects(resolveRunBase(remote, 'other'), /registered launch device/);

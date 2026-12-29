@@ -69,7 +69,7 @@ try {
     assert.equal(body.reasoning_effort,effort);
     assert.match(body.messages[0].content,/background data only/);
     const payload=JSON.stringify(body.messages[1]);
-    for(const key of [context,brief,'Team vocabulary','SuperCalm','Open canvas','Add agent','Coding','Design'])assert(payload.includes(key),key);
+    for(const key of [context,brief,'Team vocabulary','SuperCalm','Launch opens Canvas','Canvas only','Add agent','Coding','Design'])assert(payload.includes(key),key);
     assert(!payload.includes('Other vocabulary'));
     assert(!payload.includes(ROOT));
   }

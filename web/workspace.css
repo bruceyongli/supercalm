@@ -328,6 +328,7 @@
   display: flex; align-items: center; justify-content: space-between; text-align: left; gap: 8px;
   color: #c2c7cf; height: auto; padding: 0; background: none; border: 0; font: 13px/1.45 var(--ui); white-space: normal;
 }
+#s-settings .setting[hidden] { display:none; }
 #s-settings .setting-model { order: -2; }
 #s-settings .setting-effort { order: -1; }
 #s-settings .setting-select::after { display: none; }
@@ -350,9 +351,7 @@
   #composer-settings-toggle svg:first-child { display: none; }
 }
 @container composer (max-width: 445px) {
-  #message-box #composer-settings-toggle { width: 30px; justify-content: center; }
   #composer-settings-toggle svg:first-child { display: block; width: 18px; }
-  #composer-settings-toggle span, #composer-settings-toggle svg:last-child { display: none; }
   #message-box .composer-actions { gap: 1px; }
 }
 @media (max-width: 600px) {
@@ -391,9 +390,9 @@ body.session-page .cmd-item.sel { background: #32363c; }
   #composer-settings-toggle svg:last-child { display: none; }
 }
 @container composer (max-width: 530px) {
-  #message-box:not(.long-draft) #composer-settings-toggle span { display: none; }
-  #message-box.long-draft #composer-settings-toggle { width: auto; max-width: min(200px, 44cqw); }
-  #message-box.long-draft #composer-settings-toggle span { display: inline; }
+  /* Keep the model readable in split panes and on phones, even before typing. */
+  #message-box :is(#reply,#dictation-preview) { grid-area: 4 / 1 / 5 / -1; padding-inline: 6px; margin-bottom: 7px; }
+  #message-box #composer-settings-toggle { max-width: min(200px, 50cqw); }
   #message-box .composer-action-spacer { display: none !important; }
 }
 

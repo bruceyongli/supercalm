@@ -6,9 +6,9 @@
 import { api, escapeHtml as esc, fmtAgo, wireMic } from './common.js';
 import { navigate } from './navigation.js';
 import { isStaleSessionPatch, mergeSessionPatch, mergeSessionSnapshot } from './session-state.js';
-import { contextPanel, modelPicker } from './design-settings.js';
+import { contextPanel, providerNotice } from './design-settings.js';
 import { openAgentSetup } from './agent-setup.js';
-import { groupedModelOptions } from './model-select.js';
+import { canvasAgent, modelPicker } from './model-select.js';
 import { attentionCopy, cleanAttentionText } from './attention-preview.js';
 import { observeOnTheGoNeeds } from './on-the-go.js';
 import { renderGroupedSessionList } from './session-groups.js';
@@ -772,6 +772,11 @@ export function getLaunchOptions({ refresh = false } = {}) {
     .catch(() => refresh ? null : stateCache).finally(() => { launchOptionsPromise = null; });
   return launchOptionsPromise;
 }
+export function updateLaunchTools(next) {
+  if (stateCache) stateCache.tools=next;
+  launchOptionsAt=0;
+  window.dispatchEvent(new CustomEvent('aios:tools-changed',{detail:next}));
+}
 export function updateLaunchDesigners(next) {
   if (stateCache) stateCache.designers=next;
   launchOptionsAt=0;
@@ -800,7 +805,7 @@ export async function openLaunch(opts = {}) {
       projects = [...projects, destination.merged_projects.find(p => p.id === opts.projectId)];
     } else opts = { ...opts, projectId: destination.id };
   }
-  const tools = stateCache.tools || [];
+  let tools = stateCache.tools || [];
   const devices = (stateCache.executionDevices || [{ id: 'local', label: 'This Mac', online: true }]).filter(d => d.launchable !== false);
   const review = opts.review;
   const handoff = opts.handoff;
@@ -809,7 +814,9 @@ export async function openLaunch(opts = {}) {
   if (opts.fromRail && !projects.some(p => p.id === opts.projectId)) {
     m.remove(); toast('This project is unavailable. Open the project catalog to check it.'); return;
   }
-  if ((handoff || opts.tool) && (!projects.some(p => p.id === opts.projectId) || !devices.some(d => d.id === opts.device && d.online) || !tools.some(t => t.id === opts.tool))) {
+  const lockedCanvas = opts.tool && !handoff && !opts.workflow && designers.some(d=>d.id===opts.tool);
+  const lockedTerminal = tools.some(t=>t.id===opts.tool) && devices.some(d=>d.id===opts.device && d.online);
+  if ((handoff || opts.tool) && (!projects.some(p=>p.id===opts.projectId) || !(lockedCanvas || lockedTerminal))) {
     m.remove(); toast('The selected project, device or agent is unavailable. No session started.'); return;
   }
   const reviewer = review && tools.find(tool => tool.id === (review.tool === 'codex' ? 'claude' : 'codex'));
@@ -851,11 +858,6 @@ export async function openLaunch(opts = {}) {
         <label class="dk-field">Autonomy<select id="nl-auto"><option value="full">full — hands-off</option><option value="auto">auto</option><option value="ask">ask</option></select></label>
       </div>
       <label class="dk-field" id="nl-effort-field">Effort<select id="nl-effort"></select></label>
-      <div id="nl-canvas" hidden>
-        <div data-launch-context></div>
-        <label class="dk-check"><input type="checkbox" id="nl-multiple"> Ask all designers</label>
-        <small id="nl-design-note"></small>
-      </div>
       <div id="nl-pi" hidden>
         <label class="dk-field">Pi model override<input id="nl-pi-model" placeholder="provider/model or leave blank for Pi default" autocomplete="off" maxlength="160" /></label>
         <label class="dk-check"><input type="checkbox" id="nl-pi-full" /> Allow full Pi tools, including shell and file writes, without per-tool approval.</label>
@@ -870,6 +872,11 @@ export async function openLaunch(opts = {}) {
         </span>
         <span class="dk-mic-status" id="nl-mic-status" aria-live="polite"></span>
       </div>
+      <div id="nl-canvas" hidden>
+        <div data-launch-context></div>
+        <label class="dk-check"><input type="checkbox" id="nl-multiple"> Ask all designers</label>
+        <small id="nl-design-note"></small>
+      </div>
       <div class="dk-launch-foot">
         <button class="dk-reply-btn" id="nl-example">use an example</button>
         <span class="dk-hint" id="nl-gate"></span>
@@ -882,42 +889,51 @@ export async function openLaunch(opts = {}) {
   const activeAgent=()=>toolBtns.find(b=>b.classList.contains('on'))?.dataset.tool;
   const activeDesigner=()=>designers.find(d=>d.id===activeAgent());
   const isDesigner=()=>!!activeDesigner();
-  const deviceHidden=q('#nl-device').parentElement.hidden, taskHint=q('#nl-task').placeholder;
+  const taskHint=q('#nl-task').placeholder;
+  const device=q('#nl-device'), autonomy=q('#nl-auto');
+  const controller=new Option('Controller','__controller'), canvasAccess=new Option('Canvas only','canvas');
+  let codingDevice;
+  function setDevice(id){
+    if(isDesigner())codingDevice=id;
+    else device.value=id;
+  }
   const designIds=new Map();
-  const designPicker=modelPicker(q('#nl-model'),q('#nl-effort'));
+  const picker=modelPicker(q('#nl-model'),q('#nl-effort'));
   const background=contextPanel(q('[data-launch-context]'));
   const selectProject=()=>background.setProject(q('#nl-project').value || '');
   const syncDesign=()=>{
     const multiple=q('#nl-multiple').checked;
-    q('label[for=nl-task]').textContent=multiple?'Design brief':'Design brief (optional)';
     q('#nl-task').placeholder=multiple?'One brief for all selected designers.':'Describe your design, or start with a blank canvas.';
     q('#nl-gate').textContent='';
-    q('#nl-go').textContent=multiple?'Open '+designers.length+' canvases':'Open canvas';
+    q('#nl-go').textContent=multiple?'Launch '+designers.length+' sessions':'Launch';
     q('#nl-design-note').textContent=(multiple?'The same brief runs in separate sessions, one at a time. ':'')+
-      designPicker.notice();
+      providerNotice(picker.current());
   };
   q('#nl-multiple').onchange=syncDesign;
   q('#nl-task').addEventListener('input',()=>{
     if(isDesigner())q('#nl-gate').textContent='';
   });
-  const fillEfforts = ({ reset = false } = {}) => {
-    const t = tools.find(x => x.id === activeAgent());
-    const model = (t?.models || []).find(x => x.id === q('#nl-model').value);
-    const efforts = model?.efforts ?? t?.efforts ?? [];
-    const previous = q('#nl-effort').value;
-    const preferred = model?.defaultEffort || t?.defaultEffort;
-    const selected = !reset && efforts.includes(previous) ? previous : efforts.includes(preferred) ? preferred : efforts[0];
-    q('#nl-effort-field').hidden = !efforts.length;
-    q('#nl-effort').innerHTML = efforts.map(value => `<option value="${esc(value)}" ${value === selected ? 'selected' : ''}>${esc(value)}</option>`).join('');
-  };
+  const selectedTool=()=>isDesigner()?canvasAgent(activeDesigner(),stateCache.designModels):tools.find(t=>t.id===activeAgent());
   let previousAutonomy = null;
   const fillModels = () => {
     const design=isDesigner();
-    q('#nl-device').parentElement.hidden=deviceHidden || design;
-    q('#nl-auto').closest('label').hidden=design;
-    const effortField=q('#nl-effort-field');
-    if(design)q('.dk-two').append(effortField);
-    else if(effortField.parentElement===q('.dk-two'))q('.dk-two').after(effortField);
+    const t=selectedTool();
+    const pi=t?.id==='pi';
+    if(pi || design)previousAutonomy ??= autonomy.value;
+    if(design){
+      if(!controller.parentNode){
+        codingDevice=device.value;
+        device.add(controller);
+        autonomy.add(canvasAccess);
+      }
+      device.value=controller.value;
+      device.disabled=true;
+    }else if(controller.parentNode){
+      controller.remove();
+      canvasAccess.remove();
+      device.disabled=false;
+      device.value=codingDevice;
+    }
     const templates=q('#nl-prompts');
     templates.length=1;
     bindPrompts(templates,q('#nl-task'),design ? [
@@ -935,36 +951,25 @@ export async function openLaunch(opts = {}) {
     q('#nl-canvas').hidden=!design;
     q('#nl-multiple').checked=false;
     q('#nl-multiple').parentElement.hidden=designers.length<2;
+    picker.set(t || {});
     if(design){
-      designPicker.set(stateCache.designModels,activeDesigner());
       selectProject();
       syncDesign();
     }else q('#nl-go').textContent='Launch';
     q('#nl-gate').textContent='';
-    const t = tools.find(x=>x.id===activeAgent());
-    const pi = t?.id === 'pi';
     q('#nl-pi').hidden = !pi;
     q('#nl-pi-full').checked = false;
-    q('#nl-auto').disabled = pi;
-    if (pi) {
-      previousAutonomy ??= q('#nl-auto').value;
-      q('#nl-auto').value = 'full';
+    autonomy.disabled = pi || design;
+    if (autonomy.disabled) {
+      autonomy.value = pi ? 'full' : canvasAccess.value;
     } else if (previousAutonomy) {
-      q('#nl-auto').value = previousAutonomy;
+      autonomy.value = previousAutonomy;
       previousAutonomy = null;
     }
-    if(design)return;
-    q('#nl-model').title='';
-    q('#nl-model').innerHTML = groupedModelOptions(t?.models || [], {
-      selected: t?.model || '',
-      leading: (t?.models || []).length ? [] : [{ value: '', label: 'default' }],
-    });
-    fillEfforts({ reset: true });
   };
   q('#nl-model').onchange = () => {
-    if(!isDesigner())return fillEfforts();
-    designPicker.levels(q('#nl-effort').value);
-    syncDesign();
+    picker.levels(q('#nl-effort').value);
+    if(isDesigner())syncDesign();
   };
   function choose(id){
     const selected=toolBtns.find(b=>b.dataset.tool===id);
@@ -980,7 +985,7 @@ export async function openLaunch(opts = {}) {
     const prior=activeDesigner();
     designers=next;
     const group=q('#nl-designers');
-    group.hidden=!canChooseAgent;
+    group.hidden=!canChooseAgent && (!opts.tool || !!handoff || !designers.length);
     group.querySelector('.dk-seg').innerHTML=group.hidden?'':designers.length?designers.map(d=>
       `<button data-tool="${esc(d.id)}" data-role="designer">${esc(d.label)}</button>`).join(''):
       '<span class="nl-no-designers">No agents added</span>';
@@ -996,7 +1001,7 @@ export async function openLaunch(opts = {}) {
       q('#nl-gate').textContent='Choose another agent.';
       return;
     }
-    if(prior.model!==activeDesigner().model || prior.effort!==activeDesigner().effort)designPicker.set(stateCache.designModels,activeDesigner());
+    if(prior.model!==activeDesigner().model || prior.effort!==activeDesigner().effort)picker.set(selectedTool());
     q('#nl-multiple').parentElement.hidden=designers.length<2;
     if(designers.length<2)q('#nl-multiple').checked=false;
     syncDesign();
@@ -1004,7 +1009,15 @@ export async function openLaunch(opts = {}) {
   fillModels();
   drawAgents(designers);
   if(canChooseAgent)q('#nl-add-agent').onclick=()=>openAgentSetup({
-    host:m,device:q('#nl-device').value,deviceLabel:q('#nl-device').selectedOptions[0]?.textContent || 'this device',
+    host:m,tools,device:isDesigner()?codingDevice:device.value,
+    onTools(next){
+      const prior=selectedTool();
+      tools=next;
+      const current=selectedTool();
+      if(!isDesigner() && (prior?.model!==current?.model || prior?.defaultEffort!==current?.defaultEffort))picker.set(current);
+      updateLaunchTools(next);
+    },
+    deviceLabel:devices.find(d=>d.id===(isDesigner()?codingDevice:device.value))?.label || 'this device',
     onChange(next){
       if(!m.isConnected)return;
       if(JSON.stringify(designers)===JSON.stringify(next))return;
@@ -1032,7 +1045,7 @@ export async function openLaunch(opts = {}) {
     if(isDesigner())selectProject();
     const saved = project && localStorage.getItem('aios_launch_device_' + project.id);
     const preferred = project?.launch_node || project?.execution_node || devices.find(d => d.id === saved && d.online)?.id;
-    q('#nl-device').value = preferred || devices.find(d => d.default && d.online)?.id || devices.find(d => d.online)?.id || '';
+    setDevice(preferred || devices.find(d => d.default && d.online)?.id || devices.find(d => d.online)?.id || '');
   };
   q('#nl-project').onchange = syncNewProj;
   if (opts.projectId && projects.some((p) => p.id === opts.projectId)) q('#nl-project').value = opts.projectId;
@@ -1090,7 +1103,7 @@ export async function openLaunch(opts = {}) {
         }
         input.value = value;
         input.disabled = true;
-        if (key === 'model') fillEfforts({reset:true});
+        if (key === 'model') picker.levels();
       }
     }
   }
@@ -1134,9 +1147,10 @@ export async function openLaunch(opts = {}) {
     const task = q('#nl-task').value.trim();
     if (isDesigner()) {
       const projectId=q('#nl-project').value;
+      if(opts.tool && (!lockedCanvas || activeAgent()!==opts.tool || projectId!==opts.projectId))return;
       if(isNew || !projects.some(p=>p.id===projectId)) { q('#nl-gate').textContent='Choose an existing project.'; return; }
       if(task.length>3000) {q('#nl-gate').textContent='Limit the brief to 3,000 characters.';return;}
-      const choices={...designPicker.values(),...background.values()};
+      const choices={...picker.values(),...background.values()};
       if(!choices.model){q('#nl-gate').textContent='Choose an available model.';return;}
       const chosen=activeDesigner();
       const agents=q('#nl-multiple').checked?[chosen,...designers.filter(d=>d!==chosen)]:[chosen];

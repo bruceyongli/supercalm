@@ -6,8 +6,7 @@ import { extname, join } from 'node:path';
 import { PORT, HOST, WEB_DIR, DATA_DIR, VERSION, releaseChannel, COMMIT_SHA, BOOT_ID, DEFAULT_AUTONOMY, AUTONOMY_LEVELS } from './config.js';
 import { designModels } from './design_settings.js';
 import { launchDesigners } from './designer_profiles.js';
-import { TOOLS, TOOL_IDS } from './session_tools.js';
-import { effortsForModel, defaultEffortForModel, toolEffortVocabulary } from './model_efforts.js';
+import { launchTools } from './agent_defaults.js';
 import { bus } from './bus.js';
 import * as store from './store.js';
 import { now, id } from './util.js';
@@ -221,21 +220,6 @@ bus.on('designer-status', (e) => broadcast('designer-status', e));
 // state snapshot
 // ---------------------------------------------------------------------------
 let _touchCache = { at: 0, map: new Map() };
-function launchTools() {
-  return TOOL_IDS.map((id) => ({
-    id,
-    label: TOOLS[id].label,
-    color: TOOLS[id].color,
-    model: TOOLS[id].model,
-    modelLabel: TOOLS[id].modelLabel,
-    models: (TOOLS[id].models || []).map(model => ({ ...model, efforts: effortsForModel(id, model.id), defaultEffort: defaultEffortForModel(id, model.id) })),
-    efforts: toolEffortVocabulary(id),
-    defaultEffort: TOOLS[id].defaultEffort,
-    fastMode: !!TOOLS[id].fastMode,
-    orchestrations: TOOLS[id].orchestrations || [],
-    defaultOrchestration: TOOLS[id].defaultOrchestration ?? null,
-  }));
-}
 export function buildState() {
   const projects = store.listProjects();
   const sessions = store.listSessions();
@@ -328,7 +312,7 @@ route('GET', '/api/launch-options', (req, res) => json(res, 200, {
   ok: true,
   executionDevices: executionDeviceList(),
   projects: organizedProjects(),
-  tools: launchTools(),
+  tools: launchTools(store.db),
   designers: launchDesigners(store.db), designModels: designModels(),
   defaults: { autonomy: DEFAULT_AUTONOMY },
   autonomyLevels: AUTONOMY_LEVELS,

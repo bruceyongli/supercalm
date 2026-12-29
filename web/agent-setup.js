@@ -1,12 +1,12 @@
-import { modelPicker } from './design-settings.js';
+import { modelPicker, canvasAgent } from './model-select.js';
+import { stamp } from './run-picker.js';
 import { api, escapeHtml as esc } from './common.js';
 
 const endpoint='api/studio/agents';
-const marks={'hermes-claude-design':'H',opendesign:'O',impeccable:'I',codex:'Cx',claude:'Cl',pi:'π'};
 const post=body=>api(endpoint,{method:'POST',headers:{'content-type':'application/json','x-aios-studio':'1','x-aios-pairing':'1'},body:JSON.stringify(body)});
 
 // Keep the launch form mounted so choosing an agent never discards a draft.
-export function openAgentSetup({host,device,deviceLabel,onChange,onChoose}){
+export function openAgentSetup({host,device,deviceLabel,tools,onTools,onChange,onChoose}){
   if(host.querySelector('.agent-setup'))return;
   const dialog=document.createElement('dialog');
   dialog.className='agent-setup';
@@ -24,6 +24,7 @@ export function openAgentSetup({host,device,deviceLabel,onChange,onChoose}){
   let data,role='designer',busy=false,rank=[],results=[],ready=[],selected=new Set(),confirmId;
   const items=()=>data.catalog.filter(a=>a.role===role);
   const connected=a=>role==='designer'?data.designers.find(d=>d.id===a.id):results.find(r=>r.id===a.id&&r.ok);
+  const launchTool=id=>role==='designer'?canvasAgent(data.designers.find(d=>d.id===id),data.designModels):tools.find(t=>t.id===id);
   const available=()=>items().filter(a=>!connected(a));
   const allDesignersReady=()=>role==='designer' && ready.length>1 && ready.length===data.designers.length;
   const notice=(text,error=false)=>{
@@ -54,22 +55,27 @@ export function openAgentSetup({host,device,deviceLabel,onChange,onChoose}){
     q('.as-list').innerHTML=items().sort((a,b)=>order(a)-order(b)).map(a=>{
       const saved=connected(a),error=results.find(r=>r.id===a.id&&!r.ok)?.error;
       return `<div class="as-card" data-id="${esc(a.id)}">
-        <label><i aria-hidden="true">${esc(marks[a.id])}</i>
-          <span><b>${esc(a.label)}</b>${saved?'<small>Ready</small>':''}
+        <label>${stamp(a.id)}
+          <span><b>${esc(a.label)}</b>${saved?`<small>Ready · ${esc(saved.version)}</small>`:''}
           <span>${esc(a.description)}</span></span>
           ${saved?'':`<input type="checkbox" value="${esc(a.id)}" ${selected.has(a.id)?'checked':''}>`}
         </label>
         ${error?`<div class="as-error">${esc(error)}</div>`:''}
         ${!saved?'':`<div class="as-config">
           ${onChoose?'<button data-use>Use</button>':''}
-          ${role==='designer'?`<label>Model<select data-default-model aria-label="Default model for ${esc(a.label)}"></select></label>
-          <label>Effort<select data-default-effort aria-label="Default effort for ${esc(a.label)}"></select></label><button data-remove>${confirmId===a.id?'Confirm removal':'Remove'}</button>`:`<span>CLI ${esc(saved.version)} · ${saved.installed?'Installed':'Verified'}</span>`}
+          <label>Model<select data-default-model aria-label="Default model for ${esc(a.label)}"></select></label>
+          <label>Effort<select data-default-effort aria-label="Default effort for ${esc(a.label)}"></select></label>
+          ${role==='designer'?`<button data-remove>${confirmId===a.id?'Confirm removal':'Remove'}</button>`:
+            launchTool(a.id)?.configured?'<button data-reset>Reset</button>':''}
         </div>`}
       </div>`;
     }).join('');
     for(const card of all('.as-card:has([data-default-model])')){
       const picker=modelPicker(card.querySelector('[data-default-model]'),card.querySelector('[data-default-effort]'));
-      picker.set(data.designModels,data.designers.find(d=>d.id===card.dataset.id));
+      const tool=launchTool(card.dataset.id);
+      picker.set(tool || {});
+      card.querySelector('[data-default-model]').onchange=()=>picker.levels();
+      if(!tool?.models?.length && role==='coding')card.querySelector('[data-default-model]').disabled=true;
     }
     q('.as-about').textContent=role==='designer'
       ? 'Canvas · Uses private Hermes sessions on the controller. Setup verifies each profile and prepares Hermes if missing. Spark is the default. The selected provider receives briefs, context and previews.'
@@ -119,6 +125,11 @@ export function openAgentSetup({host,device,deviceLabel,onChange,onChoose}){
     });
   };
   function change(response){
+    if(response.tools){
+      tools=response.tools;
+      if(dialog.isConnected)onTools(tools);
+      return;
+    }
     data.designers=response.designers;
     if(dialog.isConnected)onChange(data.designers);
   }
@@ -135,14 +146,18 @@ export function openAgentSetup({host,device,deviceLabel,onChange,onChoose}){
     }else if(el.matches('select'))run('Saving the model…',async()=>{
       const card=el.closest('.as-card');
       const model=card.querySelector('[data-default-model]').value;
-      const effort=el.hasAttribute('data-default-effort')?el.value:undefined;
+      const effort=card.querySelector('[data-default-effort]').value || null;
       change(await post({action:'configure',id,model,effort}));
-      notice('Saved for new sessions. Existing versions keep their original model.');
+      notice('Saved for new sessions. Existing sessions keep their settings.');
     });
   };
   q('.as-list').onclick=e=>{
     const id=e.target.closest('[data-id]')?.dataset.id;
     if(e.target.matches('[data-use]'))use(id);
+    if(e.target.matches('[data-reset]'))return run('Restoring defaults…',async()=>{
+      change(await post({action:'reset',id}));
+      notice('New sessions will follow the current defaults.');
+    });
     if(!e.target.matches('[data-remove]'))return;
     if(confirmId!==id){
       confirmId=id;notice('Remove from New session? Existing designs, versions and the shared runtime will be kept.');draw();return;
@@ -169,12 +184,13 @@ export function openAgentSetup({host,device,deviceLabel,onChange,onChoose}){
       selected=new Set(ids.filter(id=>!ready.some(a=>a.id===id)));
       if(selected.size)notice(ready.length+' ready. Retry the marked agents.',true);
       else notice((result.planned?'':'Used the built-in setup. ')+(result.installedRuntime?'Installed Hermes ACP. ':'')+ready.length+(ready.length===1?' agent is':' agents are')+
-        (role==='designer'?' ready. Keep the defaults or choose a model above.':onChoose?' verified. Choose model and effort in New session.':' verified. Select the agents for your run.'));
+        ' ready. Keep the defaults or choose a model above.');
     });
   };
   dialog.showModal();
   run('Loading available agents…',async()=>{
-    data=await api(endpoint);
+    data=await api(endpoint+(device?'?'+new URLSearchParams({device}):''));
+    results=data?.installed || [];
     if(!Array.isArray(data?.catalog)||!Array.isArray(data?.designers)){data=null;throw Error('Agent catalog unavailable. Reopen to retry.');}
     change(data);notice('');
   });

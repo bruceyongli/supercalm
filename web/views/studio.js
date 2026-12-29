@@ -1,12 +1,13 @@
 // One surface for comparing actual device capabilities and dispatching an isolated run.
 import { api, escapeHtml as esc, fmtAgo } from '../common.js';
-import { getHome, getLaunchOptions, openLaunch, refreshHome, subscribeHome, updateLaunchDesigners } from '../shell.js';
+import { getHome, getLaunchOptions, openLaunch, refreshHome, subscribeHome, updateLaunchDesigners, updateLaunchTools } from '../shell.js';
 import { openAgentSetup } from '../agent-setup.js';
 import { sessionIndicator } from '../session-indicator.js';
 import { navigate, designURL } from '../navigation.js';
 import { mountWorkflows } from '../studio-workflows.js';
 import { bindPrompts, taskPrompts } from '../workspace-actions.js';
 import { designerById } from '../design-identity.js';
+import { canvasAgent } from '../model-select.js';
 import { designModelLabel } from '../design-settings.js';
 import { labels, stamp, runPicker } from '../run-picker.js';
 
@@ -35,9 +36,8 @@ export function init(host, params = {}) {
     <div data-load role="status">Loading projects…</div>
     <div data-workflows hidden></div>
     <section data-agent-setup hidden>
-      <div class="st-heading"><h2>Design</h2><button type="button" data-add-agent class="st-primary">＋ Add agent</button></div>
-      <div data-designers></div>
-      <h2>Coding</h2>
+      <div class="st-heading"><span>Models are launch options. Sign-in and inference are checked when you use a model.</span>
+        <button type="button" data-add-agent class="st-primary">＋ Add agent</button></div>
     </section>
     <div data-agents hidden></div>
     <section data-runs hidden>
@@ -70,24 +70,27 @@ export function init(host, params = {}) {
   }
   const link = (id, action = '') => `session?id=${encodeURIComponent(id)}${action ? `&amp;inspectWork=${action}` : ''}`;
   const tool = id => tools.find(t => t.id === id) || { id, label: id };
-  let designModels=[];
+  let designModels=[], canvasTools=[];
   const modelLabel=(key,effort)=>designModelLabel(designModels,key,effort);
   const picker = runPicker(q('[data-choices]'), update);
   const parallel = () => !q('[data-runs]').hidden;
   const locked = () => busy || !!attempt;
   q('[data-add-agent]').onclick=()=>openLaunch({projectId:project.value,device:device.value,addAgent:true,signal:ctrl.signal});
-  q('[data-run-add]').onclick=()=>openAgentSetup({host,device:device.value,
+  q('[data-run-add]').onclick=()=>openAgentSetup({host,tools,onTools:updateLaunchTools,device:device.value,
     deviceLabel:device.selectedOptions[0]?.textContent || 'the selected device',onChange:updateLaunchDesigners});
   function showDesigners(designers=[]){
-    picker.showDesign(designers,designModels);
+    canvasTools=designers.map(d=>canvasAgent(d,designModels));
+    renderCapabilities();
+    picker.showDesign(canvasTools,inventory);
     update();
-    const list=q('[data-designers]');
-    list.innerHTML=designers.length?designers.map(d=>
-      `<button type="button" data-designer-id="${esc(d.id)}">${esc(d.label)}<small>Canvas · ${esc(modelLabel(d.model,d.effort))}</small></button>`
-    ).join(''):'<span class="st-muted">Add a designer to start a canvas.</span>';
-    for(const b of list.querySelectorAll('button'))b.onclick=()=>openLaunch({projectId:project.value,designer:true,agentId:b.dataset.designerId,signal:ctrl.signal});
   }
   window.addEventListener('aios:designers-changed',e=>showDesigners(e.detail),{signal:ctrl.signal});
+  window.addEventListener('aios:tools-changed',e=>{
+    tools=e.detail;
+    renderCapabilities();
+    picker.showCoding(tools,inventory,device.selectedOptions[0]?.textContent);
+    update();
+  },{signal:ctrl.signal});
   window.addEventListener('aios:cli-changed',e=>{
     if(device.value===e.detail.device)void inspect();
   },{signal:ctrl.signal});
@@ -103,40 +106,59 @@ export function init(host, params = {}) {
   }
   function update() {
     picker.sync(locked(),project.value);
-    const {tools:ids,designModel,designEffort} = picker.request(), n = ids.length;
+    const {tools:ids,agentSettings} = picker.request(), n = ids.length;
+    const visual=ids.filter(designerById);
     const code = ids.some(id=>!designerById(id));
-    const tooLong = designModel && task.value.trim().length > 3000;
+    const tooLong = visual.length && task.value.trim().length > 3000;
     q('[data-pi-check]').hidden = !ids.includes('pi');
     if (!ids.includes('pi')) pi.checked = false;
     for (const el of [project, device, task, pi, q('[data-template]'), q('[data-run-add]'), q('[data-add-agent]')]) el.disabled = locked();
     const unavailable = code && (!inventory?.parallel || inventory.device !== device.value || inventory.projectId !== project.value);
-    go.disabled = busy || !attempt && (!!pendingId || !project.value || unavailable || designModel==='' || !task.value.trim() || tooLong || n < 2 || (ids.includes('pi') && !pi.checked));
+    go.disabled = busy || !attempt && (!!pendingId || !project.value || unavailable || visual.some(id=>!agentSettings[id].model) || !task.value.trim() || tooLong || n < 2 || (ids.includes('pi') && !pi.checked));
     go.textContent = busy ? 'Checking launch…' : attempt ? 'Retry same request' : n > 1 ? `Start ${n} agents` : 'Start parallel run';
     q('[data-info]').textContent = tooLong ? 'Limit the design brief to 3,000 characters.' :
       n < 2 ? 'Choose at least two agents. You can combine coding and design.' :
       [code && 'Coding agents share one commit.', ids.some(id=>id==='codex'||id==='claude') && 'Codex and Claude use Ask.',
-        designModel && 'Designers use '+modelLabel(designModel,designEffort)+'.'].filter(Boolean).join(' ');
+        visual.length>0 && 'Each design opens in its own session.'].filter(Boolean).join(' ');
     q('[data-refresh]').disabled = busy;
   }
+  function renderCapabilities() {
+    const list=q('[data-agents]');
+    const expanded=new Set([...list.querySelectorAll('details[open]')].map(el=>el.closest('article').dataset.agent));
+    function row(t){
+      const canvas=t.workspace==='canvas';
+      const a=inventory?.agents.find(entry=>entry.id===t.id) || {
+        state:canvas?'connected':'unknown', supported:true, version:t.version, flags:[], skills:t.skill?[t.skill]:[],
+      };
+      const supported=a.supported && ['installed','connected'].includes(a.state);
+      const state=a.supported ? labels[a.state] || labels.unknown : 'Not available here';
+      const wiki=['claude','codex'].includes(t.id) && inventory ? inventory.wiki?'Enabled for project':'Off for project' : 'Not connected';
+      const session=canvas?'Canvas on the controller. No shell or project file access.':
+        t.id==='pi'?'Full tools only. Uses Pi’s login. Extensions, MCP and project trust are disabled.':
+        [t.fastMode && 'Fast mode', t.orchestrations?.length && 'Orchestration', 'Native terminal'].filter(Boolean).join(', ');
+      const models=t.models || [];
+      return `<article class="st-agent" data-agent="${esc(t.id)}"><div class="st-agent-line">${stamp(t.id)}<div><h2>${esc(t.label)}</h2><span class="${supported?'st-on':'st-muted'}">${esc(state)}${a.version?' · '+esc(a.version):''}</span></div>
+        <div class="st-model"><span>Launch default</span><strong>${esc(t.modelLabel || t.model || 'Native default')}</strong></div>
+        <div class="st-effort"><span>${t.id==='pi'?'Thinking':'Effort'}</span><strong>${esc(t.defaultEffort || 'Not set')}</strong></div>
+        <button type="button" data-new="${esc(t.id)}" ${supported && project.value?'':'disabled'}>New session</button></div>
+        <details ${expanded.has(t.id)?'open':''}><summary>${models.length || canvas?`${models.length} model${models.length===1?'':'s'}`:'Native model'} &nbsp; / &nbsp; ${a.skills.length} skill${a.skills.length===1?'':'s'} found &nbsp; / &nbsp; Wiki MCP: ${esc(wiki)}</summary>
+        <dl><dt>Catalog</dt><dd>${esc(models.map(m=>m.label || m.modelLabel || m.id).join(', ') || (canvas?'No models available':'Use the provider set in the CLI.'))}</dd>
+        <dt>Effort levels</dt><dd>${esc(t.efforts?.join(', ') || 'Not configured')}</dd>
+        <dt>CLI flags</dt><dd>${esc(a.flags.join('  ') || (canvas?'Not applicable':'No flags verified'))}</dd>
+        <dt>Skills</dt><dd>${esc(a.skills.join(', ') || 'None detected')}<small>${canvas?'Verified design profile.':'Standard user folders only, up to 40 names.'}</small></dd>
+        <dt>Session</dt><dd>${esc(session)}</dd></dl></details></article>`;
+    }
+    list.innerHTML=[['Coding',tools],['Design',canvasTools]].map(([label,agents])=>
+      `<section aria-label="${label}"><h3>${label}</h3><div class="st-matrix">${agents.map(row).join('') || '<p class="st-muted">Use Add agent to connect an agent.</p>'}</div></section>`
+    ).join('');
+  }
+  q('[data-agents]').onclick=e=>{
+    const b=e.target.closest('[data-new]');
+    if(b && !b.disabled)void openLaunch({projectId:project.value,device:device.value,tool:b.dataset.new,signal:ctrl.signal});
+  };
   function showAgents() {
-    const agents = inventory.agents.filter(a => tools.some(t => t.id === a.id));
-    q('[data-agents]').innerHTML = `<p class="st-muted">CLI versions and flags come from this device. Models are launch options, not a sign-in or inference check.</p>
-      <div class="st-matrix">${agents.map(a => {
-        const t = tool(a.id), supported = a.supported && a.state === 'installed';
-        const state = a.supported ? labels[a.state] || labels.unknown : 'Not available here';
-        const wiki = ['claude','codex'].includes(a.id) ? inventory.wiki ? 'Enabled for project' : 'Off for project' : 'Not connected';
-        return `<article class="st-agent"><div class="st-agent-line">${stamp(a.id)}<div><h2>${esc(t.label)}</h2><span class="${supported ? 'st-on' : 'st-muted'}">${esc(state)}${a.version ? ` · ${esc(a.version)}` : ''}</span></div>
-          <div class="st-model"><span>Launch default</span><strong>${esc(t.modelLabel || t.model || 'Native default')}</strong></div>
-          <div class="st-effort"><span>${a.id === 'pi' ? 'Thinking' : 'Effort'}</span><strong>${esc(t.defaultEffort || 'Not set')}</strong></div>
-          <button type="button" data-new="${esc(a.id)}" ${supported ? '' : 'disabled'}>New session</button></div>
-          <details><summary>${t.models?.length ? `${t.models.length} model${t.models.length === 1 ? '' : 's'}` : 'Native model'} &nbsp; / &nbsp; ${a.skills.length} skill${a.skills.length === 1 ? '' : 's'} found &nbsp; / &nbsp; Wiki MCP: ${esc(wiki)}</summary>
-          <dl><dt>Catalog</dt><dd>${esc(t.models?.map(m => m.label || m.id).join(', ') || 'Use the provider set in the CLI.')}</dd>
-          <dt>Effort levels</dt><dd>${esc(t.efforts?.join(', ') || 'Not configured')}</dd>
-          <dt>CLI flags</dt><dd>${esc(a.flags.join('  ') || 'No flags verified')}</dd>
-          <dt>User skills</dt><dd>${esc(a.skills.join(', ') || 'None detected')}<small>Standard user folders only, up to 40 names. Not a list of loaded extensions.</small></dd>
-          <dt>Session</dt><dd>${a.id === 'pi' ? 'Full tools only. Uses Pi’s login. Extensions, MCP and project trust are disabled.' : esc([t.fastMode && 'Fast mode', t.orchestrations?.length && 'Orchestration', 'Native terminal'].filter(Boolean).join(', '))}</dd></dl></details></article>`;
-      }).join('')}</div>`;
-    for (const b of root.querySelectorAll('[data-new]')) b.onclick = () => openLaunch({ projectId:project.value, device:device.value, tool:b.dataset.new, signal:ctrl.signal });
+    renderCapabilities();
+    picker.showDesign(canvasTools,inventory);
     picker.showCoding(tools,inventory,device.selectedOptions[0]?.textContent);
     pi.checked = false;
     if (inventory.pinned && inventory.pinned !== device.value) q('[data-load]').textContent = 'This project belongs to a different device. Choose its registered device.';
@@ -154,7 +176,8 @@ export function init(host, params = {}) {
     if (locked()) return;
     const token = ++epoch;
     inventory = null;
-    q('[data-agents]').replaceChildren();
+    renderCapabilities();
+    picker.showDesign(canvasTools,inventory);
     picker.showCoding(tools,null,device.selectedOptions[0]?.textContent);
     q('[data-device-info]').textContent = ''; update();
     if (!project.value || !devices.some(d => d.id === device.value && d.online)) {
@@ -310,7 +333,7 @@ export function init(host, params = {}) {
     const token = ++epoch;
     if (locked()) { if (!busy) await historyLoad(); return; }
     inventory = null;
-    q('[data-agents]').replaceChildren(); picker.showCoding(tools,null); update();
+    renderCapabilities(); picker.showCoding(tools,null); update();
     const options = await getLaunchOptions({ refresh: !!projects.length });
     if (!alive() || token !== epoch) return;
     if (!options) { q('[data-load]').hidden = false; q('[data-load]').textContent = 'Cannot load launch options. Try Refresh.'; return; }

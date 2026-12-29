@@ -63,6 +63,22 @@ try {
   assert.deepEqual(designs.data.engines.map(e=>e.id),['spark']);
   const catalog=(await request('studio/agents')).data;
   assert.deepEqual(catalog.designers,[]);
+  const installed=(await request('studio/agents?device=local')).data.installed;
+  assert.deepEqual(installed.map(r=>r.id).sort(),['claude','codex','pi']);
+  const launchTool=async id=>(await request('launch-options')).data.tools.find(t=>t.id===id);
+  const initial=await launchTool('codex');
+  const config={action:'configure',id:'codex',model:initial.model,effort:'low'};
+  assert.equal((await request('studio/agents',{...config,effort:'unsupported'})).status,400);
+  assert.equal((await request('studio/agents',{...config,model:'not-in-catalog'})).status,400);
+  assert.equal((await request('studio/agents',config,false)).status,400);
+  const saved=(await request('studio/agents',config)).data.tools.find(t=>t.id==='codex');
+  assert.equal(saved.defaultEffort,'low');
+  assert(saved.configured);
+  assert.deepEqual(await launchTool('codex'),saved);
+  assert.equal((await request('studio/agents',{action:'reset',id:'codex'})).status,200);
+  assert.deepEqual(await launchTool('codex'),initial);
+  assert.equal((await request('studio/agents',{action:'configure',id:'pi',model:'',effort:'off'})).status,200);
+  assert.equal((await launchTool('pi')).defaultEffort,'off');
   assert.deepEqual(catalog.catalog.filter(a=>a.role==='designer').map(a=>a.label),['Hermes claude-design','OpenDesign','Impeccable']);
   assert.deepEqual((await request('launch-options')).data.designers,[]);
   assert.equal((await request('studio/agents',{action:'add',ids:['impeccable']},false)).status,400);
@@ -99,6 +115,7 @@ try {
   assert.equal((await request('studio/runs',req,false)).status,400);
   assert.equal((await request('session',{project_id:projectId,task,tool:'pi',autonomy:'auto'})).status,400);
   assert.equal(store.listSessions().length,0);
+  req.agentSettings=Object.fromEntries(req.tools.map(id=>[id,{model:TOOLS[id].model || '',effort:id==='pi'?'off':'low'}]));
   const first=await request('studio/runs',req);
   assert.equal(first.status,200,JSON.stringify(first.data));
   const run=first.data.run; assert.equal(run.base,base);
@@ -113,6 +130,7 @@ try {
   for(const s of rows) {
     assert.notEqual(s.status,'error',s.summary); assert.notEqual(s.status,'starting');
     assert.equal(s.autonomy,s.tool==='pi'?'full':'ask');
+    assert.equal(s.effort,req.agentSettings[s.tool].effort);
     assert.equal(store.messagesFor(s.id).filter(m=>m.source==='task').length,1);
     assert.equal(git(s.worktree_path,'rev-parse','HEAD'),base);
     assert.equal(git(s.worktree_path,'branch','--show-current'),s.branch);

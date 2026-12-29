@@ -64,7 +64,11 @@ try {
         return {designers:profiles.added()};
       }
     };
-    const setup=agentSetup({profiles,model:async({catalog})=>catalog.filter(a=>a.role==='designer').map(a=>({id:a.id,operation:'connect-canvas'})),
+    const defaults={configure({id,effort,action}){
+      assert.equal(id,'pi');
+      return {tools:tools.map(t=>t.id===id && action==='configure'?{...t,configured:true,defaultEffort:effort}:t)};
+    }};
+    const setup=agentSetup({profiles,defaults,model:async({catalog})=>catalog.filter(a=>a.role==='designer').map(a=>({id:a.id,operation:'connect-canvas'})),
       ensureDesign:async()=>{},device:id=>assert.equal(id,device),authorize:async()=>{},connectCode:async(dev,id)=>({id,version:'1.12.0'})});
     const designs=studioDesigns({db,getProject,getSession,profiles,host:async()=>({level:'healthy'}),hermes:async()=>true,
       generate:async({brief,image,engine,profile})=>image ? {engine,review:'Check heading spacing.'} :
@@ -131,14 +135,14 @@ try {
       }
       if(p==='api/phone/home')return json({sessions:[...sessions,actors.at(-1)],designerSessions:designerSessions(db),counts:{}});
       if(p==='api/launch-options')return json({projects:[{id:projectId,name:'AIOS',path:'/fixture'}],executionDevices:[{id:device,label:'Development Mac',online:true,default:true}],tools,designModels:designModels(),designers:profiles.added()});
-      if(p==='api/studio/capabilities')return json({device,projectId,parallel:!unavailable,wiki:true,checkedAt:now,agents:tools.map((t,i)=>({id:t.id,parallel:t.id!=='agy',state:i===3?'missing':'installed',version:['0.180.0','2.1.0','1.11.0',null][i],skills:i===0?['accessibility','browser-check']:[],flags:['--model','--resume'],supported:true}))});
+      if(p==='api/studio/capabilities')return json({device,projectId,parallel:!unavailable,wiki:true,checkedAt:now,agents:tools.map((t,i)=>({id:t.id,parallel:t.id!=='agy',state:i===3?'missing':'installed',version:['0.180.0','2.1.0','1.11.0',null][i],skills:i===0?['accessibility','browser-check']:[],flags:['--model','--resume'],supported:true})).concat(await designs.inventory())});
       if(p==='api/studio/runs') {
         if(req.method()==='GET')return json({runs:[...visualRuns,run]});
         const body=req.postDataJSON();
         assert.equal(req.headers()['x-aios-studio'],'1');
-        if(body.designModel){
+        if(body.tools.some(id=>designers.some(d=>d.id===id))){
           visualPosts.push(body);
-          const lanes=body.tools.map(id=>({tool:'designer',agentId:id,designModel:body.designModel,
+          const lanes=body.tools.map(id=>({tool:'designer',agentId:id,designModel:body.agentSettings[id].model,designEffort:body.agentSettings[id].effort,
             sessionId:'d_'+randomUUID(),status:'working',summary:'Queued'}));
           const record={id:body.id,title:body.task,device:'local',projectId,createdAt:Date.now(),base:'',lanes};
           visualRuns.unshift(record);
@@ -277,7 +281,7 @@ try {
     await pick('[data-open-review]').waitFor();
     assert.match(page.url(),new RegExp('session\\?id=d_'+designId));
     assert.equal(await pick('#term,[data-mode=terminal]').count(),0);
-    assert.equal(await pick('[data-engine]').inputValue(),'');
+    assert.match(await pick('#composer-notice').textContent(),/unavailable/);
     assert.equal(await pick('#dk-sessions [data-designer][aria-current]').count(),1);
     await pick('[data-links]').click();
     await pick('dialog a[href*="'+plan.id+'"]').click();
@@ -300,6 +304,14 @@ try {
     await pick('.agent-setup [data-id=pi] input').check();
     await pick('.agent-setup [data-add]').click();
     await pick('.agent-setup [data-id=pi] [data-use]').waitFor();
+    const piSetup=pick('.agent-setup [data-id=pi]');
+    assert(await piSetup.locator('[data-default-model]').isVisible());
+    await piSetup.locator('[data-default-effort]').selectOption('low');
+    await piSetup.locator('[data-reset]').waitFor();
+    assert.equal(await piSetup.locator('[data-default-effort]').inputValue(),'low');
+    await piSetup.locator('[data-reset]').click();
+    await piSetup.locator('[data-reset]').waitFor({state:'detached'});
+    assert.equal(await piSetup.locator('[data-default-effort]').inputValue(),'medium');
     await pick('.agent-setup [data-role=designer]').click();
     await pick('.as-find input').fill('我需要设计师');
     await pick('.as-find button').click();
@@ -310,7 +322,7 @@ try {
     await pick('.as-card [data-use]').first().waitFor();
     assert.equal(await pick('.as-card [data-use]').count(),3);
     assert.equal(await pick('.agent-setup [data-add]').textContent(),'Use all 3 designers');
-    await page.waitForFunction(()=>document.querySelector('[data-engine]')?.value==='hermes');
+    await page.waitForFunction(()=>document.querySelector('#composer-notice')?.hidden);
     await pick('.as-card[data-id=opendesign] [data-default-model]').selectOption('astra');
     await pick('.as-result').filter({hasText:'Saved'}).waitFor();
     await snapshot('agents-ready');
@@ -321,7 +333,7 @@ try {
     const remove=pick('.as-card[data-id=hermes-claude-design] [data-remove]');
     await remove.click();await remove.click();
     await pick('.as-card[data-id=hermes-claude-design] input').waitFor();
-    await page.waitForFunction(()=>document.querySelector('[data-engine]')?.value==='');
+    await page.waitForFunction(()=>document.querySelector('#composer-notice')?.textContent.includes('unavailable'));
     assert.equal(await pick('#nl-tool [data-tool=hermes-claude-design]').count(),0);
     await pick('.agent-setup [data-all]').click();
     await pick('.agent-setup [data-add]').click();
@@ -334,7 +346,26 @@ try {
     assert.deepEqual(await page.getByRole('group',{name:'Design',exact:true}).locator('button').allTextContents(),designers.map(d=>d.label));
     assert.equal(await pick('#nl-model').inputValue(),'spark');
     assert(await pick('#nl-model').isVisible()); assert(!await pick('#nl-device').isVisible());
-    assert(!await pick('#nl-auto').isVisible()); assert(!await pick('#nl-effort').isVisible());
+    assert(await pick('#nl-auto').isVisible()); assert(!await pick('#nl-effort').isVisible());
+    assert.equal(await pick('#nl-auto').inputValue(),'canvas');
+    assert(await pick('#nl-auto').isDisabled());
+    assert.equal(await pick('#nl-go').innerText(),'Launch');
+    assert.equal(await pick('label[for=nl-task]').innerText(),'Task');
+    const geometry=()=>page.evaluate(()=>['#nl-model','#nl-auto','#nl-effort'].map(selector=>{
+      const el=document.querySelector(selector),box=el.getBoundingClientRect();
+      return [el.parentElement.parentElement.className,box.width,box.height].map(x=>typeof x==='number'?Math.round(x):x);
+    }));
+    await pick('#nl-tool [data-tool=codex]').click();
+    const codingLayout=await geometry();
+    await pick('#nl-auto').selectOption('auto');
+    await pick('#nl-tool [data-tool=opendesign]').click();
+    assert.deepEqual(await geometry(),codingLayout);
+    await pick('#nl-tool [data-tool=pi]').click();
+    assert.equal(await pick('#nl-auto').inputValue(),'full');
+    await pick('#nl-tool [data-tool=codex]').click();
+    assert.equal(await pick('#nl-auto').inputValue(),'auto');
+    assert.equal(await pick('#nl-device').inputValue(),device);
+    await pick('#nl-tool [data-tool=hermes-claude-design]').click();
     await pick('#nl-model').selectOption('codex:gpt-5.5');
     await pick('#nl-effort').selectOption('high');
     assert.equal(await pick('#nl-prompts option').nth(1).innerText(),'Redesign a flow');
@@ -351,26 +382,42 @@ try {
     assert.notEqual(thread,designId);
     assert.equal(await pick('[data-intro-author]').textContent(),'Hermes claude-design');
     await snapshot('designer');
+    const modelPill=pick('#composer-settings-toggle span');
+    assert.equal(await modelPill.innerText(),'GPT-5.5');
+    assert(await modelPill.isVisible());
+    assert.equal(await pick('#composer-settings-toggle svg').count(),2);
+    assert.equal(await pick('#s-settings .setting-model select').getAttribute('aria-label'),'Model');
+    assert.equal(await pick('#s-settings .setting-effort select').getAttribute('aria-label'),'Reasoning');
+    assert.equal(await pick('#s-settings .setting').nth(2).textContent(),'PermissionsCanvas only');
     await pick('#composer-settings-toggle').click();
     assert.equal(await pick('[data-set=model]').inputValue(),'codex:gpt-5.5');
     assert.equal(await pick('[data-set=effort]').inputValue(),'high');
-    assert.equal(await pick('#s-settings [data-context]').inputValue(),'Keep the primary action in reach on a phone.');
-    assert.equal(await pick('[data-engine] option').count(),4);
+    assert.equal(await pick('#s-settings [data-engine]').count(),0);
+    assert.equal(await pick('#s-settings .setting').count(),3);
     await pick('[data-set=model]').selectOption('astra');
     await pick('[data-set=effort]').selectOption('xhigh');
+    assert.equal(await modelPill.innerText(),'GPT-6.3 Astra');
+    assert.match(await pick('#composer-settings-toggle').getAttribute('aria-label'),/GPT-6.3 Astra, Canvas only, xhigh/);
     await snapshot('settings');
-    await pick('#s-settings summary').click();
-    await pick('#s-settings [data-context]').fill('Focus on fast project selection.');
-    await snapshot('settings-notes');
     await pick('#composer-settings-close').click();
+    await pick('#session-identity').click();
+    assert.equal(await pick('.dd-settings [data-context]').inputValue(),'Keep the primary action in reach on a phone.');
+    assert.equal(await pick('[data-engine] option').count(),4);
+    await pick('.dd-settings summary').click();
+    await pick('.dd-settings [data-context]').fill('Focus on fast project selection.');
+    await snapshot('settings-notes');
+    await pick('dialog [data-dismiss]').click();
     if(width===1440){
       await page.reload();
       await pick('[data-example]').waitFor();
       await pick('#composer-settings-toggle').click();
+      assert.equal(await modelPill.innerText(),'GPT-6.3 Astra');
       assert.equal(await pick('[data-set=model]').inputValue(),'astra');
       assert.equal(await pick('[data-set=effort]').inputValue(),'xhigh');
-      assert.equal(await pick('#s-settings [data-context]').inputValue(),'Focus on fast project selection.');
       await pick('#composer-settings-close').click();
+      await pick('#session-more').click();
+      assert.equal(await pick('.dd-settings [data-context]').inputValue(),'Focus on fast project selection.');
+      await pick('dialog [data-dismiss]').click();
       if(!await pick('#reply').inputValue())await pick('[data-example]').click();
     }
     const storyPane=async()=>{if(!await pick('#reply').isVisible())await pick('[data-pane=story]').click();};
@@ -417,7 +464,8 @@ try {
       await storyPane();
       // The same composer and Story actions as CLI sessions, with real version-scoped drafts.
       assert.equal(await pick('#story-panel .story-author').innerText(),'Hermes claude-design');
-      assert.equal(await pick('#composer-settings-toggle span').last().textContent(),'Hermes claude-design');
+      assert.equal(await modelPill.innerText(),'GPT-6.3 Astra');
+      assert(await modelPill.isVisible());
       assert.equal(await pick('#s-badge').count(),0);
       assert.equal(await pick('#message-box').count(),1);
       assert.equal(await pick('#reply').getAttribute('rows'),'1');
@@ -429,15 +477,22 @@ try {
       await pick('[data-close-find]').click();
       await pick('[data-kind=note] [data-story-action=quote]').evaluate(el=>el.click());
       assert.match(await pick('[data-quote-text]').innerText(),/Hermes/);
-      await pick('#composer-settings-toggle').click();
+      await pick('#session-identity').click();
       assert.equal(await pick('[data-engine]').inputValue(),'hermes');
-      await pick('#composer-settings-close').click();
+      await pick('dialog [data-dismiss]').click();
       await pick('#attach-desktop').click();
       assert(await pick('#composer-add-menu').isVisible());
       await pick('#reply').fill('/eng');
       assert(!await pick('#composer-add-menu').isVisible());
       assert.match(await pick('.cmd-item.sel').innerText(),/engine/);
-      await pick('#reply').press('Escape');
+      await pick('#reply').press('Enter');
+      await pick('dialog [data-engine]').waitFor();
+      await pick('dialog [data-dismiss]').click();
+      await pick('#reply').fill('/context');
+      await pick('#reply').press('Enter');
+      await pick('dialog [data-context]').waitFor();
+      assert.equal(await pick('dialog [data-context]').inputValue(),'Focus on fast project selection.');
+      await pick('dialog [data-dismiss]').click();
       await pick('#reply').fill('Increase the spacing');
       await pick('#reply').press('ArrowUp');
       assert.match(await pick('#reply').inputValue(),/weekly focus/);
@@ -642,10 +697,27 @@ try {
         if(size===1920)assert(layout[0][2]>1536,'use the available wide layout');
       }
     }
-    assert.equal(await pick('[data-designer-id]').count(),3);
-    assert.deepEqual(await pick('[data-agent-setup] h2').allTextContents(),['Design','Coding']);
-    await pick('[data-designer-id=impeccable]').click();
+    assert.deepEqual(await pick('[data-agents] h3').allTextContents(),['Coding','Design']);
+    assert.equal(await pick('[data-agents] .st-agent').count(),7);
+    const lines=await pick('.st-agent-line').evaluateAll(rows=>rows.map(el=>[...el.children].map(child=>[child.tagName,child.className,Math.round(child.getBoundingClientRect().width)])));
+    for(const line of lines)assert.deepEqual(line,lines[0]);
+    for(const d of designers){
+      const row=pick('[data-agent="'+d.id+'"]');
+      assert.equal(await row.locator('h2').textContent(),d.label);
+      assert((await row.locator('.st-on').textContent()).includes(d.version));
+      assert.equal(await row.locator('details dt').count(),5);
+      assert((await row.locator('summary').textContent()).includes('1 skill'));
+      assert((await row.locator('details').textContent()).includes('No shell'));
+    }
+    assert.equal(await pick('[data-agent=opendesign] .st-model strong').textContent(),'GPT-6.3 Astra');
+    assert.equal(await pick('[data-agent=opendesign] .st-effort strong').textContent(),'medium');
+    await pick('[data-new=impeccable]').click();
     await pick('#nl-tool [data-tool=impeccable].on').waitFor();
+    assert(await pick('#nl-project').isDisabled());
+    assert(await pick('#nl-tool [data-tool=impeccable]').isDisabled());
+    assert.equal(await pick('#nl-device').inputValue(),'__controller');
+    assert(await pick('#nl-device').isDisabled());
+    assert(await pick('#nl-task').evaluate(e=>e===document.activeElement));
     await pick('#nl-cancel').click();
     await pick('[data-add-agent]').click();
     await pick('.as-card [data-use]').first().waitFor();
@@ -679,11 +751,14 @@ try {
     assert.equal(posts.length,0);
     await pick('[data-choice][value=codex]').check();
     await pick('[data-choice][value=claude]').check();
+    await pick('[data-participant=codex] [data-run-effort]').selectOption('low');
     await pick('[data-choice][value=pi]').check(); assert(await pick('[data-start]').isDisabled());
     await pick('[data-pi-check] input').check(); await snapshot('runs');
     await pick('[data-start]').click(); await page.getByText('Retry same request',{exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('[data-outcome]').textContent.includes('Run recorded'));
     assert.equal(posts.length,2); assert.deepEqual(posts[0],posts[1]); assert.equal(posts[1].piFull,true);
+    assert.deepEqual(posts[1].agentSettings.codex,{model:'codex-test',effort:'low'});
+    assert.deepEqual(posts[1].agentSettings.claude,{model:'claude-test',effort:'max'});
     await pick('[data-group=coding] [data-select-group]').click();
     assert.equal(await pick('[data-choice]:checked').count(),0);
     assert(await pick('[data-pi-check]').isHidden());
@@ -694,8 +769,14 @@ try {
       assert(await pick('[data-choice][value=codex]').isDisabled());
     }
     await pick('[data-group=design] [data-select-group]').click();
-    await pick('[data-run-model]').selectOption('astra');
-    await pick('[data-run-effort]').selectOption('high');
+    await pick('[data-match]').check();
+    await pick('[data-participant=opendesign] [data-run-model]').selectOption('astra');
+    await pick('[data-participant=impeccable] [data-run-effort]').selectOption('high');
+    assert.equal(await pick('[data-participant=hermes-claude-design] [data-run-effort]').inputValue(),'high');
+    await pick('[data-match]').uncheck();
+    await pick('[data-participant=impeccable] [data-run-model]').selectOption('spark');
+    assert.equal(await pick('[data-participant=opendesign] [data-run-model]').inputValue(),'astra');
+    await pick('[data-match]').check();
     await pick('[data-run-context] summary').click();
     await pick('[data-run-context] [data-context]').fill('Use the same screen widths.');
     await pick('[data-run-context] summary').click();
@@ -714,8 +795,7 @@ try {
     assert.equal(visualPosts.length,1);
     assert.equal(visualPosts[0].device,undefined);
     assert.deepEqual(visualPosts[0].tools,designers.map(d=>d.id));
-    assert.equal(visualPosts[0].designModel,'astra');
-    assert.equal(visualPosts[0].designEffort,'high');
+    for(const d of designers)assert.deepEqual(visualPosts[0].agentSettings[d.id],{model:'astra',effort:'high'});
     assert.equal(visualPosts[0].context,'Use the same screen widths.');
     assert.equal(await pick('[data-lane^=d_] a').count(),3);
     assert.equal(await pick('[data-lane^=d_] a').first().innerText(),'Open canvas');

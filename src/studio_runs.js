@@ -12,13 +12,15 @@ import { executionGit } from './execution_git.js';
 import { commitId } from './execution_launch_home.js';
 import { defaultBranch } from './worktrees.js';
 import { assertLiveStorage } from './live_storage.js';
+import { TOOLS } from './session_tools.js';
+import { validToolChoice } from './agent_defaults.js';
 import { designSettings } from './design_settings.js';
 import { designers, designerById, designerFor } from '../web/design-identity.js';
 
 const invalid = message => migrationError(message, 'invalid-studio-run', 400);
 export const parallelCodingTools = ['codex','claude','pi'];
 function validate(body) {
-  const { id, projectId, device, tools, task, piFull, designModel, designEffort, context, includeProject } = body || {};
+  const { id, projectId, device, tools, task, piFull, designModel, designEffort, context, includeProject, agentSettings } = body || {};
   if (typeof id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) throw invalid('A unique run ID is required.');
   if (typeof projectId !== 'string' || !/^p_[\w-]+$/.test(projectId)) throw invalid('Choose a project.');
   if (!Array.isArray(tools) || tools.length < 2 || tools.length > parallelCodingTools.length + designers.length ||
@@ -31,10 +33,25 @@ function validate(body) {
   if (typeof task !== 'string' || !task.trim() || task.length > 16000 || task.includes('\0')) throw invalid('Enter a task of up to 16,000 characters.');
   if (code && /^\s*[-!/@]/.test(task)) throw invalid('Start with a task description, not a command or CLI flag.');
   if (design && task.length > 3000) throw invalid('Limit the design brief to 3,000 characters.');
-  if (design && typeof designModel!=='string') throw invalid('Choose a shared design model.');
+  // Older clients submit one design model. New requests bind every choice
+  // to the selected agent and keep permissions out of the model payload.
+  if (agentSettings !== undefined) {
+    if (!agentSettings || typeof agentSettings !== 'object' || Array.isArray(agentSettings) ||
+        Object.keys(agentSettings).length !== tools.length || designModel !== undefined || designEffort !== undefined ||
+        tools.some(id => {
+          const setting = agentSettings[id];
+          return !setting || typeof setting.model !== 'string' || setting.model.length > 200 ||
+            !(setting.effort === null || typeof setting.effort === 'string') ||
+            Object.keys(setting).some(key => !['model','effort'].includes(key));
+        })) throw invalid('Choose model and effort for each selected agent.');
+  } else if (design && typeof designModel!=='string') throw invalid('Choose a shared design model.');
   if (tools.includes('pi') && piFull !== true) throw invalid('Pi requires explicit full-tool approval for this run.');
   return { id: id.toLowerCase(), projectId, device:code ? device : EXECUTION_NODE, tools:[...tools], task, piFull:tools.includes('pi'),
-    ...(design && {designModel,designEffort,context,includeProject}) };
+    ...(design && {designModel,designEffort,context,includeProject}),
+    ...(agentSettings && {agentSettings:Object.fromEntries(tools.map(id=>{
+      const {model,effort}=agentSettings[id];
+      return [id,{model,effort}];
+    }))}) };
 }
 
 export async function resolveRunBase(project, device, branch, {
@@ -118,7 +135,19 @@ export function studioRuns({ db, getProject, getSession, devices, baseFor, dispa
     if (project?.lifecycle !== 'persistent') throw invalid('Select a registered permanent project.');
     const code = tools.filter(t => parallelCodingTools.includes(t));
     const engines = new Map(tools.filter(designerById).map(id => [id, designerById(id).engine]));
-    const design={model:request.designModel,effort:request.designEffort,context:request.context,includeProject:request.includeProject};
+    const settings = new Map();
+    // Validate the entire batch before reserving or starting any participant.
+    // A replay above keeps working even after a provider leaves the catalog.
+    for (const id of tools) {
+      const choice = request.agentSettings?.[id];
+      if (engines.has(id)) {
+        settings.set(id, designSettings({engine:engines.get(id),context:request.context,includeProject:request.includeProject,
+          ...(choice || {model:request.designModel,effort:request.designEffort})}));
+      } else if (choice) {
+        if (!validToolChoice(id,choice)) throw invalid('Check the model and effort for '+TOOLS[id].label+'.');
+        settings.set(id,choice);
+      }
+    }
     let base = '';
     if (code.length) {
       const target = devices().find(d => d.id === device);
@@ -132,7 +161,6 @@ export function studioRuns({ db, getProject, getSession, devices, baseFor, dispa
     if (!sameProject(project, getProject(projectId))) throw invalid('Launch source changed. Check the project again.');
     if (engines.size) {
       if (!canvases) throw invalid('Design sessions require the controller.');
-      designSettings({engine:engines.values().next().value,...design});
       canvases.checkBatch([...engines.values()]);
     }
     db.exec('BEGIN IMMEDIATE');
@@ -148,8 +176,8 @@ export function studioRuns({ db, getProject, getSession, devices, baseFor, dispa
       try {
         if (!sameProject(project, getProject(projectId))) throw invalid('Launch source changed.');
         const session = engines.has(tool)
-          ? canvases.submit({ action:'open', id:sid.slice(2), projectId, brief:task, engine:engines.get(tool), ...design }).session
-          : await dispatch(device, { project, tool, task, autonomy: tool === 'pi' ? 'full' : 'ask', studio: { sid, base } });
+          ? canvases.submit({ action:'open', id:sid.slice(2), projectId, brief:task, ...settings.get(tool) }).session
+          : await dispatch(device, { project, tool, task, ...settings.get(tool), autonomy: tool === 'pi' ? 'full' : 'ask', studio: { sid, base } });
         if (session?.id !== sid) throw invalid('Session identity mismatch.');
       } catch {
         // An exception after reservation is not proof of non-delivery. Keep the original link if
@@ -186,7 +214,7 @@ const runs = studioRuns({
   },
   async dispatch(device, args) {
     const { launchSettings, queueLaunch } = await import('./sessions.js');
-    const launch = { ...args, ...launchSettings({ autonomy: args.autonomy }, args.tool) };
+    const launch = { ...args, ...launchSettings(args, args.tool) };
     if (device === EXECUTION_NODE) return queueLaunch(launch);
     const { queueExecutionLaunch } = await import('./execution_nodes.js');
     return queueExecutionLaunch(device, launch);

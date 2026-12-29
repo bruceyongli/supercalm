@@ -11,6 +11,7 @@ import { helperEnabled } from './project_helpers.js';
 import { deviceInventory, localInventory } from './studio_capabilities.js';
 import { createRun, listRuns, getRunBase, recoverTask, parallelCodingTools } from './studio_runs.js';
 import { designerProfiles } from './designer_profiles.js';
+import { agentDefaults } from './agent_defaults.js';
 import { agentSetup } from './agent_setup.js';
 import { connectCodingAgent } from './agent_runtime.js';
 import { authorizeDeviceSetup } from './execution_pair_authority.js';
@@ -49,23 +50,33 @@ if (EXECUTION_NODE === 'local') {
     if (!target?.online || target.launchable === false) throw invalid('Choose a connected execution device.');
     const project = getProject(url.searchParams.get('project') || '');
     if (project?.lifecycle !== 'persistent') throw invalid('Choose a registered project.');
-    const data = await deviceInventory(device);
+    const [data, canvases] = await Promise.all([deviceInventory(device), designs.inventory()]);
     const pinned = project.launch_node || (project.execution_node !== EXECUTION_NODE && project.execution_node) || null;
     const mismatch = !!pinned && device !== pinned;
     const parallel = !mismatch && (!project.execution_node || project.execution_node === EXECUTION_NODE || !!project.launch_node);
     return { ...data, projectId: project.id, wiki: helperEnabled(project.id, 'wiki'), pinned, parallel,
       agents: data.agents.map(agent => ({ ...agent, parallel:parallelCodingTools.includes(agent.id),
-        supported: !mismatch && (target.local || ['codex','claude','pi'].includes(agent.id)) })) };
+        supported: !mismatch && (target.local || ['codex','claude','pi'].includes(agent.id)) })).concat(canvases) };
   }));
   const profiles=designerProfiles(db);
-  const setup=req=>agentSetup({profiles,authorize:()=>authorizeDeviceSetup(req),
+  const defaults=agentDefaults(db);
+  const setup=req=>agentSetup({profiles,defaults,authorize:()=>authorizeDeviceSetup(req),
     device:id=>{
       if(!executionDeviceList().some(d=>d.id===id && d.online && d.launchable!==false))throw invalid('Choose a connected execution device.');
     },
     connectCode:(device,id)=>device===EXECUTION_NODE?connectCodingAgent(id):
       nodeRequest(executionNode(device),connectPath,{method:'POST',body:{device,id},timeout:360000})
   });
-  route('GET','/api/studio/agents',handle(req=>setup(req).snapshot()));
+  route('GET','/api/studio/agents',handle(async (req,_params,url)=>{
+    const device=url.searchParams.get('device');
+    const snapshot=setup(req).snapshot();
+    if (!device) return snapshot;
+    const target=executionDeviceList().find(d=>d.id===device && d.online && d.launchable!==false);
+    if (!target) return snapshot;
+    const inventory=await deviceInventory(device).catch(()=>null);
+    const installed=inventory?.agents.filter(a=>a.state==='installed').map(({id,version})=>({id,version,ok:true}));
+    return {...snapshot,installed};
+  }));
   route('POST','/api/studio/agents',handle(async req=>setup(req).submit(await studioRequest(req,4096))));
   const designs = studioDesigns({db, profiles, getProject, getSession,
     guidance:id=>helperEnabled(id,'contextInject') && launchContext(id) || '',

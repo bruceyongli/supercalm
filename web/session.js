@@ -4,7 +4,7 @@ import { glyph, installPageDrop, installDivider } from './workspace-ui.js';
 import { $, api, createPreview, mediaPager, escapeHtml, registerSW, isInteracting, setSessionBrowserIdentity, renderMarkdown, randomClientId } from './common.js';
 import { initAgentPanel } from './agents/host.js';
 import { getHome, getLaunchOptions, mountShell, openLaunch, pinLabel, togglePin, subscribeSessionEvents, upsertSession } from './shell.js';
-import { workspaceTabs, composerMarkup, storyPanelMarkup, storyFindMarkup, mountComposer } from './session-composer.js';
+import { workspaceTabs, composerMarkup, storyPanelMarkup, storyFindMarkup, mountComposer, settingSelect, fixedSetting as fixed, fitSettingSelect, showRunSettings } from './session-composer.js';
 import { navigate, takeWorkflowDraft, designURL } from './navigation.js';
 import { stopAllPlayback as stopStoryVoice } from './tts-player.js'; // stop report narration on leave/switch (module-singleton audio)
 import { isStaleSessionPatch, mergeSessionPatch } from './session-state.js';
@@ -18,7 +18,7 @@ import { mountFilePreview, previewPdf, previewWorkbook } from './file-preview.js
 import { attachmentDraft, hasFilePayload, captureTransferredFiles, COMPOSER_FILE_LIMIT, missingMediaBytes, previewDescriptor } from './composer-files.js';
 import { installSessionCleanup } from './scratch-review.js';
 import { installSessionHandoff } from './session-handoff.js';
-import { groupedModelOptions, modelOptionLabel } from './model-select.js';
+import { groupedModelOptions, compactModelLabel } from './model-select.js';
 import { sessionIndicator } from './session-indicator.js';
 
 // The session markup: the `.session-shell` grid + every panel, WITHOUT the sidebar (the surrounding
@@ -2709,14 +2709,6 @@ function optionHtml(items, selected) {
   return (items || []).map((o) => `<option value="${escapeHtml(o.id)}" ${o.id === selected ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('');
 }
 
-function fitSettingSelect(el) {
-  const text = el?.options?.[el.selectedIndex]?.textContent || el?.value || '';
-  // +1ch headroom: iOS Safari (no field-sizing support, so this var IS the width) insets select text
-  // by a couple px, so an exact-length width ellipsized short values ("max" → "m…", operator-reported).
-  const ch = Math.max(3, Math.min(54, String(text).length + 1));
-  el?.style.setProperty('--select-width', `${ch}ch`);
-}
-
 function timeLabel(ts) {
   if (!ts) return '';
   const t = Date.parse(ts) || Number(ts);
@@ -3059,10 +3051,8 @@ function renderSettings(s, tmeta) {
   const box = $('#s-settings');
   clearTimeout(settingsRefreshTimer);
   const pending = s.native_settings;
-  const sel = (label, key, options, cur) =>
-    `<label class="setting setting-select setting-${escapeHtml(key)}"><select name="session-${escapeHtml(key)}" data-set="${key}" aria-label="${escapeHtml(label)}">` +
-    (options.some(o => o.v === cur) ? options : [{v: cur || '', l: cur || 'Default'}, ...options]).map((o) => `<option value="${escapeHtml(o.v)}" ${o.v === cur ? 'selected' : ''}>${escapeHtml(o.l)}</option>`).join('') +
-    `</select></label>`;
+  const sel = (label, key, options, cur) => settingSelect(label, key,
+    (options.some(o => o.v === cur) ? options : [{v: cur || '', l: cur || 'Default'}, ...options]).map((o) => `<option value="${escapeHtml(o.v)}" ${o.v === cur ? 'selected' : ''}>${escapeHtml(o.l)}</option>`).join(''));
   const toggle = (label, key, on) =>
     `<button class="setting setting-toggle setting-${escapeHtml(key)} ${on ? 'on' : ''}" type="button" data-toggle="${key}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${escapeHtml(label)}">${escapeHtml(label)}</button>`;
   let html = sel('Permissions', 'autonomy', [
@@ -3070,13 +3060,10 @@ function renderSettings(s, tmeta) {
     { v: 'auto', l: 'Auto' },
     { v: 'full', l: 'Full' },
   ], s.autonomy);
-  if (s.tool === 'pi') html = '<span class="setting" title="Pi has no per-tool approval mode">Full</span>';
   const activeModel = s.model || tmeta.model;
   const activeModelMeta = (tmeta.models || []).find((m) => m.id === activeModel);
   const efforts = activeModelMeta?.efforts ?? tmeta.efforts ?? [];
-  const compactModel = String((activeModelMeta && modelOptionLabel(activeModelMeta)) || s.modelLabel || activeModel || '')
-    .replace(/^(Codex|Claude Code|Claude|Pi)\s*\/\s*/i, '').replace(/\s*\(\s*vision\s*\)\s*$/i, '');
-  const fixed = (label, value) => `<span class="setting"><span>${label}</span><span>${escapeHtml(value || 'Unavailable')}</span></span>`;
+  const compactModel = compactModelLabel(activeModelMeta, s.modelLabel || activeModel || '');
   if (s.tool === 'pi') {
     html = fixed('Model',compactModel || 'Pi default') + fixed('Reasoning',s.effort || 'Default') +
       fixed('Permissions','Full') + '<small>Change model and reasoning in the Pi terminal.</small>';
@@ -3084,9 +3071,9 @@ function renderSettings(s, tmeta) {
     if (efforts.length) html += sel('Reasoning', 'effort', efforts.map((v) => ({ v, l: v })), s.effort);
     else if (s.effort) html += '<div class="setting-effort">' + fixed('Reasoning',s.effort) + '</div>';
     if (tmeta.models?.length) {
-      html += `<label class="setting setting-select setting-model"><select name="session-model" data-set="model" aria-label="Model">` +
-        groupedModelOptions(tmeta.models, { selected: activeModel, leading: activeModel ? [] : [{value:'',label:'Default'}] }) +
-        `</select></label>`;
+      html += settingSelect('Model', 'model', groupedModelOptions(tmeta.models, {
+        selected: activeModel, leading: activeModel ? [] : [{value:'',label:'Default'}],
+      }));
     } else html += '<div class="setting-model">' + fixed('Model',compactModel) + '</div>';
     if (s.tool === 'codex' && (s.fastCapable ?? activeModelMeta?.supportsFast)) html += toggle('Fast mode', 'fastMode', !!(s.fastMode ?? s.fast_mode));
     if (tmeta.orchestrations?.length) html += sel('Orchestration', 'orchestration', tmeta.orchestrations.map((v) => ({ v, l: v })), s.orchestration || 'off');
@@ -3101,13 +3088,7 @@ function renderSettings(s, tmeta) {
     if (!pending.error) settingsRefreshTimer=setTimeout(()=>{if(requestScope.isCurrent(token)) loadSettings();},4000);
   }
   box.innerHTML = html;
-  const runSettings = $('#composer-settings-toggle');
-  if (runSettings) {
-    runSettings.dataset.permission = s.autonomy || '';
-    runSettings.innerHTML = glyph('shield') + '<span>' + escapeHtml(compactModel || 'Model unavailable') + '</span>' + glyph('down');
-    runSettings.setAttribute('aria-label', ['Run settings', compactModel, s.autonomy, s.effort].filter(Boolean).join(', '));
-    runSettings.title = 'Change permissions, effort, model, and run settings';
-  }
+  showRunSettings($('#composer-settings-toggle'), { model: compactModel, permission: s.autonomy, effort: s.effort });
   box.setAttribute('aria-busy','false');
   async function update(patch) {
     if (box.getAttribute('aria-busy') === 'true') return;
@@ -3143,12 +3124,7 @@ function renderSettings(s, tmeta) {
     }
   }
   for (const el of box.querySelectorAll('select[data-set]')) {
-    if (el.dataset.set === 'model') for (const option of el.options) {
-      option.title = option.textContent;
-      option.textContent = option.textContent.replace(/\s*\(vision\)$/i, '');
-    }
     fitSettingSelect(el);
-    el.closest('label').prepend(el.getAttribute('aria-label'));
     el.onchange = () => update({ [el.dataset.set]: el.value });
   }
   for (const el of box.querySelectorAll('[data-toggle]')) {

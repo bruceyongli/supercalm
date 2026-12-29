@@ -1,6 +1,6 @@
 import { api, escapeHtml as esc, setSessionBrowserIdentity } from '../common.js';
 import { glyph, installDivider, quotedPrompt } from '../workspace-ui.js';
-import { workspaceTabs, storyPanelMarkup, storyFindMarkup, composerMarkup, mountComposer } from '../session-composer.js';
+import { workspaceTabs, storyPanelMarkup, storyFindMarkup, composerMarkup, mountComposer, settingSelect, fixedSetting, fitSettingSelect, showRunSettings } from '../session-composer.js';
 import { initStoryView, setStoryActive } from '../story-view.js';
 import { download } from '../design-transfer.js';
 import { mountDesignReference } from '../design-reference.js';
@@ -8,7 +8,8 @@ import { upsertSession, openLaunch, togglePin, pinLabel, subscribeHome, toast } 
 import { studioDialog, option } from '../workflow-editor.js';
 import { mountCanvas } from '../design-editor.js';
 import { designReview, workflowURL } from '../design-review.js';
-import { contextPanel, modelPicker } from '../design-settings.js';
+import { contextPanel, providerNotice } from '../design-settings.js';
+import { canvasAgent, compactModelLabel, modelPicker } from '../model-select.js';
 import { designerFor, designAuthor as provider } from '../design-identity.js';
 
 const example='Design a weekly focus dashboard. Let me choose a day, inspect its sessions, then return to the week.';
@@ -51,13 +52,16 @@ export function init(host, params) {
   const panel=q('#story-panel'), stage=q('.design-canvas'),dialogs=q('.design-dialogs');
   const input=q('#reply'), form=q('#message-box'), status=q('#composer-notice');
   const settings=q('#s-settings');
-  settings.innerHTML=`<label class="setting">Agent<select data-engine data-set="engine"></select></label>
-    <label class="setting">Model<select data-set="model"></select></label>
-    <label class="setting">Effort<select data-effort></select></label>
-    <div data-settings-context></div><small data-model></small>`;
-  const engine=q('[data-engine]'),model=q('[data-set=model]'),effort=q('[data-effort]');
-  const picker=modelPicker(model,effort),background=contextPanel(q('[data-settings-context]'));
-  const editContext=()=>{composer.setComposerSettingsOpen(true);background.open();};
+  settings.innerHTML=settingSelect('Model','model') + settingSelect('Reasoning','effort') +
+    fixedSetting('Permissions','Canvas only') + '<small data-model></small>';
+  // A canvas can change hands. Keep attribution and project notes with the
+  // session details, independent of the model used for the next message.
+  const details=document.createElement('div');
+  details.className='dd-settings';
+  details.innerHTML='<label>Agent<select data-engine></select></label><div data-settings-context></div>';
+  const engine=details.querySelector('[data-engine]'),model=q('[data-set=model]'),effort=q('[data-set=effort]');
+  const picker=modelPicker(model,effort),background=contextPanel(details.querySelector('[data-settings-context]'));
+  const editContext=()=>{actions();background.open();};
   let data,canvas,canvasCtrl,token=0,timer,refresh,submitting=false,dirty=false;
   let layout,compact,initial=true,activeVersion=params.version,reference,selecting=false;
   const busy=()=>data?.job?.state==='working';
@@ -71,6 +75,7 @@ export function init(host, params) {
     hint:()=>provider(engine.value,data?.engines.find(e=>e.id===engine.value)?.skill),
     stt:()=>data?'&project='+encodeURIComponent(data.projectId):'',
     commands:()=>[
+      {name:'engine',hint:'choose an agent',run:()=>{actions();engine.focus();}},
       {name:'context',hint:'project and session notes',run:editContext},
       {name:'canvas',hint:'open design',run:()=>setPane('canvas')},
       ...(busy()?[{name:'stop',hint:'cancel request',run:cancel}]:[]),
@@ -139,22 +144,21 @@ export function init(host, params) {
     model.disabled=engine.disabled || engine.value==='spark';
     background.lock(engine.disabled);
     const message=dirty?'Save the canvas as a version before sending another request.':
-      data && !engine.value?'This agent is unavailable. Add it in New session or choose another in Run settings.':
+      data && !engine.value?'This agent is unavailable. Add it in New session or choose another in Session details.':
       data && !model.value?'Choose an available model in Run settings.':'';
     q('#send').title=message || 'Send';
     status.hidden=!message;
     if(status.textContent!==message)status.textContent=message;
   }
+  const author=()=>engine.value?provider(engine.value,data?.engines.find(e=>e.id===engine.value)?.skill):'Choose agent';
   function showEngine(){
-    const toggle=q('#composer-settings-toggle');
-    const option=data.engines.find(e=>e.id===engine.value);
-    const author=engine.value?provider(engine.value,option?.skill):'Choose agent';
-    toggle.innerHTML=glyph('tools')+'<span>'+esc(author)+'</span>'+glyph('down');
-    toggle.title=[option?.label || 'Designer',picker.current()?.modelLabel,effort.value,'Run settings'].filter(Boolean).join(' · ');
-    toggle.setAttribute('aria-label',toggle.title);
-    q('[data-model]').textContent=picker.notice();
+    for(const el of [model,effort])fitSettingSelect(el);
+    showRunSettings(q('#composer-settings-toggle'),{
+      model:compactModelLabel(picker.current()),permission:'Canvas only',effort:effort.value,
+    });
+    q('[data-model]').textContent=providerNotice(picker.current());
     const intro=q('[data-intro-author]');
-    if(intro)intro.textContent=author;
+    if(intro)intro.textContent=author();
     settings.setAttribute('aria-busy','false');
     updateComposer();
   }
@@ -169,7 +173,8 @@ export function init(host, params) {
     }catch{}
   }
   settings.addEventListener('change',stageSettings);
-  settings.querySelector('[data-context]').addEventListener('input',stageSettings);
+  details.addEventListener('change',stageSettings);
+  details.querySelector('[data-context]').addEventListener('input',stageSettings);
   const modelsForAgent=()=>engine.value==='spark'?data.designModels.filter(m=>m.id==='spark'):data.designModels;
   function refreshEngines(){
     let saved=data.settings;
@@ -189,12 +194,11 @@ export function init(host, params) {
       engine.options[0].disabled=true;
       engine.value='';
     }else if(!selected)engine.value='spark';
-    picker.set(modelsForAgent(),selection);
+    picker.set(canvasAgent(selection,modelsForAgent()));
     showEngine();
   }
   engine.onchange=()=>{
-    picker.set(modelsForAgent(),
-      data.engines.find(e=>e.id===engine.value));
+    picker.set(canvasAgent(data.engines.find(e=>e.id===engine.value),modelsForAgent()));
     showEngine();
   };
   model.onchange=()=>{picker.levels(effort.value);showEngine();};
@@ -234,7 +238,8 @@ export function init(host, params) {
   function actions(){
     if(!data)return;
     canvas?.pause();
-    const {q:find,close}=studioDialog(dialogs,'Designer session',`
+    composer.setComposerSettingsOpen(false);
+    const {q:find,close}=studioDialog(dialogs,'Session details',`
       <div class="dd-links">
         ${data.design?'<button type="button" data-flows>Workflows and handoffs</button>':''}
         <button type="button" data-rename>Rename session</button>
@@ -242,7 +247,8 @@ export function init(host, params) {
         <button type="button" data-copy-link>Copy session link</button>
         <button type="button" data-new>New session</button>
         <a href="projects?project=${encodeURIComponent(data.projectId)}">Project settings</a>
-      </div><small>${esc(data.session.agentLabel || 'Designer')}</small>`);
+      </div>`);
+    find('.wf-dialog-body').prepend(details);
     if(data.design)find('[data-flows]').onclick=()=>{close();dialog('links');};
     find('[data-rename]').onclick=()=>{close();rename();};
     find('[data-pin]').onclick=()=>{togglePin(id);close();};
@@ -269,7 +275,7 @@ export function init(host, params) {
     input.focus();
   }
   function empty(el){
-    el.innerHTML=`<div class="design-intro"><div data-intro-author>${esc(q('#composer-settings-toggle span').textContent)}</div><h2>What are we designing?</h2>
+    el.innerHTML=`<div class="design-intro"><div data-intro-author>${esc(author())}</div><h2>What are we designing?</h2>
       <p>Describe the screen and how it should work.</p>
       <button data-example>Try a weekly dashboard ${glyph('external')}</button>
       <button data-run-options>Project context</button></div>`;
@@ -451,7 +457,7 @@ export function init(host, params) {
     submitting=true;updateComposer();
     try{
       if(['create','revise','review'].includes(body.action)){
-        if(!model.value || !engine.value)throw Error('Choose an agent and model in Run settings.');
+        if(!model.value || !engine.value)throw Error('Choose an agent in Session details and a model in Run settings.');
         body={...body,...choices()};
       }
       const result=await post(body);

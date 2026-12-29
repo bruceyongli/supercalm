@@ -49,7 +49,7 @@ async function makePlan(entries,intent,model){
   }
 }
 
-export function agentSetup({profiles,model=setupModel,ensureDesign=connectDesignerRuntime,connectCode,authorize,device}){
+export function agentSetup({profiles,defaults,model=setupModel,ensureDesign=connectDesignerRuntime,connectCode,authorize,device}){
   const snapshot=()=>({catalog,designers:profiles.added(),designModels:designModels()});
   async function submit(body){
     if(!body || typeof body!=='object'||Array.isArray(body))throw invalid('Choose an agent.');
@@ -59,6 +59,7 @@ export function agentSetup({profiles,model=setupModel,ensureDesign=connectDesign
       const {agents,planned}=await makePlan(catalog,intent.trim(),model);
       return {ids:agents.map(a=>a.id),planned};
     }
+    if ((action==='configure'||action==='reset') && defaults && codingAgents.some(a=>a.id===body.id))return defaults.configure(body);
     if(action==='configure'||action==='remove')return profiles.settings(body);
     if(action!=='add'||!Array.isArray(ids)||!ids.length||ids.length>catalog.length||new Set(ids).size!==ids.length)
       throw invalid('Select one or more different agents.');

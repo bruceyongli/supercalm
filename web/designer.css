@@ -9,17 +9,12 @@
 #dk-launch .nl-no-designers { color:#9ba8b9; font:12px system-ui }
 #dk-launch #nl-designers[hidden] { display:none }
 #dk-launch #nl-tool .dk-seg button { flex:1 0 auto; font:500 13px system-ui,sans-serif; padding-inline:10px; min-height:36px }
-#dk-launch:has([data-role=designer].on) :is([data-role=designer].on,#nl-go) { background:#24423d; border-color:#41675e; color:#96e5d4 }
-#dk-launch:has([data-role=designer].on) #nl-go { background:#79dbc7; color:#102724 }
-#dk-launch:has([data-role=designer].on) #nl-go:hover { background:#95e5d5 }
 #dk-launch #nl-canvas { justify-content:flex-start; gap:6px 10px; color:#b1c9c7 }
 #dk-launch [data-launch-context] { flex:1 0 min(240px,100%); min-width:0 }
 #dk-launch [data-launch-context]:has(details[open]) { flex-basis:100% }
-#dk-launch:has([data-role=designer].on) .dk-two { grid-template-columns:minmax(0,1fr) minmax(90px,30%) }
-#dk-launch:has([data-role=designer].on) .dk-two:has(#nl-effort-field[hidden]) { grid-template-columns:minmax(0,1fr) }
-#dk-launch:has([data-role=designer].on) .dk-field { min-width:0 }
-#dk-launch:has([data-role=designer].on) .dk-two select { min-width:0; width:100%; text-overflow:ellipsis }
-#dk-launch:has([data-role=designer].on) #nl-prompts { width:min(166px,50%); min-width:0 }
+#dk-launch .dk-field { min-width:0 }
+#dk-launch .dk-two select { min-width:0; width:100%; text-overflow:ellipsis }
+#dk-launch #nl-prompts { width:min(166px,50%); min-width:0 }
 #nl-canvas small { color:#a3adba }
 #dk-launch #nl-canvas[hidden],#dk-launch #nl-canvas label[hidden] { display:none }
 #dk-launch #nl-canvas .dk-check { margin-left:auto; cursor:pointer; white-space:nowrap; width:auto; gap:7px; min-height:30px }
@@ -50,10 +45,8 @@ dialog.agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw 
 .agent-setup .as-card:has(input:checked) { border-color:#539c8b; background:#1b302f }
 .agent-setup .as-card>label { display:flex; gap:12px; padding:14px; align-items:center }
 .agent-setup .as-card>label:has(input) { cursor:pointer }
-.agent-setup .as-card i { display:grid; place-items:center; width:36px; height:36px; flex:none; font:600 17px system-ui; border-radius:10px; color:#9ce1d5; background:#24413e }
-.agent-setup .as-card:nth-child(2) i { background:#263855; color:#b1cbff }
-.agent-setup .as-card:nth-child(3) i { background:#493a32; color:#ffcca7 }
-.agent-setup .as-card>label>span { flex:auto; font-size:14px; min-width:0 }
+.agent-setup .as-card .st-mark { flex:none; width:36px; height:36px }
+.agent-setup .as-card>label>span:not(.st-mark) { flex:auto; font-size:14px; min-width:0 }
 .agent-setup .as-card span span { display:block; font-size:12.5px; color:#acbac8; margin-top:2px }
 .agent-setup .as-card small { margin-left:10px; color:#8ee3bf }
 .agent-setup .as-card input[type=checkbox] { width:18px; height:18px; margin:0; flex:none }
@@ -74,10 +67,10 @@ dialog.agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw 
 .agent-setup .as-primary:hover:not(:disabled) { background:#abf4e1; color:#0d2421 }
 @media(max-width:540px){
   #dk-launch #nl-canvas .dk-check { margin-left:0 }
-  #dk-launch:has([data-role=designer].on) .dk-launch-foot { gap:7px }
-  #dk-launch:has([data-role=designer].on) .dk-launch-foot button { padding-inline:8px }
-  #dk-launch:has([data-role=designer].on) #nl-gate { order:-1; flex:1 0 100%; max-width:100% }
-  #dk-launch:has([data-role=designer].on) #nl-gate:empty { display:none }
+  #dk-launch .dk-launch-foot { gap:7px }
+  #dk-launch .dk-launch-foot button { padding-inline:8px }
+  #dk-launch #nl-gate { order:-1; flex:1 0 100%; max-width:100% }
+  #dk-launch #nl-gate:empty { display:none }
   dialog.agent-setup { padding:14px }
   .agent-setup .as-roles { gap:10px }
   .agent-setup .as-roles button { font-size:12px }
@@ -86,7 +79,7 @@ dialog.agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw 
   .agent-setup .as-config label { font-size:12px; gap:5px }
   .agent-setup .as-config select { font-size:12px }
   .agent-setup .as-find input { font-size:16px; padding-left:8px }
-  .agent-setup .as-card i { width:29px; height:31px }
+  .agent-setup .as-card .st-mark { width:29px; height:31px }
   .agent-setup .as-bottom button { padding:9px 8px; font-size:13px }
   #dk-launch #nl-tool .dk-seg button { font-size:12px; padding-inline:7px }
 }
@@ -107,12 +100,9 @@ dialog.agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw 
 .designer .design-canvas :disabled { opacity:.42; cursor:default }
 .designer .design-canvas :focus-visible { outline:2px solid #80cbbb; outline-offset:-2px }
 .designer .design-canvas select { color:#ccd5de; text-overflow:ellipsis }
-.designer #composer-settings-popover { width:356px; right:min(68px,max(0px,100% - 356px)); overflow-y:auto; overscroll-behavior:contain }
-.designer #s-settings .setting select { width:calc(100% - 56px) }
-.designer #s-settings { gap:10px }
-.designer #s-settings .design-context label { letter-spacing:normal; text-transform:none }
-.designer #s-settings [data-project-preview] { max-height:min(16dvh,106px) }
-.designer #composer-settings-popover:has(details[open]) { max-height:min(72dvh,650px,var(--menu-space,72dvh)) }
+.dd-settings { display:grid; gap:14px }
+.dd-settings select { width:100%; text-overflow:ellipsis }
+.dd-settings [data-project-preview] { max-height:min(21dvh,160px) }
 .designer [data-model] { color:var(--muted); font:12px/1.5 var(--ui); overflow-wrap:anywhere }
 .designer .story-panel :is([data-retry],[data-example],[data-run-options],[data-use-feedback],.design-return) {
   display:inline-flex; align-items:center; color:var(--story-mint); padding:6px 0; margin-right:12px;
@@ -120,7 +110,6 @@ dialog.agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw 
 }
 .design-intro { padding:10vh 0 0; max-width:36ch; text-align:left; margin-inline:auto }
 .design-intro [data-intro-author] { color:#95dbcc; font:500 13px var(--ui) }
-.designer #message-box.long-draft #composer-settings-toggle { max-width:min(200px,55cqw) }
 .design-intro h2 { color:var(--ink); margin:13px 0 8px; font:550 21px/1.3 var(--ui); letter-spacing:-.5px }
 .design-intro p { color:var(--story-muted); font:14px/1.5 var(--ui); margin-bottom:10px }
 .design-error { color:#f1be95 }
@@ -290,5 +279,4 @@ dialog.agent-setup { color-scheme:dark; margin:auto; width:min(536px,calc(100vw 
 .design-context :focus-visible { outline:2px solid #7fbfae; outline-offset:-1px }
 @media(max-width:540px) {
   .design-context .context-notes textarea { font-size:16px }
-  #dk-launch:has([data-role=designer].on) .dk-two { grid-template-columns:minmax(0,1fr) }
 }

@@ -4,6 +4,10 @@ Open **New session → Add agent** or **Agent Studio → Capabilities → Add ag
 
 Designer is a role. A new installation starts with no designers selected. Each added designer gets a named launcher button and opens Canvas in an existing project. Story, messages, drafts and file cards use the shared session UI. Coding agents open a terminal workspace on the selected execution device.
 
+**Capabilities** lists Coding and Design agents in the same expandable rows. Each row shows availability, version, launch default, effort and a New session button. Expand it for the model catalog, supported effort levels, flags, skills and workspace. The version is the CLI version for a terminal agent or the profile version for a canvas agent.
+
+**New session** uses the same Model, Autonomy, Effort, Task and Launch controls for both groups. Device and access settings reflect the agent's runtime. Canvas runs on the controller with **Canvas only** access. Pi requires explicit approval for Full access. In **Add agent**, ready agents with a configurable model or reasoning level can save defaults for future launches. Reset a coding agent to follow its automatic defaults again. These choices leave CLI configuration and current sessions unchanged.
+
 ## Selecting a designer
 
 - [Hermes claude-design](https://github.com/NousResearch/hermes-agent/tree/main/skills/creative/claude-design) uses the community skill from the Hermes distribution. Older versions without recorded skill metadata retain their Hermes label.
@@ -12,13 +16,13 @@ Designer is a role. A new installation starts with no designers selected. Each a
 
 All three profiles run on the controller in isolated Hermes ACP processes with SuperCalm's output contract and browser feedback loop. The integration reads verified instructions only. It does not launch the OpenDesign desktop app, run external hooks, or manage a user's Hermes skills, memory or MCP configuration.
 
-Choose **Model** and **Effort** in New session. Add agent can save defaults for each designer. Existing Astra 6.3 sessions retain medium effort unless changed. Spark is the initial default for new profiles. The picker groups available image-capable chat models by provider and shows effort only when supported. The selected provider receives the brief, included context, earlier prototype, feedback and images. A failed request never switches providers. Spark direct remains a single generation pass.
+Existing Astra 6.3 sessions retain medium effort unless changed. Spark is the initial default for new profiles. The picker groups available image-capable chat models by provider and shows effort only when supported. The selected provider receives the brief, included context, earlier prototype, feedback and images. A failed request never switches providers. Spark direct remains a single generation pass.
 
 Open **Project context** to preview the background or exclude it. By default each designer gets the project name and the same bounded context document as coding agents when project injection and the document are enabled. The SuperCalm checkout also supplies a description of the product, including New session, the connected agents and the destinations for coding and design. This comes from a maintained product description and the current agent list. Designers have no direct file access or access to other conversations.
 
-Use **Additional context** for the current workflow, audience and constraints. Up to 4,000 characters of notes stay with this canvas, separate from the brief and title. A blank canvas retains its launch choices. In a session, open **Run settings** or use `/model`, `/effort` or `/context` to change the next request. Unsent changes stay in the tab. The server saves the choices on submission and uses them during generation, repair, browser refinement and review.
+Use **Additional context** for the current workflow, audience and constraints. Up to 4,000 characters of notes stay with this canvas, separate from the brief and title. A blank canvas retains its launch choices. The message box shows the selected model. Open **Run settings** or use `/model` and `/effort` for model and reasoning choices. Select the session title or the three-dot menu for **Session details**. Change the agent or project notes there, or use `/engine` and `/context`. Unsent changes stay in the tab. The server saves the choices on submission and uses them during generation, repair, browser refinement and review.
 
-To compare alternatives, select a designer, check **Ask all designers** and enter one brief. Each gets a separate session in the same project with the same model, effort and notes. The controller processes them one at a time. The selected designer opens first. Sidebar titles show the task. Hover for the agent name or open session details. If a launch response is lost, retry the same request in the open dialog to reuse its IDs. The **Agent** field in Run settings lets another designer take the next revision. Earlier versions retain their authors.
+To compare alternatives, select a designer, check **Ask all designers** and enter one brief. Each gets a separate session in the same project with the same model, effort and notes. The controller processes them one at a time. The selected designer opens first. Sidebar titles show the task. Hover for the agent name or open session details. If a launch response is lost, retry the same request in the open dialog to reuse its IDs. The **Agent** field in Session details lets another designer take the next revision. Earlier versions retain their authors.
 
 Remove a designer from Add agent to hide it from the launcher and future runs. Saved designs, approvals and the shared runtime stay in place. Re-add it to resume work with the same profile or choose another designer explicitly.
 
@@ -26,7 +30,9 @@ Remove a designer from Add agent to hide it from the launcher and future runs. S
 
 In **Agent Studio → Parallel runs**, choose at least two agents under **Coding**, **Design**, or both. Each group has a Select all button. The initial selection is empty. Unavailable agents remain visible with a reason. Use **Add agent** to connect a designer or install a supported CLI without losing the task.
 
-Designers share one brief of up to 3,000 characters, a model, the selected effort and design context. In mixed runs, additional design notes go only to designers. Each gets an independent Canvas session. The controller queues the designs and generates them one at a time. A design-only run needs a project and works without an online coding device or a Git commit.
+Select an agent to see its model and effort choices. To compare designers with identical settings, check **Use the same model and effort**. This copies the first selected row's choices to the other designers and keeps subsequent edits in sync. Clear it to choose separately.
+
+Designers share one brief of up to 3,000 characters and the same design context. In mixed runs, additional design notes go only to designers. Each gets an independent Canvas session. The controller queues the designs and generates them one at a time. A design-only run needs a project and works without an online coding device or a Git commit.
 
 Coding agents start on separate branches from the same commit on the selected device. Codex and Claude Code use Ask. Pi needs explicit full-tool consent. Antigravity does not support this launch mode. In a mixed run the coding agents and designers receive the same task and work independently. To implement a specific design, open its canvas, approve a version and use Hand off.
 

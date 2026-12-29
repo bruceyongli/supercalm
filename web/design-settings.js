@@ -1,5 +1,4 @@
 import { api } from './common.js';
-import { groupedModelOptions } from './model-select.js';
 
 export function designModelLabel(models,key,effort){
   const model=models.find(m=>m.id===key);
@@ -7,34 +6,8 @@ export function designModelLabel(models,key,effort){
   return [label,effort ?? (key==='astra'?'medium':'')].filter(Boolean).join(' · ');
 }
 
-export function modelPicker(model,effort){
-  let models=[];
-  const current=()=>models.find(m=>m.id===model.value);
-  function levels(preferred){
-    const entry=current();
-    const choices=entry?.efforts || [];
-    const selected=choices.includes(preferred)?preferred:entry?.defaultEffort;
-    effort.replaceChildren(...choices.map(value=>new Option(value,value,false,value===selected)));
-    effort.closest('label').hidden=!choices.length;
-    if(!choices.length)effort.removeAttribute('data-set');
-    else if(effort.closest('#s-settings'))effort.dataset.set='effort';
-    model.title=entry?.modelLabel || '';
-  }
-  function set(catalog,selection){
-    models=catalog || [];
-    const selected=selection?.model || 'spark';
-    model.innerHTML=groupedModelOptions(models,{selected,custom:false});
-    if(!models.some(m=>m.id===selected)){
-      model.prepend(new Option('Choose an available model…','',true,true));
-      model.options[0].disabled=true;
-    }
-    levels(selection?.effort);
-  }
-  function notice(){
-    const entry=current();
-    return entry ? 'Brief, context and images go to '+entry.providerLabel+'.' : 'The saved model is unavailable. Choose another model.';
-  }
-  return {set,levels,current,notice,values:()=>({model:model.value,effort:effort.value || null})};
+export function providerNotice(entry) {
+  return entry ? 'Brief, context and images go to '+entry.providerLabel+'.' : 'The saved model is unavailable. Choose another model.';
 }
 
 // The preview is read-only. Only the inclusion switch and
@@ -88,10 +61,6 @@ export function contextPanel(root){
     });
   }
   include.onchange=notes.oninput=status;
-  q('details').ontoggle=()=>{
-    if(!q('details').open || !root.closest('#s-settings'))return;
-    root.scrollIntoView({block:'nearest'});
-  };
   return {setProject,reset,values:()=>({includeProject:include.checked,context:notes.value.trim()}),
     lock:value=>{include.disabled=notes.disabled=value;},
     open:()=>{q('details').open=true;notes.focus();}};
