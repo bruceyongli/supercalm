@@ -324,6 +324,17 @@ function autoConfirmKeys(text, autonomy, claude) {
   return null;
 }
 
+// Only a live progress line immediately above the composer (or at the very end)
+// outranks permission words printed by an earlier tool, diff or quoted report.
+function codexRunningFooter(text) {
+  const tail = text.trimEnd().split('\n').slice(-20).map(line => line.trim());
+  const input = tail.findLastIndex(line => /^›(?:\s|$)/.test(line) && !/^›\s*\d+[.)]\s/.test(line));
+  const progress = tail.findLastIndex(line => /^(?:[•⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s*)?(?:Working|Thinking|Running|Generating|Compacting|Summarizing)…?\s*\([^)]*\besc(?:ape)? to interrupt\)/i.test(line));
+  if (progress < 0) return false;
+  const end = input > progress ? input : tail.length;
+  return tail.slice(progress + 1, end).every(line => !line || /^(?:[─━]{3,}$|└\s*Tip:)/.test(line));
+}
+
 export function classify({ session, snap, idleMs, authGraceUntil, claudeActivity }) {
   const hs = hookState.get(session.id);
   // A completion hook has no question of its own. Keep the actual sentence from
@@ -348,6 +359,8 @@ export function classify({ session, snap, idleMs, authGraceUntil, claudeActivity
   //    "working" words, since these screens contain prose like "Working with untrusted…".
   const gate = autoConfirmKeys(text, session.autonomy, session.tool === 'claude');
   if (gate) return autonomous ? { status: 'working', question: null, confirm: gate } : { status: 'waiting', question: questionFrom(text, session.tool === 'claude') };
+  if (session.tool === 'codex' && codexRunningFooter(text) && !terminalQuestionPrompt(text))
+    return { status: 'working', question: null };
 
   // 2) auth state — scan bottom-up for the MOST RECENT auth signal so a stale "Login successful"
   //    higher in the scrollback can't mask a fresh 401 below it (and vice-versa). Newest line wins.
@@ -381,7 +394,8 @@ export function classify({ session, snap, idleMs, authGraceUntil, claudeActivity
     ...(hs.error ? { providerIssue: providerIssueFromError(`${hs.error} ${hs.question || ''}`) } : {}) };
   // A completed Claude response can quote approval prompts or spinner glyphs. The live menu/footer
   // and typed hooks are authoritative; prose ABOVE an idle composer is not an actionable selector.
-  if (!frame && PROMPT_RX.some((rx) => rx.test(tailStr))) return { status: 'waiting', question: questionFrom(text, session.tool === 'claude') };
+  if (!frame && PROMPT_RX.some((rx) => rx.test(tailStr))) return { status: 'waiting', question:
+    codexAsk && !terminalQuestionPrompt(text) ? codexAsk : questionFrom(text, session.tool === 'claude') };
 
   // 3) active-processing indicators -> working
   if (frame ? frame.processing : WORKING_RX.some((rx) => rx.test(tailStr))) {

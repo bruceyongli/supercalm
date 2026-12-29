@@ -244,6 +244,8 @@ try {
   assert.equal(classify(idle).question, 'Approve this change?', 'empty hook cannot erase the request');
   clearHookState(codex);
   assert.equal(classify(idle).question, 'Approve this change?', 'idle terminal cannot overwrite the request');
+  assert.equal(classify({ ...idle, snap: '• Approve this change?\n› Ask Codex to do anything' }).question,
+    'Approve this change?', 'the same question in terminal scrollback cannot reintroduce composer text');
   assert.equal(classify({ ...idle, snap:'Working… Esc to interrupt' }).status, 'working');
   console.log(JSON.stringify({ handler: 'POST /api/hook/claude', source: 'scripts/aios-claude-hook.sh',
     nativeSession: native, backgroundTasksPreserved: captured.background_tasks.length,

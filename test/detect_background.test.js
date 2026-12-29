@@ -104,4 +104,21 @@ const TIMER_PROSE_SNAP = [
   assert.equal(classify({ session: sess({ tool: 'codex' }), snap, idleMs: IDLE, authGraceUntil: 0 }).status, 'working', 'esc-to-interrupt / spinner still detect live codex work');
 }
 
+// Codex keeps the last diff and tool output visible above the running footer.
+// Approval vocabulary there does not imply an interactive gate.
+{
+  const session = sess({ tool: 'codex' });
+  const output = "    +  'A different session is waiting for your approval.'\n    +const test = /approve/i;";
+  const working = '• Working (13m 24s • esc to interrupt) · 2 background terminals running · /ps to view';
+  const composer = '\n  └ Tip: Use /keymap to configure keyboard shortcuts.\n──────\n› Ask Codex to do anything\n──────\n  GPT-6 · ~/project\n  ← for agents · ? for shortcuts';
+  const read = snap => classify({ session, snap, idleMs: IDLE });
+  assert.deepEqual(read(output + '\n' + working + composer), { status: 'working', question: null });
+  assert.equal(read(output + '\nWorking… (2s · esc to interrupt)').status, 'working');
+  const gate = read(working + '\nDo you want to proceed?\n› 1. Yes\n  2. No\nEnter to confirm');
+  assert.equal(gate.status, 'waiting');
+  assert.match(gate.question, /Do you want to proceed/);
+  assert.equal(read(working + '\nApprove this request? [y/n]').status, 'waiting');
+  assert.equal(read(working + '\n■ Selected model is at capacity. Please try a different model.').providerIssue?.code, 'capacity');
+}
+
 console.log('detect_background.test ok');
