@@ -193,6 +193,10 @@ Story link pointed at the session artifact. Include the link in progress updates
 also describing a Finder path with arrows. For HTML reports, keep
 relative assets with the page in a dedicated subfolder and link the entry page.
 For a browser link to a session file use open=1. The raw=1 endpoint is for reading source bytes.
+For an authorized read-only Live view of an already authenticated local app, GET
+$AIOS_URL/api/session/$AIOS_SESSION_ID/live-preview for the browser sharing module and usage.
+Verify the app and its event stream first. Share only the intended tab, keep it running for the
+requested interval, and report when it stops. Never expose ports, keys or browser controls.
 Use a dark background by default for reports, HTML pages and visual deliverables unless the user
 or business requirements call for another theme. Set color-scheme: dark and inline dark html/body
 backgrounds before loading assets, including during loading and overscroll. Keep text readable.

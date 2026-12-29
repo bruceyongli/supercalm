@@ -1,6 +1,6 @@
 // The reverse worker callback also reaches the controller's loopback port. An
 // Origin or Tailscale-User-Login header alone is therefore NOT an operator grant.
-// Verify the TCP peer on the Mac, only on an explicit setup request (never polling).
+// Verify the TCP peer on the Mac when starting a private operation (never polling).
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
@@ -38,9 +38,11 @@ async function networkIdentity() {
   const [state,serve]=await Promise.all([read(['status','--json']),read(['serve','status','--json'])]);
   return {state,serve};
 }
-export async function authorizeDeviceSetup(req,{peer=clientProcess,network=networkIdentity,uid=process.getuid(),operator=process.env.AIOS_PAIRING_OPERATOR_LOGIN}={}) {
+export const authorizeDeviceSetup = (req, deps) => authorizeOperator(req, 'x-aios-pairing', deps);
+export const authorizePreviewViewer = (req, deps) => authorizeOperator(req, 'x-aios-preview', deps);
+async function authorizeOperator(req,header,{peer=clientProcess,network=networkIdentity,uid=process.getuid(),operator=process.env.AIOS_PAIRING_OPERATOR_LOGIN}={}) {
   const h=req.headers,s=req.socket;
-  if(h['x-aios-node-token'] || h['tailscale-funnel-request'] || h['x-aios-pairing']!=='1' || (h['sec-fetch-site'] && h['sec-fetch-site']!=='same-origin')
+  if(h['x-aios-node-token'] || h['tailscale-funnel-request'] || h[header]!=='1' || (h['sec-fetch-site'] && h['sec-fetch-site']!=='same-origin')
       || !/^application\/json(?:\s*;|$)/i.test(h['content-type']||'') || !loop(s.remoteAddress)|| !loop(s.localAddress))throw denied();
   try {
     const origin=new URL(h.origin); if(origin.origin!==h.origin)throw denied();

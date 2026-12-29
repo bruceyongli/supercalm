@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { authorizeDeviceSetup, peerPid } from '../src/execution_pair_authority.js';
+import { authorizeDeviceSetup, authorizePreviewViewer, peerPid } from '../src/execution_pair_authority.js';
 import { createPairJobs } from '../src/execution_pair_jobs.js';
 import { inspectPairPlatform, requireKnownPairHost, sshFailure } from '../src/execution_pair_checks.js';
 
@@ -19,6 +19,13 @@ const serve={Web:{[key]:{Handlers:{'/aios':{Proxy:'http://127.0.0.1:8793'}}}},Al
 const deps={uid:501,operator:'',peer:async()=>({uid:0,exe:'/usr/local/bin/tailscaled'}),network:async()=>({state,serve})};
 const authorize=(changes={},options={})=>authorizeDeviceSetup({...req,headers:{...req.headers,...changes}},{...deps,...options});
 await authorize();
+const preview = {socket,headers:{...req.headers,'x-aios-preview':'1'}};
+delete preview.headers['x-aios-pairing'];
+await authorizePreviewViewer(preview, deps);
+await assert.rejects(authorizeDeviceSetup(preview, deps), {status:403});
+await assert.rejects(authorizePreviewViewer(req, deps), {status:403});
+for (const changes of [{'x-aios-node-token':'worker'}, {'tailscale-user-login':'other@example.invalid'}, {'sec-fetch-site':'cross-site'}])
+  await assert.rejects(authorizePreviewViewer({socket,headers:{...preview.headers,...changes}}, deps), {status:403});
 await authorize({'tailscale-user-login':'','x-forwarded-for':selfIp});
 for(const headers of [{'tailscale-user-login':'other@example.invalid'},{'tailscale-user-login':''},{'sec-fetch-site':'cross-site'},
   {origin:'https://other.example.ts.net'},{'x-forwarded-host':'other.example.ts.net'},{'x-forwarded-proto':'http'},{'x-aios-node-token':'worker'},{'tailscale-funnel-request':'?1'}])

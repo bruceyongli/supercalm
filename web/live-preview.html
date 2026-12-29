@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <base href="/aios/">
+  <meta name="color-scheme" content="dark">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src data:">
+  <title>Live preview · SuperCalm</title>
+  <style>
+    :root { color-scheme:dark; background:#0a0e14; color:#dce3ea; font:14px/1.5 system-ui,sans-serif; }
+    body { margin:0; height:100vh; height:100dvh; display:grid; grid-template-rows:auto minmax(0,1fr); }
+    header, #status, nav { display:flex; align-items:center; gap:10px; }
+    header { padding:max(8px,env(safe-area-inset-top)) 14px 8px; background:#10151c; border-bottom:1px solid #222c36; }
+    #status { font-weight:550; }
+    #status::before { content:""; background:#8291a2; width:7px; height:7px; border-radius:50%; }
+    #status.live::before { background:#74c3ae; box-shadow:0 0 0 4px #74c3ae12; }
+    small { color:#96a4b5; font-size:13px; }
+    nav { margin-left:auto; gap:4px; }
+    button { font:inherit; color:inherit; background:#1c2631; border:0; padding:7px 12px; border-radius:8px; cursor:pointer; }
+    button:hover { background:#283542; }
+    button:focus-visible { outline:2px solid #80c8b8; }
+    main { position:relative; overflow:auto; overscroll-behavior:contain; }
+    main:fullscreen, main.expanded { background:#0a0e14; }
+    main.expanded { position:fixed; inset:0; }
+    #exit { display:none; position:fixed; top:max(12px,env(safe-area-inset-top)); right:12px; background:#10151cdd; }
+    main:fullscreen #exit, main.expanded #exit { display:block; }
+    img { display:block; margin:auto; width:100%; height:100%; object-fit:contain; }
+    main.actual img { width:auto; height:auto; }
+    [hidden] { display:none; }
+    @media (hover:hover) {
+      #exit { opacity:0; transition:opacity .16s; }
+      #exit:hover, #exit:focus-visible { opacity:1; }
+    }
+    section { position:absolute; inset:0; margin:auto; height:fit-content; width:min(88%,360px); text-align:center; }
+    p { margin:0 0 14px; color:#a8b5c6; text-wrap:balance; }
+    @media (max-width:500px) { header { padding-inline:10px; gap:6px; } button { font-size:13px; padding-inline:10px; } small { font-size:12px; } }
+  </style>
+  <script type="module" src="live-preview.js"></script>
+</head>
+<body>
+  <header>
+    <span id="status" role="status">Connecting</span><small>View only</small>
+    <nav aria-label="View options">
+      <button id="size" hidden>Actual size</button>
+      <button id="full" hidden>Full screen</button>
+    </nav>
+  </header>
+  <main>
+    <img hidden alt="Live application on the session device">
+    <button id="exit" aria-label="Exit full screen">Exit full screen</button>
+    <section><p>Connecting to the session…</p><button id="retry" hidden>Reconnect</button></section>
+  </main>
+</body>
+</html>

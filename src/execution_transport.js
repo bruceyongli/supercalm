@@ -118,7 +118,10 @@ export async function nodeRequest(node, path, { method = 'GET', body, timeout = 
 // socket aborts its HTTP request, never the CLI. Mutating requests are never retried here.
 export function proxyNodeRequest(node, req, res, path) {
   return new Promise(resolve => {
-    const headers = { ...req.headers, host: `127.0.0.1:${node.remotePort}`, 'x-aios-node-token': node.token };
+    // A live view is a new, bodyless connection. Browser cookies, identity
+    // headers and any request payload must stop at the controller.
+    const liveView = path.startsWith('/api/live-preview/');
+    const headers = { ...(liveView ? {} : req.headers), host: `127.0.0.1:${node.remotePort}`, 'x-aios-node-token': node.token };
     // Rendered reports scope CSP to their browser host. File and ZIP readers
     // also need that host to distinguish this site's links from external URLs.
     // Keep the controller's Host for these GETs only. The socket still connects
@@ -164,6 +167,7 @@ export function proxyNodeRequest(node, req, res, path) {
     });
     req.on('error', () => upstream.destroy());
     res.once('close', () => { clearTimeout(timeout); upstream.destroy(); resolve(); });
-    req.pipe(upstream);
+    if (liveView) { req.resume(); upstream.end(); }
+    else req.pipe(upstream);
   });
 }
