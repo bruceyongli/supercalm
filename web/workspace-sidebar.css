@@ -93,7 +93,7 @@
 /* One fixed dot. Use Story's error red for a provider that stopped progressing. */
 #dk-side .dk-dot[data-indicator] { position:relative; border-radius:50% }
 #dk-side .dk-dot[data-indicator=quiet] { background:transparent }
-#dk-side .dk-dot[data-indicator=waiting] { background:var(--rail-dim) }
+#dk-side .dk-dot:is([data-indicator=waiting],[data-indicator=review]) { background:var(--rail-dim) }
 #dk-side .dk-dot:is([data-indicator=starting],[data-indicator=retrying]) { background:#98b1c8 }
 #dk-side .dk-dot[data-indicator=decision] { color:var(--rail-amber); background:currentColor }
 #dk-side .dk-dot[data-indicator=action] { color:var(--rail-red); background:currentColor }

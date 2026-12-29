@@ -15,6 +15,34 @@ const {
   restoreAttention,
 } = await import('../src/attention_store.js');
 const { initialMonitorLastChange, observeMonitorSnapshot } = await import('../src/session_monitor_state.js');
+const { completionText, completionAttention } = await import('../src/summarize.js');
+const { railIndicator } = await import('../web/session-indicator.js');
+
+const inferred = { category:'decision', stage:'awaiting_approval', ask:'Can I proceed?', summary:'Approval requested.' };
+const attention = (body, model = inferred) => completionAttention(completionText(body), model);
+for (const body of [
+  'Release verified. A second session is blocked. I recommend restoring its checkout.',
+  'A different session is waiting for your approval. This review is complete.',
+  '另一个会话正在等待你确认。本次排查已完成。',
+  '已上线。另一个会话缺少配置，建议先恢复工作区。不需要你确认。',
+  'Done.\n> Can I proceed?\n```text\nApprove the change?\n```\n[Preview](https://example.test/?choice=1)',
+  '已验证。如果需要，我可以再做一轮。'
+]) {
+  for (const model of [inferred, { ...inferred, category:'review' }, { ...inferred, category:'action', stage:'blocked' }, null]) {
+    const result = attention(body, model);
+    assert.equal(result.category, 'review');
+    assert.equal(result.stage, 'review');
+    assert.equal(result.ask, '');
+    assert.doesNotMatch(result.summary, /Approval requested/);
+    assert.equal(railIndicator({ ...result, status:'waiting', unread:1 }).kind, 'review');
+    assert.equal(railIndicator({ ...result, status:'waiting', unread:0 }).kind, 'quiet');
+  }
+}
+assert.equal(attention('Package ready. May I publish it?').ask, 'May I publish it?');
+assert.equal(attention('检查已完成。请确认是否继续发布。').ask, '请确认是否继续发布。');
+assert.equal(attention('Waiting for your approval before publishing.', null).category, 'decision');
+assert.equal(attention('请先登录，然后我才能继续。', null).category, 'action');
+assert.equal(attention('Please sign in before I can proceed.', {category:'action',stage:'blocked'}).stage, 'blocked');
 
 db.prepare(`
   INSERT INTO sessions

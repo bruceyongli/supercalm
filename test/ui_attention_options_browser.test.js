@@ -231,6 +231,12 @@ try {
   const decision = mark('s_opt');
   assert.equal(await decision.getAttribute('data-indicator'), 'decision');
   assert.match(await decision.getAttribute('aria-label'), /Needs your decision/);
+  assert.match(await decision.getAttribute('title'), /Choose the runtime and verification scope/);
+  assert.match(await decision.evaluate(el => el.closest('[data-dk-sess]').title), /Choose the runtime and verification scope/);
+  assert.match(await mark('s_reply').getAttribute('title'), /When should this deploy/);
+  assert.match(await mark('s_done').getAttribute('title'), /No reply needed/);
+  assert.notEqual(await mark('s_done').evaluate(el => getComputedStyle(el).backgroundColor),
+    await decision.evaluate(el => getComputedStyle(el).backgroundColor), 'ordinary reports do not use the decision color');
   const motion = () => decision.evaluate(el => getComputedStyle(el, '::after').animationName);
   assert.equal(await motion(), 'rail-request');
   assert.equal(await mark('s_done').evaluate(el => getComputedStyle(el, '::after').animationName), 'none');

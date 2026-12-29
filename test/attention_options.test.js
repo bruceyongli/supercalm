@@ -23,6 +23,9 @@ const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf
   assert.equal(review.action, 'Review the result. Reply with changes, or dismiss it if you’re satisfied.',
     'a review always says how to handle the completed result');
   assert.equal(review.actionSource, 'default');
+  const other = attentionCopy({ category: 'review', summary: 'Another project needs operator approval to deploy.',
+    question: 'Should it deploy?' });
+  assert.equal(other.action, review.action, 'a review of another project cannot invent a local approval');
 
   const decision = attentionCopy({
     title: 'Ship the release',

@@ -112,6 +112,7 @@ function handle(tool, b, res) {
           if (event === 'StopFailure') store.updateSession(sid, { degraded: r.degraded ? 1 : 0 });
           else if (event === 'UserPromptSubmit' || event === 'Stop') store.updateSession(sid, { degraded: 0 });
           noteAgentStatus(sid, r.status, r.question, { source: 'hook', activityBump: r.activity !== false,
+            completion: event === 'Stop' ? payload.last_assistant_message : null,
             forceAttention: (event === 'Stop' && !!payload.last_assistant_message) || event === 'StopFailure' || !!r.attention,
             promptId: r.state.attention_id || payload.tool_use_id || payload.elicitation_id,
             providerIssue: event === 'StopFailure' ? providerIssueFromError(`${payload.error} ${payload.error_details}`) : null,
@@ -121,7 +122,9 @@ function handle(tool, b, res) {
         const question = b.message || b.question || null;
         setHookState(sid, 'waiting', question);
         store.addEvent(sid, 'hook', { tool, event });
-        noteAgentStatus(sid, 'waiting', question, { source: 'hook', extra: { tool, event } });
+        // Only a live, accepted receipt belongs to this turn. Replays and older inputs returned above.
+        noteAgentStatus(sid, 'waiting', question, { source: 'hook', extra: { tool, event },
+          completion: report === 'saved' ? b.last_assistant_message : null });
       } else if (WORKING_EVENT.test(event)) {
         setHookState(sid, 'working', null);
         store.addEvent(sid, 'hook', { tool, event });

@@ -24,8 +24,10 @@ const summaryServer = createHttpServer(async (req, res) => {
   summaryScreens.push(screen);
   const respond = () => {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ category: 'review',
-      summary: 'Formatted completion.', ask: screen, stage: 'review' }) } }] }));
+    const result = screen.includes('I recommend') || screen.includes('Approve this change?')
+      ? { category: 'decision', summary: 'The agent asks for permission.', ask: 'Approve this change?', stage: 'awaiting_approval' }
+      : { category: 'review', summary: 'Formatted completion.', ask: screen, stage: 'review' };
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
   };
   if (screen.includes('Formatting race fixture')) releaseSummary = respond;
   else respond();
@@ -202,12 +204,53 @@ try {
   assert.equal(store.getSession(codex).question, 'Original Codex completion.');
   await post('codex', { session: codex, event: 'prompt-submit' });
   assert.equal(store.getSession(codex).status, 'working');
+  store.updateSession(codex, { codex_uuid: native, stage: 'awaiting_approval' });
+  const complete = (turn_id, last_assistant_message) => post('codex', { session: codex, event: 'agent-turn-complete',
+    native_session_id: native, turn_id, sent_at: Date.now(), last_assistant_message });
+  const until = async predicate => {
+    for (let i = 0; i < 200; i++) {
+      if (predicate()) return;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail('Pending completion did not settle');
+  };
+  const recommendation = 'Deployment verified. Another session is blocked. I recommend restoring the original checkout.';
+  assert.equal((await complete('report', recommendation)).report, 'saved');
+  await until(() => store.getSession(codex).stage === 'review');
+  assert.ok(summaryScreens.includes(recommendation), 'summarize this exact completed reply even with no terminal');
+  assert.equal(attentionStore.getLatestAttentionReport(codex).text, recommendation);
+  assert.equal(store.getSession(codex).category, 'review');
+  assert.doesNotMatch(store.getSession(codex).question, /Approve|permission/);
+  assert.equal(store.decisionsFor(codex).at(-1).category, 'review');
+
+  releaseSummary = null;
+  await post('codex', { session: codex, event: 'prompt-submit' });
+  await complete('slow', 'Formatting race fixture. Approve this change?');
+  await until(() => !!releaseSummary);
+  const finishOld = releaseSummary;
+  await post('codex', { session: codex, event: 'prompt-submit' });
+  await complete('newer', 'The change is live.');
+  await until(() => store.getSession(codex).stage === 'review');
+  finishOld();
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(store.getSession(codex).category, 'review', 'old summaries cannot turn newer reviews back into decisions');
+
+  await post('codex', { session: codex, event: 'prompt-submit' });
+  await complete('actual-request', 'A separate change needs a choice. Approve this change?');
+  await until(() => store.getSession(codex).category === 'decision');
+  assert.equal(store.getSession(codex).question, 'Approve this change?');
+  const { classify, clearHookState } = await import('../src/detect_classify.js');
+  const idle = { session: store.getSession(codex), idleMs: 60000, snap: 'Finished.\n› Write tests for @filename' };
+  assert.equal(classify(idle).question, 'Approve this change?', 'empty hook cannot erase the request');
+  clearHookState(codex);
+  assert.equal(classify(idle).question, 'Approve this change?', 'idle terminal cannot overwrite the request');
+  assert.equal(classify({ ...idle, snap:'Working… Esc to interrupt' }).status, 'working');
   console.log(JSON.stringify({ handler: 'POST /api/hook/claude', source: 'scripts/aios-claude-hook.sh',
     nativeSession: native, backgroundTasksPreserved: captured.background_tasks.length,
     foregroundStop: 'working', idleWithBackground: 'working', helperStop: 'parent unchanged',
     permission: 'durable attention', finalReport: 'exact last_assistant_message', apiFailure: 'typed provider blocker',
     staleTranscriptRebind: 'rejected', repeatedStopAndIdle: 'no activity/attention',
-    permissionContext: 'tool + command', dismissalDuringFormatting: 'retained', codexHooks: 'unchanged' }));
+    permissionContext: 'tool + command', dismissalDuringFormatting: 'retained', codexHooks: 'native reply and current request only' }));
   cleanup();
   console.log('claude_hooks.test passed');
   process.exit(0);

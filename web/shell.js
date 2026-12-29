@@ -544,12 +544,16 @@ function renderSide() {
     const s = row.id === cur && storyProvider?.id === row.id && storyProvider.revision > (row.revision || 0)
       ? { ...row, ...storyProvider } : row;
     const indicator = railIndicator(s);
+    const request = ['decision', 'action'].includes(indicator.kind) ? cleanAttentionText(s.question || s.summary, 240) : '';
+    const detail = request ? indicator.label + '\n' + request : indicator.kind === 'review'
+      ? 'Ready for review · No reply needed' : indicator.detail;
+    const hint = ['decision', 'action', 'blocked', 'review'].includes(indicator.kind) ? '\n' + detail : '';
     return { key: s.id, html: `
     <a class="dk-sess${s.id === cur ? ' active' : ''}" href="session?id=${esc(s.id)}" data-dk-sess data-sid="${esc(s.id)}"
        ${s.id === cur ? 'aria-current="page"' : ''} ${pins.has(s.id) ? 'data-pinned' : ''}
        ${needsSessionAttention(s) ? `data-attention="${reportKind(s)}"` : ''} ${cleaning.has(s.id) ? 'data-cleaning' : ''}
-       title="${esc(railTitle(s))}${cleaning.has(s.id) ? ' · ' + cleaning.get(s.id) : ''}">
-      <span class="dk-sess-l1"><i class="dk-dot ${indicator.dot}" data-indicator="${esc(indicator.kind)}" role="img" aria-label="${esc(indicator.detail)}" title="${esc(indicator.detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool,s.toolLabel)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
+       title="${esc(railTitle(s) + (cleaning.has(s.id) ? ' · ' + cleaning.get(s.id) : '') + hint)}">
+      <span class="dk-sess-l1"><i class="dk-dot ${indicator.dot}" data-indicator="${esc(indicator.kind)}" role="img" aria-label="${esc(detail)}" title="${esc(detail)}"></i><b>${esc(railTitle(s))}</b>${agentChip(s.tool,s.toolLabel)}<span class="dk-sess-age">${fmtAgo(s.last_activity)}</span></span>
       <span class="dk-sess-l2">${s.project ? `<span class="dk-sess-proj" title="${esc(s.project)}">${esc(s.project)}</span>` : ''}${resourceLineHtml()}</span>
     </a>` };
   };

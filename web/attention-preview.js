@@ -106,13 +106,13 @@ function isOperatorAsk(value) {
 }
 
 function actionFromReport(report, category) {
+  if (category !== 'decision' && category !== 'action') return { text: 'Review the result. Reply with changes, or dismiss it if you’re satisfied.', source: 'default' };
   const ready = report.match(/\bready to ([^.;]+?)\s+(?:but|and)\s+needs?\s+(?:(?:the\s+)?operator(?:'s)?|your)?\s*approval\b/i);
   if (ready?.[1]) return { text: `Approve this next step: ${ready[1].trim()}. Or reply with changes.`, source: 'report' };
   const approval = report.match(/\bneeds?\s+(?:(?:the\s+)?operator(?:'s)?|your)\s+approval\s+to\s+([^.;]+)/i);
   if (approval?.[1]) return { text: `Approve this next step: ${approval[1].trim()}. Or reply with changes.`, source: 'report' };
   if (category === 'decision') return { text: 'Reply with the decision the agent needs to continue.', source: 'default' };
-  if (category === 'action') return { text: 'Reply with the missing information or instruction so work can continue.', source: 'default' };
-  return { text: 'Review the result. Reply with changes, or dismiss it if you’re satisfied.', source: 'default' };
+  return { text: 'Reply with the missing information or instruction so work can continue.', source: 'default' };
 }
 
 export function attentionCopy({
@@ -151,7 +151,7 @@ export function attentionCopy({
     happened = update && !sameAttentionMessage(ask, update) ? update : defaultHappened(category);
     action = ask;
     actionSource = 'question';
-  } else if (ask && update && !askIsChrome && !sameAttentionMessage(ask, update) && isOperatorAsk(ask)) {
+  } else if (category !== 'review' && ask && update && !askIsChrome && !sameAttentionMessage(ask, update) && isOperatorAsk(ask)) {
     happened = update;
     action = ask;
     actionSource = 'question';

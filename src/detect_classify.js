@@ -326,8 +326,13 @@ function autoConfirmKeys(text, autonomy, claude) {
 
 export function classify({ session, snap, idleMs, authGraceUntil, claudeActivity }) {
   const hs = hookState.get(session.id);
+  // A completion hook has no question of its own. Keep the actual sentence from
+  // the completed reply through an empty hook and later idle composer polls.
+  const codexAsk = session.tool === 'codex' && session.status === 'waiting' && session.status_reason === 'hook'
+    && ['decision', 'action'].includes(session.category) ? session.question : null;
   // Preserve Codex/other CLI hook precedence; Claude has separate foreground/background semantics.
-  if (session.tool !== 'claude' && hs && Date.now() - hs.ts < HOOK_TTL_MS) return { status: hs.status, question: hs.question };
+  if (session.tool !== 'claude' && hs && Date.now() - hs.ts < HOOK_TTL_MS)
+    return { status: hs.status, question: hs.question || (hs.status === 'waiting' ? codexAsk : null) };
   const text = stripAnsi(snap || '');
   const frame = session.tool === 'claude' ? claudeTerminalFrame(text) : null;
   const tailLines = meaningfulTail(frame?.body ?? text, 16);
@@ -410,6 +415,7 @@ export function classify({ session, snap, idleMs, authGraceUntil, claudeActivity
   if (!frame && BACKGROUND_RX.test(tailStr) && !(idleMs > BG_HOLD_MS)) return { status: 'working', question: null };
 
   // 4) quiet for a while -> waiting
+  if (idleMs > IDLE_WAIT_MS && codexAsk && !terminalQuestionPrompt(text)) return { status: 'waiting', question: codexAsk };
   if (idleMs > IDLE_WAIT_MS) return { status: 'waiting', question:
     (claudeActivity?.phase === 'waiting' && claudeActivity?.report?.ts === claudeActivity?.lastAt ? claudeActivity.report.text : '')
     || questionFrom(text, session.tool === 'claude') };

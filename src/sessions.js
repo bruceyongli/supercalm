@@ -35,7 +35,7 @@ import { route, json, readJson } from './server.js';
 import { markTyping } from './operator_presence.js';
 import { CLAUDE_SURVEY_RX, askSubmitStepPending, terminalQuestionPrompt, trustConfirmKeys, clearHookState } from './detect_classify.js';
 import { getClaudeLifecycle, clearClaudeAttention, clearClaudeLifecycle, claudeTerminalFrame, claudeBackgroundWork } from './claude_lifecycle.js';
-import { summarize } from './summarize.js';
+import { summarize, completionText, completionAttention } from './summarize.js';
 import { resolveClaudeEnv } from './authmode.js';
 import { assertAgyCliLoggedIn } from './auth/agy_cli.js';
 import { ensureAgyStatuslineHook } from './agy_statusline.js';
@@ -2916,7 +2916,7 @@ async function pollOnce() {
       providerIssue,
       forceAttention: !restoring && (!!claudeActivity?.newReport || newClaudeQuestion) && status === 'waiting',
       promptId: s.tool === 'claude' ? getClaudeLifecycle(s.id)?.attention_id || (claudeQuestion ? entry.claudeQuestionKey : '') : '',
-      claudeSource: !claudeQuestion && claudeActivity?.phase === 'waiting' && claudeActivity?.report?.ts === claudeActivity?.lastAt
+      completion: !claudeQuestion && claudeActivity?.phase === 'waiting' && claudeActivity?.report?.ts === claudeActivity?.lastAt
         ? claudeActivity.report.text : undefined,
     });
   }
@@ -2926,7 +2926,7 @@ const _claudeLastInput = store.db.prepare("SELECT COALESCE(MAX(id),0) id FROM me
 const _claudeNativeSubmit = store.db.prepare(`SELECT id FROM events WHERE session_id=? AND type='hook'
   AND json_valid(payload) AND json_extract(payload,'$.event')='UserPromptSubmit'
   AND (json_extract(payload,'$.native_session_id')=? OR COALESCE(json_extract(payload,'$.native_session_id'),'')='') ORDER BY id DESC LIMIT 1`);
-function applyStatus(s, status, question, activityBump, { source = 'poll', extra = {}, forceAttention = false, claudeSource, promptId = '', providerIssue } = {}) {
+function applyStatus(s, status, question, activityBump, { source = 'poll', extra = {}, forceAttention = false, completion, promptId = '', providerIssue } = {}) {
   const priorIssue = readProviderIssue(s.provider_issue);
   const issue = providerIssue === undefined ? (status === 'waiting' ? priorIssue : null) : readProviderIssue(providerIssue);
   const encodedIssue = issue ? JSON.stringify(issue) : null;
@@ -2940,7 +2940,7 @@ function applyStatus(s, status, question, activityBump, { source = 'poll', extra
   if (s.tool === 'claude' && status === 'waiting') {
     const turnKey = _claudeNativeSubmit.get(s.id, claudeResumeId(s.claude_transcript) || '')?.id
       || reg.get(s.id)?.claudeActivity?.turnKey || '';
-    claudeKey = claudeAttentionKey(s, claudeSource || question || s.summary || '', _claudeLastInput.get(s.id).id, promptId, turnKey);
+    claudeKey = claudeAttentionKey(s, completion || question || s.summary || '', _claudeLastInput.get(s.id).id, promptId, turnKey);
     try { duplicateSource = JSON.parse(_claudeAttentionSource.get(s.id)?.payload || '{}').key === claudeKey; } catch {}
     if (duplicateSource && s.status === 'waiting') {
       question = s.question; // keep the curated wording, not another raw-screen/summary round trip
@@ -2963,14 +2963,17 @@ function applyStatus(s, status, question, activityBump, { source = 'poll', extra
   // describes how the thread began—not what just finished. Never reopen a reused session with that old
   // title (which Voice would then narrate as today's update) when runSummary captured no reliable facts.
   const firstAttentionFallback = freshAttention && !getLatestAttentionReport(s.id) ? s.title : '';
-  const attentionSeed = String(question || s.summary || firstAttentionFallback || 'The session is waiting, but no reliable new report was captured. Open Story or Terminal to review it.')
+  const finalText = freshAttention && completion && !blocked && !promptId ? completionText(completion) : '';
+  const attentionSeed = String(finalText || question || s.summary || firstAttentionFallback || 'The session is waiting, but no reliable new report was captured. Open Story or Terminal to review it.')
     .replace(/\s+/g, ' ').trim().slice(0, 220);
   // The lifecycle hook is authoritative and immediate; the model-curated summary is asynchronous.
   // Give a fresh waiting episode a safe visible projection now so a slow/failed summary can never make
   // the completed report disappear from Needs You.
   if (freshAttention) {
-    if (!wasWaiting || !s.category) patch.category = 'review';
-    if (!wasWaiting || !s.summary) patch.summary = attentionSeed;
+    const replace = !wasWaiting || (finalText && !duplicateSource);
+    if (replace) patch.stage = null;
+    if (replace || !s.category) patch.category = 'review';
+    if (replace || !s.summary) patch.summary = attentionSeed;
   }
   if (wasWaiting && !nowWaiting) {
     patch.summary = null; // leaving waiting -> drop the stale summary/category
@@ -3026,7 +3029,7 @@ function applyStatus(s, status, question, activityBump, { source = 'poll', extra
   });
   if (report?.created) {
     if (blocked) bus.emit('waiting', { session: s.id, summary: providerIssueMessage(issue), category: 'action' });
-    else runSummary(s.id, s.tool === 'claude' ? { ...report, sourceText: claudeSource || question } : report); // async refinement; the visible fallback is already durable
+    else runSummary(s.id, { ...report, finalText, sourceText: s.tool === 'claude' ? question : null });
   }
   bus.emit('changed');
   return { updated, report };
@@ -3035,13 +3038,13 @@ function applyStatus(s, status, question, activityBump, { source = 'poll', extra
 // Lifecycle hooks and terminal polling must enter the exact same attention transition. The old hook
 // path wrote status='waiting' directly, so polling saw no transition and never created the unread
 // report that powers Needs You.
-export function noteAgentStatus(sid, status, question = null, { source = 'hook', extra = {}, activityBump = true, forceAttention = false, promptId = '', providerIssue = null } = {}) {
+export function noteAgentStatus(sid, status, question = null, { source = 'hook', extra = {}, activityBump = true, forceAttention = false, completion, promptId = '', providerIssue = null } = {}) {
   const session = store.getSession(sid);
   if (storageMaintenanceFor(sid)) return session;
   if (!session || session.status === 'exited') return session;
   if (activityBump) { const entry = reg.get(sid); if (entry) delete entry.restoredWaitingSince; }
   const nextQuestion = status === 'waiting' && question == null ? session.question : question;
-  const result = applyStatus(session, status, nextQuestion, activityBump, { source, extra, forceAttention, claudeSource: question, promptId, providerIssue });
+  const result = applyStatus(session, status, nextQuestion, activityBump, { source, extra, forceAttention, completion, promptId, providerIssue });
   if (session.tool === 'claude' && result?.updated?.last_activity > session.last_activity) {
     const entry = reg.get(sid);
     if (entry) entry.lastChange = now();
@@ -3092,33 +3095,32 @@ export function noteReply(sid) {
 async function runSummary(sid, report = null) {
   let snap = '';
   try {
-    const session = store.getSession(sid);
-    snap = session?.tool === 'claude' && report?.sourceText ? report.sourceText : await snapshot(sid);
+    snap = report?.finalText || report?.sourceText || await snapshot(sid);
   } catch {}
   let result = null;
   try {
-    result = await summarize(snap);
+    result = await summarize(snap, { completion: !!report?.finalText });
   } catch (e) {
     console.error('[aios] summarize failed:', e.message);
   }
   const cur = store.getSession(sid);
   if (!cur || cur.status !== 'waiting') return; // moved on while summarizing
   if (readProviderIssue(cur.provider_issue)) return; // a late summary cannot replace a concrete provider blocker
-  if (cur.tool === 'claude' && report?.message?.id && getLatestAttentionReport(sid)?.id !== report.message.id) return;
+  if (report?.message?.id && getLatestAttentionReport(sid)?.id !== report.message.id) return;
   const structured = storedQuestion(cur);
   if (structured?.mode === 'async' && !structured.answered) return; // authoritative question beats screen summaries
+  if (report?.finalText) result = completionAttention(report.finalText, result);
   const summary = (result?.summary || cur.question || cur.title || 'Waiting for your input').replace(/\s+/g, ' ').slice(0, 220);
   const claudeState = cur.tool === 'claude' ? getClaudeLifecycle(sid) : null;
   const category = claudeState?.failure ? 'action' : claudeState?.attention ? 'decision' : result?.category || 'review';
   const stage = result?.stage || null; // semantic lifecycle stage for the Supervisor's stand-down gate
   // Persist the curated ask at the transition. List endpoints can now remain DB-only instead of
   // reparsing a growing transcript every time a browser wants a status row.
-  const curatedQuestion = String(result?.ask || cur.question || summary).replace(/\s+/g, ' ').trim().slice(0, 2000);
+  const curatedQuestion = String(result?.ask || (report?.finalText ? summary : cur.question) || summary).replace(/\s+/g, ' ').trim().slice(0, 2000);
   const updated = store.updateSession(sid, { summary, category, stage, question: curatedQuestion || null });
   // A user can dismiss while the LLM is still formatting the report. Refinement must not undo that
   // durable choice or notify again; only a new source episode is allowed to clear it synchronously.
-  const isNewAttention = category !== 'working' && !!report?.created && !(cur.tool === 'claude' && getAttentionDismissal(sid));
-  if (isNewAttention) clearAttentionDismissal(sid);
+  const isNewAttention = category !== 'working' && !!report?.created && !getAttentionDismissal(sid);
   if (category === 'working' && report?.created && report?.message?.id) {
     markAttentionReportRead(report.message.id);
   }
