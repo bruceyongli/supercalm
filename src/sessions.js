@@ -3116,7 +3116,7 @@ async function runSummary(sid, report = null) {
   const stage = result?.stage || null; // semantic lifecycle stage for the Supervisor's stand-down gate
   // Persist the curated ask at the transition. List endpoints can now remain DB-only instead of
   // reparsing a growing transcript every time a browser wants a status row.
-  const curatedQuestion = String(result?.ask || (report?.finalText ? summary : cur.question) || summary).replace(/\s+/g, ' ').trim().slice(0, 2000);
+  const curatedQuestion = String(result?.ask || report?.finalText || cur.question || summary).replace(/\s+/g, ' ').trim().slice(0, 2000);
   const updated = store.updateSession(sid, { summary, category, stage, question: curatedQuestion || null });
   // A user can dismiss while the LLM is still formatting the report. Refinement must not undo that
   // durable choice or notify again; only a new source episode is allowed to clear it synchronously.

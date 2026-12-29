@@ -169,11 +169,20 @@ try {
   await hook('Stop', { background_tasks: [], session_crons: [], last_assistant_message: 'Formatting race fixture: the actual requested work is complete.' });
   const formattingReport = attentionStore.getLatestAttentionReport(id);
   attentionStore.dismissAttention(id, formattingReport.id);
-  for (let i = 0; !releaseSummary && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  const until = async predicate => {
+    for (let i = 0; i < 200; i++) {
+      if (predicate()) return;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail('Pending completion did not settle');
+  };
+  await until(() => !!releaseSummary);
   assert.ok(releaseSummary, 'completion reached the actual summary HTTP request with grounded source');
   assert.ok(summaryScreens.some(screen => screen === 'Formatting race fixture: the actual requested work is complete.'));
   releaseSummary();
-  await new Promise(resolve => setTimeout(resolve, 80));
+  await until(() => store.getSession(id).summary === 'Formatted completion.');
+  assert.equal(store.getSession(id).question, 'Formatting race fixture: the actual requested work is complete.',
+    'a formatted review must preserve the native reply as the source');
   assert.equal(attentionStore.getAttentionDismissal(id).report_id, formattingReport.id,
     'late LLM formatting does not undo an operator dismissal');
   assert.equal(attentionStore.attentionUnreadCount(id), 0);
@@ -207,13 +216,6 @@ try {
   store.updateSession(codex, { codex_uuid: native, stage: 'awaiting_approval' });
   const complete = (turn_id, last_assistant_message) => post('codex', { session: codex, event: 'agent-turn-complete',
     native_session_id: native, turn_id, sent_at: Date.now(), last_assistant_message });
-  const until = async predicate => {
-    for (let i = 0; i < 200; i++) {
-      if (predicate()) return;
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    assert.fail('Pending completion did not settle');
-  };
   const recommendation = 'Deployment verified. Another session is blocked. I recommend restoring the original checkout.';
   assert.equal((await complete('report', recommendation)).report, 'saved');
   await until(() => store.getSession(codex).stage === 'review');
