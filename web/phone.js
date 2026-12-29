@@ -70,7 +70,8 @@ function chipColor(tool) { return tool === 'claude' ? 'var(--chip-claude)' : 'va
 function toast(t) {
   S.toast = t;
   clearTimeout(S.toastTimer);
-  S.toastTimer = setTimeout(() => { S.toast = ''; render(); }, 2300);
+  // Do not replace a pressed card or a focused answer field when a notice expires.
+  S.toastTimer = setTimeout(() => { S.toast = ''; $(':scope > .toast')?.remove(); }, 2300);
   render();
 }
 function hhmm(ts) { const d = new Date(Number(ts)); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }

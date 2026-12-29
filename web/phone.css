@@ -316,7 +316,8 @@ a { color: var(--blue); text-decoration: none; }
 .toast {
   position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(var(--sab) + 116px); z-index: 60;
   background: #161d27; border: 1px solid #2a3442; color: var(--tx); font-size: 12px; padding: 10px 16px;
-  border-radius: 999px; box-shadow: 0 8px 24px rgba(0,0,0,.5); animation: scUp .2s ease; white-space: nowrap;
+  border-radius: 999px; box-shadow: 0 8px 24px rgba(0,0,0,.5); animation: scFade .2s ease; white-space: nowrap;
+  pointer-events: none;
   max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
 }
 

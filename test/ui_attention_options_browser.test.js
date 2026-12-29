@@ -417,6 +417,8 @@ try {
   // Headers can arrive while the old cards are still mounted. The refresh
   // toast is rendered with the new list and its click handlers.
   await phone.locator('.toast').filter({ hasText: 'Needs you refreshed' }).waitFor();
+  assert.equal(await phone.locator('.toast').evaluate(el => getComputedStyle(el).pointerEvents), 'none',
+    'a refresh notice overlapping a question must not intercept the tap');
   await phone.locator('#refresh-needs:enabled').waitFor();
   assert.equal(homeRequests, phoneRequestsBeforeRefresh + 1, 'phone Refresh fetches the authoritative Needs-you projection');
   assert.equal(await phone.locator('.needcard[data-open="s_opt"] .needq').count(), 2, 'phone Needs you renders the complete option prompt');
@@ -426,7 +428,15 @@ try {
   ]);
   assert.ok(cardBox && actionsBox && actionsBox.x >= cardBox.x && actionsBox.x + actionsBox.width <= cardBox.x + cardBox.width,
     'phone option-card actions stay inside the card');
-  await restoredPhoneCard.locator('.needrequest').click();
+  // On a narrow phone the toast can cover this title. Keep a real press
+  // across its expiry to verify that both ends reach the same card.
+  const restoredTitle = restoredPhoneCard.locator('.needrequest');
+  await restoredTitle.hover();
+  const pressed = await restoredTitle.elementHandle();
+  await phone.mouse.down();
+  await phone.locator('.toast').waitFor({ state: 'hidden' });
+  assert.equal(await pressed.evaluate(el => el.isConnected), true, 'toast expiry preserves the pressed card');
+  await phone.mouse.up();
   await phone.waitForFunction(() => location.pathname === '/aios/session' && new URLSearchParams(location.search).get('from') === 'phone');
   assert.equal(new URL(phone.url()).pathname, '/aios/session', 'a phone card opens the canonical session route');
   await phone.locator('[data-mode="story"]').waitFor();
