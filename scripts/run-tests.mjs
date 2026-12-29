@@ -11,6 +11,8 @@ import { availableParallelism, tmpdir, loadavg, freemem } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { worktreeDbVerdict } from '../src/db_guard.js';
+import { sampleHostResources } from '../src/resource_usage.js';
+import { defaultTestWorkers } from './test-workers.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -41,7 +43,8 @@ if (!files.length) { console.error('run-tests: no test files found'); process.ex
 const t0 = Date.now();
 // Sharing the host with live agents: do not fan out four browser/Node suites on an overloaded host.
 // An explicit operator/CI worker setting still wins. This is conservative admission, not a hard quota.
-const defaultJobs = loadavg()[0] >= availableParallelism() || freemem() < 1024 ** 3 ? 1 : Math.min(4, availableParallelism());
+const macPressure = process.platform === 'darwin' ? (await sampleHostResources()).memory_pressure : undefined;
+const defaultJobs = defaultTestWorkers({ cores: availableParallelism(), load: loadavg()[0], free: freemem(), macPressure });
 const requestedJobs = Number(process.env.AIOS_TEST_JOBS || defaultJobs);
 const jobs = Math.max(1, Math.min(files.length, Number.isFinite(requestedJobs) ? Math.floor(requestedJobs) : 1));
 const active = new Set();

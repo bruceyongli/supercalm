@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { defaultTestWorkers } from '../scripts/test-workers.mjs';
 import { memoryBytes, parseProcesses, parseFootprints, parseMacMemory, hostLevel,
   createHostSampler, accountResources, createResourceInventory, assertResourceHeadroom } from '../src/resource_usage.js';
 
@@ -14,6 +15,15 @@ assert.doesNotThrow(() => assertResourceHeadroom({ memory_pressure: 'normal', fr
 assert.doesNotThrow(() => assertResourceHeadroom({ memory_pressure: 'unknown' }));
 assert.throws(() => assertResourceHeadroom({ memory_pressure: 'critical' }), e => e.code === 'host-memory-critical' && e.status === 503);
 assert.equal(hostLevel({ memory_pressure: 'normal', cores: 8, load_average: [68], cpu_busy_percent: 99 }), 'warning');
+
+const cached = { cores: 8, load: 3, free: 600 * 1024 ** 2, macPressure: 'normal' };
+assert.equal(defaultTestWorkers(cached), 2);
+assert.equal(defaultTestWorkers({ ...cached, load: 8 }), 1);
+assert.equal(defaultTestWorkers({ ...cached, cores: 1, load: 0 }), 1);
+for (const macPressure of [undefined, 'unknown', 'warning', 'critical'])
+  assert.equal(defaultTestWorkers({ ...cached, macPressure }), 1);
+assert.equal(defaultTestWorkers({ ...cached, free: 2 ** 31, macPressure: 'warning' }), 1);
+assert.equal(defaultTestWorkers({ ...cached, free: 2 ** 31 }), 4);
 
 let time = 1000, calls = 0, release;
 const cpu = () => [{ times: { idle: time, user: time, sys: time } }];
