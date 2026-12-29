@@ -2,7 +2,7 @@
 // unavailable for the retry and both subsequent launches. No real coding CLI.
 import assert from 'node:assert/strict';
 import { mkdtemp,mkdir,realpath,readFile,writeFile,rename,rm,lstat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile,spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -21,7 +21,10 @@ const json=async(port,path,body,workerAuth=false)=>{
 };
 const port=async()=>{const s=createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const n=s.address().port;await new Promise(r=>s.close(r));return n;};
 const spawnServer=async(n,values)=>{
+  // The hosts in this test simulate a Codex launch. A real Antigravity probe
+  // can outlive its server and recreate .gemini during fixture teardown.
   let log='';const child=spawn(process.execPath,['src/server.js'],{env:{...process.env,AIOS_HOST:'127.0.0.1',AIOS_PORT:String(n),
+    HOME:dir,PATH:[dirname(process.execPath),'/usr/bin','/bin','/usr/sbin','/sbin'].join(':'),AIOS_AGY_BIN:'/usr/bin/false',
     AIOS_TMUX:join(dir,'tmux'),AIOS_ENV_FILE:join(dir,'no-env'),AIOS_AUTO_PUBLISH:'0',AIOS_RELEASE_MONITOR:'0',...values},stdio:['ignore','pipe','pipe']});
   children.push(child);servers.set(n,child);child.stdout.on('data',b=>log=(log+b).slice(-1800));child.stderr.on('data',b=>log=(log+b).slice(-1800));
   for(let i=0;i<300;i++){if(child.exitCode!=null)throw Error('Fixture server exited: '+log);try{if((await fetch('http://127.0.0.1:'+n+'/readyz')).ok)return;}catch{}await wait(100);}
@@ -113,5 +116,5 @@ try {
 } finally {
   for(const child of children)if(child.exitCode==null)child.kill('SIGTERM');
   await Promise.all(children.map(c=>c.exitCode!=null||c.signalCode?null:new Promise(r=>c.once('exit',r))));
-  db?.close();wd?.close();await rm(dir,{recursive:true,force:true});
+  db?.close();wd?.close();await rm(dir,{recursive:true,force:true,maxRetries:4,retryDelay:100});
 }
