@@ -1,7 +1,7 @@
 // Story view (design handoff phase 1) — plain-language rendering of the session log, toggled
 // against the raw terminal. DOM contract + exact tokens from the handoff's spec.tokens.json;
 // verify_story_view.mjs asserts them. Events come from GET api/session/:id/story (src/story.js).
-import { api, createPreview, mediaPager, renderMarkdown, renderLinkedText } from './common.js';
+import { api, createPreview, mediaPager, randomClientId, renderMarkdown, renderLinkedText } from './common.js';
 import { markdownChartValues, markdownCodeHtml } from './markdown-inline.js';
 import { localFilePath, isFileReference, sessionFileLink, sessionFileHref } from './file-reference.js';
 import { unlockAudio, textForTts, newPlayback } from './tts-player.js';
@@ -96,7 +96,7 @@ function reconcileEchoes() {
 }
 // Called by session.js AT the send click (before the POST resolves) — the instant-echo entry
 // point. Returns the echo handle so a failed send (409 stopped / error) can cancel the ghost.
-export function noteComposerSend(text, { sessionId = sid, clientMessageId = null, attachments = [], previews } = {}) {
+export function noteComposerSend(text, { sessionId = sid, clientMessageId = null, attachments = [], previews, replyAnswers, replyToAskId } = {}) {
   if (!sid || sessionId !== sid || !panelEl?.isConnected || (!normText(text) && !attachments.length)) return null;
   const prior = clientMessageId && sendEchoes.find(e => e.clientMessageId === clientMessageId);
   if (prior) { prior.delivery = null; render(); storyToLatest(); return prior; }
@@ -105,7 +105,7 @@ export function noteComposerSend(text, { sessionId = sid, clientMessageId = null
     .filter(name => /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?|ico)$/i.test(name)).slice(0, 8);
   const echo = { ts: Date.now(), text: text || 'Please review the attached files/images.', state: 'pending', sessionId, generation: storyGeneration,
     images, attachments: attachments.map(({ name, path }) => ({ name, path })),
-    clientMessageId, priorKeys: new Set(events.filter(ev => ev.kind === 'you').map(evKey)) };
+    clientMessageId, replyAnswers, replyToAskId, priorKeys: new Set(events.filter(ev => ev.kind === 'you').map(evKey)) };
   sendEchoes.push(echo);
   if (sendEchoes.length > 20) sendEchoes = sendEchoes.slice(-20);
   render(previews);
@@ -294,7 +294,8 @@ function storyToLatest() {
 // v13: durable accepted-input identities replace page-local queue echoes.
 // v14: Codex input identities/floor and native compaction provenance; discard leaked handoffs.
 // v15: discard automatic Codex goal instructions cached as operator messages.
-export const STORY_CACHE_KEY = (id) => `aios_story15_${id}`;
+// v16: answers include the original question and its call identity.
+export const STORY_CACHE_KEY = (id) => `aios_story16_${id}`;
 const STORY_CACHE_MAX = 220_000; // ~200 KB serialized cap per entry
 function readStoryCache(id) {
   try { const cached = JSON.parse(sessionStorage.getItem(STORY_CACHE_KEY(id))); return cached?.sessionId === id ? cached : null; }
@@ -713,7 +714,7 @@ function messageButton(action, label) {
 function messageTools(ev, state) {
   const text = ev.body || ev.text;
   // Fallback rows may be shortened display previews, not the original prompt.
-  const canResend = ev.kind === 'you' && !ev.indent && !ev._echo && (feedSource ? ev.resend === true : storySource === 'transcript')
+  const canResend = ev.kind === 'you' && !ev.replyAnswers?.length && !ev.indent && !ev._echo && (feedSource ? ev.resend === true : storySource === 'transcript')
     && (!state || state === 'read') && !ev.chips?.includes('attachments')
     && (text || ev.attachments?.length)
     && (!ev.images?.length || ev.images.every(name => ev.attachments?.some(file => file.path.split('/').at(-1) === name)));
@@ -728,7 +729,9 @@ function messageTools(ev, state) {
 
 function plainMessage(body) {
   const copy = body.cloneNode(true);
+  copy.querySelectorAll('.story-answer-edit').forEach(el => el.remove());
   for (const line of copy.querySelectorAll('.story-reply-line')) line.after('\n');
+  for (const prompt of copy.querySelectorAll('.story-reply-question')) prompt.after('\n');
   for (const index of copy.querySelectorAll('.story-question-number')) index.after('. ');
   copy.querySelectorAll('.story-code-head,.story-chart,.story-table-head,.story-video-preview,.story-imgs,.story-chips,.story-sendstate').forEach(el => el.remove());
   for (const input of copy.querySelectorAll('input[type="checkbox"]')) input.replaceWith(input.checked ? '[x]' : '[ ]');
@@ -854,6 +857,8 @@ function bindStoryActions(panel, sessionId, signal) {
     }
     const detail = target.closest('[data-report-action]');
     if (detail) { toggleReportDetail(row, detail); return; }
+    const change = target.closest('[data-change-answer]');
+    if (change) { editAnswer(row, change); return; }
     const button = target.closest('[data-story-action]');
     if (!button) {
       if (row && !selection && !target.closest('button,a,summary,input,video,select,textarea,[tabindex]:not([data-story-key])')) row.focus({ preventScroll: true });
@@ -866,7 +871,7 @@ function bindStoryActions(panel, sessionId, signal) {
     const text = selected?.text || ev.body || ev.text || '';
     const action = button.dataset.storyAction;
     if (action === 'copy' || action === 'markdown') {
-      const plain = !selected && action === 'copy' && (['report', 'note'].includes(ev.kind) || source.querySelector('.story-quoted'));
+      const plain = !selected && action === 'copy' && (ev.replyAnswers?.length || ['report', 'note'].includes(ev.kind) || source.querySelector('.story-quoted'));
       void copyStoryText(button, plain ? plainMessage(source.querySelector('.story-body')) : selected && action === 'markdown' ? selected.markdown : text);
     } else {
       const detail = { sessionId, action, text, author: ev.kind === 'you' && !ev.indent ? 'You' : (ev.author || ev._author || panel.dataset.agent || 'Agent'),
@@ -1011,6 +1016,92 @@ function operatorText(text, linkHref) {
   return `<blockquote class="story-quoted">${storyIcon('quote')}<span><strong>${esc(quoted[1])}</strong> ${esc(excerpt)}</span></blockquote>${renderLinkedText(quoted[3], { linkHref })}`;
 }
 
+function answerNumber(answers, index) {
+  return Number(answers[index].number) || (answers.length > 1 ? index + 1 : 0);
+}
+
+function answerHtml(ev, linkHref) {
+  return ev.replyAnswers.map(({ question, answer, updated }, index) => {
+    const n = answerNumber(ev.replyAnswers, index);
+    const label = n ? `Change answer ${n}` : 'Change answer';
+    const edit = question && !ev.indent && !feedSource
+      ? `<button type="button" data-change-answer="${index}" aria-label="${label}" title="${label}">${storyIcon('sketch', 15)}</button>` : '';
+    return `<div class="story-reply-line">${n ? `<span class="story-question-number">${n}</span>` : ''}` +
+      (question ? `<span class="story-reply-question">${updated ? '<strong>Updated</strong> ' : ''}${esc(question)}</span>` : '') +
+      `${edit}<span class="story-reply-answer">${operatorText(answer, linkHref)}</span></div>`;
+  }).join('');
+}
+
+// Edit one answer in place. The original /answers receipt is immutable, and
+// neither the session composer's draft nor its attachments belong to this send.
+function editAnswer(row, button) {
+  const ev = row?._storyEvent, index = Number(button.dataset.changeAnswer);
+  const pair = ev?.replyAnswers?.[index];
+  if (!pair?.question || button.hidden) return;
+  const number = answerNumber(ev.replyAnswers, index);
+  const line = button.closest('.story-reply-line');
+  const original = line.querySelector('.story-reply-answer');
+  const form = document.createElement('form');
+  form.className = 'story-fields story-answer-edit';
+  form.innerHTML = `<textarea rows="2" maxlength="4000" aria-label="Revised answer"></textarea>
+    <div class="story-answer-submit"><button type="button">Cancel</button><button type="submit" disabled>Send update</button></div>
+    <div role="alert" hidden></div>`;
+  const field = form.querySelector('textarea'), error = form.querySelector('[role=alert]');
+  const [cancel, send] = form.querySelectorAll('button');
+  const sessionId = sid, generation = storyGeneration;
+  const current = () => sid === sessionId && storyGeneration === generation;
+  let attempt;
+  field.value = pair.answer;
+  field.oninput = () => {
+    send.disabled = !field.value.trim() || field.value.trim() === pair.answer;
+    error.hidden = true;
+  };
+  const close = () => {
+    form.remove();
+    original.hidden = button.hidden = false;
+    button.focus({ preventScroll: true });
+  };
+  cancel.onclick = close;
+  form.onkeydown = e => {
+    if (e.key === 'Escape' && !e.isComposing && !cancel.disabled) { e.preventDefault(); close(); }
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!current() || send.disabled) return;
+    const answer = field.value.trim();
+    const text = `> **Question${number ? ' ' + number : ''}**\n> ${pair.question.replace(/\r?\n/g, '\n> ')}\n\nUpdated answer: ${answer}`;
+    if (attempt?.text !== text) attempt = { text, clientMessageId: 'question-update-' + randomClientId(),
+      prior: new Set(events.filter(e => e.kind === 'you').map(evKey)) };
+    const { clientMessageId } = attempt;
+    send.disabled = cancel.disabled = field.readOnly = true;
+    send.textContent = 'Sending…';
+    error.hidden = true;
+    try {
+      const receipt = await api(`api/session/${encodeURIComponent(sessionId)}/input`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(65000),
+        body: JSON.stringify({ text, source: 'text', client_message_id: clientMessageId }),
+      });
+      if (!current()) return;
+      if (!receipt.ok) throw new Error('Delivery was not confirmed. Try again.');
+      close();
+      showAnswerReceipt({ ...receipt, clientMessageId, text, replyAnswers: [
+        { question: pair.question, answer, updated: true, ...(number ? { number } : {}) },
+      ] }, e => !attempt.prior.has(evKey(e)));
+    } catch (err) {
+      if (!current()) return;
+      error.textContent = err.message || 'Could not send the update. Try again.';
+      error.hidden = false;
+      send.textContent = 'Send update';
+      send.disabled = cancel.disabled = field.readOnly = false;
+    }
+  };
+  original.hidden = button.hidden = true;
+  line.append(form);
+  field.focus({ preventScroll: true });
+  field.select();
+  form.scrollIntoView({ block: 'nearest' });
+}
+
 const codexMark = '<svg aria-hidden="true" class="codexIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m10 2.5-6.5 4Q2 7.5 2 9v6q0 1.5 1.5 2.5l6.5 4q2 1 4 0l6.5-4Q22 16.5 22 15V9q0-1.5-1.5-2.5l-6.5-4q-2-1-4 0Z"/><path d="m7.2 9 3.2 3-3.2 3M13 15h4"/></svg>';
 
 // Ordinary files and versioned workspace artifacts share the same affordances.
@@ -1093,8 +1184,7 @@ function eventHtml(ev, i, previewVideo = false) {
     return fileHref(destination);
   };
   const linkedBody = ev.kind === 'you' && ev.replyAnswers?.length
-    ? ev.replyAnswers.map(({ answer }, index) => `<span class="story-reply-line">${ev.replyAnswers.length > 1
-      ? `<span class="story-question-number">${index + 1}</span>` : ''}<span>${operatorText(answer, linkHref)}</span></span>`).join('')
+    ? answerHtml(ev, linkHref)
     : rich ? renderMarkdown(bodyText, { linkHref })
     : ev.kind === 'you' ? operatorText(bodyText, linkHref) : renderLinkedText(bodyText, { linkHref });
   const exportLink = ev.kind === 'report' && ev.ts && bodyText
@@ -1178,13 +1268,45 @@ function renderWorking() {
   return `<div class="story-working" data-story-working><button type="button" data-story-terminal title="Open background terminal">${dots}<span class="story-working-verb">${esc(ls.verb || (working ? 'Working…' : 'Starting…'))}</span>${detail}${bg}${storyIcon('next',13)}</button>${interrupt}</div>`;
 }
 
-// The rendered feed = server events + still-pending composer echoes (as 'you' bubbles at their send
-// time — echoes are newest, so this rarely reorders anything). Read echoes vanish: the real
-// transcript event replaced them and carries the ✓ read chip via readMarks.
+// Blocking Codex and Claude menus can return structured results without a
+// native user turn. Prefer the matching input receipt, otherwise display the
+// tool's answers together. Never promote inferred, partial-text or cancelled results.
+function withToolReplies(source) {
+  const groups = new Map();
+  for (const e of source) {
+    if (e.kind !== 'ask' || !e.askId || e.indent || e.askMode === 'async') continue;
+    if (!groups.has(e.askId)) groups.set(e.askId, []);
+    groups.get(e.askId).push(e);
+  }
+  if (!groups.size) return source;
+  const replace = new Map();
+  for (const group of groups.values()) {
+    const answered = group.filter(q => q.answeredAt != null && q.answeredWith && q.body && !q.cancelled);
+    if (!answered.length) continue;
+    const replyAnswers = answered.map(q => ({ id: q.questionId, question: q.body, answer: q.answeredWith,
+      ...(group.length > 1 ? { number: q.questionIndex + 1 } : {}) }));
+    const body = replyAnswers.map(a => `${a.question}: ${a.answer}`).join('\n');
+    const ts = Math.max(...answered.map(q => q.answeredAt));
+    const matches = source.filter(e => e.kind === 'you' && !e.indent && !e.replyAnswers && !replace.has(e)
+      && e.ts >= group[0].ts && e.ts <= ts + 5000 && !e.attachments?.length && !e.images?.length &&
+      (normText(e.body) === normText(body) || (e.inputMessageId && answered.length === 1 && normText(e.body) === normText(answered[0].answeredWith))));
+    const receipt = matches.length === 1 ? matches[0] : null;
+    for (const q of answered) replace.set(q, null);
+    replace.set(receipt || answered[0], { ...(receipt || { kind: 'you', ts }), body, replyAnswers, replyToAskId: group[0].askId });
+  }
+  return source.map(e => replace.has(e) ? replace.get(e) : e).filter(Boolean);
+}
+
 function calmEvents(source) {
+  source = withToolReplies(source);
   const out = [];
+  // Hide the standalone ask only while its complete paired reply is visible.
+  // The matching call can be on a different history page.
+  const paired = new Set(source.filter(e => e.kind === 'you' && !e.indent && e.replyToAskId &&
+    e.replyAnswers?.length && e.replyAnswers.every(a => a.question)).map(e => e.replyToAskId));
   for (let i = 0; i < source.length; i++) {
     const original = source[i];
+    if (original.kind === 'ask' && original.askMode === 'async' && !original.indent && paired.has(original.askId)) continue;
     if (!showFull && original.kind === 'work' && !original.shot && !original.shotRef && !original.body && !original.text &&
         ['Worked in the terminal','Looked around the project history','Read through the code','Checked the database','Ran the project tooling'].includes(original.title)) {
       // The parser's filler isn't a message. Keep its actual commands in the activity disclosure.
@@ -1255,23 +1377,25 @@ function feedList() {
   const pending = sendEchoes.filter(e => e.state === 'pending');
   const stored = new Map(pending.filter(e => e.matchedKey).map(e => [e.matchedKey, e]));
   const pend = pending.filter(e => !e.matchedKey).map(e => ({ kind: 'you', ts: e.acceptedAt || e.ts, body: e.text,
-    clientMessageId: e.clientMessageId, replyAnswers: e.replyAnswers, images: e.images, attachments: e.attachments, _echo: true, _delivery: e.delivery }));
+    clientMessageId: e.clientMessageId, replyAnswers: e.replyAnswers, replyToAskId: e.replyToAskId,
+    images: e.images, attachments: e.attachments, _echo: true, _delivery: e.delivery }));
   const latest = events.findLast(ev => ev.kind !== 'gap' && ev.kind !== 'sys');
-  const base = calmEvents(withReportChecks(events).map(ev => {
+  const base = withReportChecks(events).map(ev => {
     const echo = stored.get(evKey(ev));
     if (!echo) return ev;
     // A fallback can contain a clipped text preview while the full input is in flight.
     return { ...ev, body: echo.text, clientMessageId: echo.clientMessageId || ev.clientMessageId,
+      replyAnswers: ev.replyAnswers || echo.replyAnswers, replyToAskId: ev.replyToAskId || echo.replyToAskId,
       images: echo.images.length ? echo.images : ev.images,
       attachments: echo.attachments.length ? echo.attachments : ev.attachments,
       _echo: true, _delivery: echo.delivery };
   }).filter(ev =>
-    !(liveProviderIssue && latest && evKey(ev) === evKey(latest) && !ev.indent && ev.providerIssue?.code === liveProviderIssue.code)));
+    !(liveProviderIssue && latest && evKey(ev) === evKey(latest) && !ev.indent && ev.providerIssue?.code === liveProviderIssue.code));
   const liveAsk = pendingQuestion ? [{
     kind: 'ask', title: 'Needs your answer', ts: pendingQuestion.ts,
     body: pendingQuestion.body, options: pendingQuestion.options || [], _livePending: true,
   }] : [];
-  return (pend.length || liveAsk.length) ? [...base, ...pend, ...liveAsk].sort((a, b) => (a.ts || 0) - (b.ts || 0)) : base;
+  return calmEvents((pend.length || liveAsk.length) ? [...base, ...pend, ...liveAsk].sort((a, b) => (a.ts || 0) - (b.ts || 0)) : base);
 }
 
 // Search the loaded, rendered events, without filtering rows out of the scroll anchor, loading
@@ -1790,6 +1914,18 @@ function wire() {
   }
 }
 
+function showAnswerReceipt(receipt, canMatch, replyToAskId) {
+  const { text, clientMessageId, replyAnswers } = receipt;
+  if (!text) return;
+  if (events.some(e => e.kind === 'you' && !e.indent && (e.clientMessageId === clientMessageId ||
+      (!e.clientMessageId && canMatch(e) && normText(e.body) === normText(text))))) {
+    storyToLatest();
+    return;
+  }
+  const echo = noteComposerSend(text, { clientMessageId, replyAnswers, replyToAskId });
+  confirmComposerSend(echo, receipt);
+}
+
 async function sendAsyncChoices(call) {
   if (asyncSending.has(call)) return;
   const group = questionGroup(call);
@@ -1808,12 +1944,7 @@ async function sendAsyncChoices(call) {
     if (!current()) return;
     asyncChoices.delete(call);
     for (const q of group) answeredAsks.set(askKey(q), true);
-    if (receipt.text && !events.some(e => e.kind === 'you' && (e.clientMessageId === receipt.clientMessageId ||
-      (e.ts >= group[0].ts && normText(e.body) === normText(receipt.text))))) {
-      const echo = noteComposerSend(receipt.text, { clientMessageId: receipt.clientMessageId });
-      if (echo) echo.replyAnswers = receipt.replyAnswers;
-      confirmComposerSend(echo, receipt);
-    }
+    showAnswerReceipt(receipt, e => e.ts >= group[0].ts, call);
   } catch (e) {
     if (current()) asyncErrors.set(call, e.message || String(e));
   } finally { if (current()) { asyncSending.delete(call); render(); } }

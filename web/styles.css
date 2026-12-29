@@ -3008,14 +3008,39 @@ body.map-expanded-open { overflow: hidden; }
 .story-answered { font-size: 13px; color: #a0a7b2; margin-top: 8px; }
 .story-question-label { color: #83ddc9; font-size: 13px; font-weight: 600; margin-bottom: 12px; }
 .story-question-topic { font-size: 14px; font-weight: 600; color: #c4cbd4; margin-bottom: 5px; }
-.story-question-line, .story-reply-line { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+.story-question-line { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
 .story-question-number {
   display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 6px;
   background: #282e35; color: #c7ced7; font: 500 12px/1 ui-monospace, monospace;
 }
 .story-question-line ~ .story-fields { margin-left: 30px; }
-.story-reply-line .story-question-number { background: #35404b; color: #d3deeb; }
-.story-reply-line + .story-reply-line { margin-top: 6px; }
+.story-reply-line { position: relative; min-width: 0; }
+.story-reply-line:has(> .story-question-number) { padding-left: 28px; }
+.story-reply-line .story-question-number { position: absolute; left: 0; top: 0; background: #303741; color: #bbc5d0; }
+.story-reply-line + .story-reply-line { margin-top: 14px; }
+.story-reply-question { display: block; font-size: 13px; line-height: 1.55; color: var(--story-muted, #a0a7b2); margin-bottom: 3px; }
+.story-reply-question strong { color: var(--story-mint, #68ddc6); font-size: 12px; font-weight: 500; margin-right: 4px; }
+.story-reply-answer { display: block; }
+/* The pencil uses the receipt gutter, so revealing it never reflows an answer. */
+.story-reply-line [data-change-answer] {
+  display: grid; place-items: center; position: absolute; top: -6px; right: -34px;
+  width: 32px; height: 32px; border: 0; padding: 0; border-radius: 8px;
+  background: transparent; color: #a0a7b2; cursor: pointer;
+}
+.story-reply-line [data-change-answer]:is(:hover,:focus-visible) { color: #edf1f7; background: #343b45; }
+@media (hover: hover) and (pointer: fine) {
+  .story-main:not(:hover,:focus-within) [data-change-answer] { opacity: 0; }
+}
+@media (pointer: coarse) {
+  .story-reply-line [data-change-answer] { top: -8px; right: -36px; width: 36px; height: 36px; }
+}
+.story-panel .story-main:has(.story-answer-edit) :is(.story-sendstate,.story-tools) { display: none; }
+.story-answer-edit { white-space: normal; margin: 6px -24px 2px 0; min-width: min(380px, 55cqi); }
+.story-answer-edit .story-answer-submit { gap: 5px; margin-top: 0; }
+.story-answer-edit button[type=button] { color: #c4cbd4; background: transparent; }
+.story-answer-edit button[type=button]:hover:enabled { background: #343b45; }
+.story-answer-edit button { padding-inline: 12px; }
+.story-reply-line [hidden] { display: none; }
 .story-panel .story-ev.story-question-continues { padding-bottom: 18px; }
 @media (max-width: 600px) {
   .story-fields textarea, .dk-card-question textarea, .needq textarea { font-size: 16px; }

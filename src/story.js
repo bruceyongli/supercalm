@@ -34,7 +34,7 @@
 //     shot, indent, durationMs, exitCode, answered, answeredWith }
 // kinds: you | sys | work | plan | note | sub | edit | fail | check | ship | web | report | ask | stop | gap
 
-import { codexQuestionCall, questionMirror, resolveQuestionRows } from './codex_question.js';
+import { answerUpdate, codexQuestionCall, questionMirror, resolveQuestionRows } from './codex_question.js';
 import { codexGoalContext, codexUserContent } from './codex_goal_context.js';
 import { claudeQueuedUser, claudeSystemInput, unwrapClaudePastedText } from './claude_lifecycle.js';
 import { providerIssueFromError, providerIssueInfo } from './provider_status.js';
@@ -370,8 +370,13 @@ function codexAtomReader() {
           for (const askAtom of askAtoms) {
             askAtom.answered = true;
             const value = result?.[askAtom.questionId]?.answers ?? result?.[askAtom.questionId];
-            if (Array.isArray(value) || typeof value === 'string') askAtom.answeredWith = Array.isArray(value) ? value.join(', ') : value;
-            else if (askAtoms.length === 1) askAtom.answeredWith = rawAns;
+            if (Array.isArray(value) || typeof value === 'string') {
+              askAtom.answeredWith = Array.isArray(value) ? value.join(', ') : value;
+              askAtom.answeredAt = ts;
+            } else if (askAtoms.length === 1) {
+              askAtom.answeredWith = rawAns;
+              if (askAtom.options?.some(o => o.label === rawAns)) askAtom.answeredAt = ts;
+            }
           }
           continue;
         }
@@ -413,7 +418,7 @@ function claudeAtomReader() {
   // record: menu selections leave NO operator text turn in the transcript, so the old you-after-ask
   // rule never marked them answered — the option buttons resurrected whenever the client's local
   // memory reset on a session switch (operator report 2026-07-16, s_07814eddc4).
-  const answerAsks = (toolUseId, res, result) => {
+  const answerAsks = (toolUseId, res, result, ts) => {
     let answers = result?.answers;
     if (!answers) { try { answers = JSON.parse(res)?.answers; } catch {} }
     if (!answers || typeof answers !== 'object' || Array.isArray(answers)) answers = null;
@@ -424,7 +429,11 @@ function claudeAtomReader() {
       a.answered = true;
       const m = a.text && res.match(new RegExp(`"${escapeRx(a.text)}"="([\\s\\S]*?)"(?:, "|\\.? ?You can now|$)`));
       const answer = answers ? answers[a.text] : (m ? m[1] : res.replace(/^(?:Your questions have been answered|User has answered your questions):\s*/i, ''));
-      a.answeredWith = (Array.isArray(answer) ? answer.join(', ') : String(answer ?? '')).split('\n')[0].slice(0, 60);
+      const text = Array.isArray(answer) ? answer.join(', ') : String(answer ?? '');
+      if ((answers || m) && text.length <= 4000) {
+        a.answeredWith = text;
+        a.answeredAt = ts;
+      } else a.answeredWith = text.split('\n')[0].slice(0, 60);
     }
   };
   const taskResult = (call, result, text) => {
@@ -496,7 +505,7 @@ function claudeAtomReader() {
         for (const part of c) {
           if (!part || typeof part !== 'object') continue;
           if (part.type === 'tool_result' && !part.is_error && askIds.has(part.tool_use_id)) {
-            answerAsks(part.tool_use_id, textOf(part.content), j.toolUseResult); // the ask's durable answer record
+            answerAsks(part.tool_use_id, textOf(part.content), j.toolUseResult, ts); // the ask's durable answer record
           } else if (part.type === 'tool_result' && part.is_error) {
             const call = calls.get(part.tool_use_id);
             if (askIds.has(part.tool_use_id)) for (const ask of atoms) if (ask.askId === part.tool_use_id) {
@@ -554,7 +563,7 @@ function claudeAtomReader() {
         else if (part.type === 'thinking') atoms.push({ ts, kind: '_thinking', indent });
         else if (part.type === 'tool_use') {
           if (part.id && calls.has(part.id)) {
-            if (part.name === 'AskUserQuestion' && part.input?.answers) answerAsks(part.id, '', part.input);
+            if (part.name === 'AskUserQuestion' && part.input?.answers) answerAsks(part.id, '', part.input, ts);
             continue; // resume/replayed blocks are the same invocation, not another Story step
           }
           // Only task results consult their original arguments. Never retain an entire Write/Edit
@@ -588,16 +597,16 @@ function claudeAtomReader() {
             // so after answering it the story re-showed the stale first options while the terminal
             // had moved on to question 2 (operator: "the options appeared again").
             const qs = part.input?.questions?.length ? part.input.questions : [{ question: 'Needs your decision', options: [] }];
-            for (const q of qs) {
+            for (const [index, q] of qs.entries()) {
               atoms.push({
-                ts, kind: 'ask', indent, askId: part.id,
+                ts, kind: 'ask', indent, askId: part.id, questionIndex: index, questionId: String(index),
                 title: q.header ? `Needs your decision — ${q.header}` : 'Needs your decision',
                 text: q.question, options: q.options || [], multiSelect: !!q.multiSelect,
                 requiresResult: !!reason,
               });
             }
             askIds.add(part.id);
-            if (part.input?.answers) answerAsks(part.id, '', part.input);
+            if (part.input?.answers) answerAsks(part.id, '', part.input, ts);
             continue;
           }
           const base = CLAUDE_TOOL_KIND[part.name];
@@ -668,6 +677,7 @@ function buildStory(atoms) {
     flush();
     out.push({ kind: a.kind, ts: a.ts, title: a.title, body: a.text, steps: a.steps, toolId: a.toolId, messageId: a.messageId, providerIssue: a.providerIssue, options: a.options, askId: a.askId, askMode: a.askMode, questionId: a.questionId, questionIndex: a.questionIndex, multiSelect: a.multiSelect, exitCode: a.exitCode, indent: a.indent, chips: a.chips, planItems: a.planItems, images: a.images, attachments: a.attachments, answered: a.answered, answeredWith: a.answeredWith, cancelled: a.cancelled, requiresResult: a.requiresResult, reportCandidate: a.reportCandidate });
     if (a.turnId) out.at(-1).turnId=a.turnId;
+    if (a.answeredAt != null) out.at(-1).answeredAt = a.answeredAt;
   }
   flush();
 
@@ -763,6 +773,10 @@ function storyFromAtoms(atoms) {
   let pending = [];
   for (const row of out) {
     if (row.indent) continue;
+    if (row.kind === 'you') {
+      const update = answerUpdate(row.body);
+      if (update) { row.replyAnswers = [update]; continue; }
+    }
     if (row.kind === 'ask' && row.askMode === 'async') {
       if (pending.length && pending[0].askId !== row.askId) {
         resolveQuestionRows(pending, null);
@@ -778,7 +792,7 @@ function storyFromAtoms(atoms) {
   // carries authoritative results: an unrelated steering message cannot answer its remaining questions.
   for (let i = 0; i < out.length; i++) {
     if (out[i].kind !== 'ask' || out[i].askMode === 'async' || out[i].answered || out[i].requiresResult) continue;
-    const reply = out.slice(i + 1).find((e) => e.kind === 'you');
+    const reply = out.slice(i + 1).find((e) => e.kind === 'you' && !e.replyAnswers?.[0]?.updated);
     if (reply) {
       out[i].answered = true;
       out[i].answeredWith = String(reply.body || reply.title || '').split('\n')[0].slice(0, 60);

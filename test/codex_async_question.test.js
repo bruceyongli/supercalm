@@ -29,6 +29,10 @@ assert.equal(codexQuestionCall({ ...call, name: 'other_tool' }), null);
 assert.equal(codexQuestionCall({ ...call, arguments: 'not-json' }), null);
 const answered = parseSessionLog(native + '\n' + row({ type: 'message', role: 'user', content: [{ type: 'input_text', text: options[0] }] }, 1000));
 assert.equal(answered[0].answered, true, 'a real operator turn does close the async question');
+assert.equal(answered[1].replyToAskId, call.call_id);
+assert.deepEqual(answered[1].replyAnswers, [{ id: '0', question: title, answer: options[0] }]);
+const steering = parseSessionLog(native + '\n' + row({ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Check the logs.' }] }, 1000));
+assert.equal(steering[1].replyAnswers, undefined, 'do not label ordinary steering as an answer');
 const blocking = { ...call, name: 'request_user_input', arguments: JSON.stringify({ questions: [{ id: 'scope', header: 'Scope', question: title, options: options.map(label => ({ label })) }] }) };
 assert.equal(parseSessionLog([row(blocking, 10), row(ack, 130)].join('\n'))[0].answered, true,
   'old blocking tools still use the durable tool output as the answer');
@@ -55,9 +59,16 @@ const text = asyncAnswerText(codexQuestionCall(mixed), [
   { ask_id: mixed.call_id, question_id: '1', question: 'Device?', text: 'macbook air m4' }]);
 const fresh = parseReply(text);
 assert.deepEqual(fresh.slice(0, 2).map(q => q.answeredWith), [options[1], 'macbook air m4']);
-assert.deepEqual(fresh[2].replyAnswers.map(a => a.answer), [options[1], 'macbook air m4']);
+assert.deepEqual(fresh[2].replyAnswers, [
+  { id: '0', question: title, answer: options[1] },
+  { id: '1', question: 'Device?', answer: 'macbook air m4' },
+]);
+const correction = '> **Question 2**\n> Old question?\n> Which device?\n\nUpdated answer: MacBook\nSafari';
+const update = parseReply(correction);
+assert.deepEqual(update[2].replyAnswers, [{ number: 2, question: 'Old question?\nWhich device?', answer: 'MacBook\nSafari', updated: true }]);
+assert.ok(update.slice(0, 2).every(q => !q.closed && !q.answered), 'an older correction leaves newer questions open');
 const both = codexQuestionCall({ ...call, arguments: { questions: [{ title: 'Same?' }, { title: 'Same?' }] } });
-const free = both.questions.map(q => ({ ask_id: both.id, question_id: q.id, question: q.question, text: 'Same answer\nSame?: still my answer' }));
-assert.deepEqual(questionAnswers(both.questions, asyncAnswerText(both, free)).map(a => a.answer), free.map(a => a.text));
+const free = both.questions.map(q => ({ ask_id: both.id, question_id: q.id, question: q.question, text: q.id + ' answer\nSame?: still my answer' }));
+assert.deepEqual(questionAnswers(both.questions, asyncAnswerText(both, free)), free.map(a => ({ id: a.question_id, question: a.question, answer: a.text })));
 assert.equal(asyncAnswerText(both, free.reverse()), null);
 console.log('codex_async_question.test ok');

@@ -4,7 +4,7 @@ import { open } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { codexRolloutFiles, pickRolloutByUuid } from './codex_rollouts.js';
 import { continuationCodexSessions } from './storage_continuation.js';
-import { codexQuestionCall, storedQuestion, questionEvents, questionStatus, questionAnswers } from './codex_question.js';
+import { answerUpdate, codexQuestionCall, storedQuestion, questionEvents, questionStatus, questionAnswers } from './codex_question.js';
 import { codexUserContent } from './codex_goal_context.js';
 import * as store from './store.js';
 import { createAttentionReport, clearAttentionDismissal, attentionUnreadCount, markAttentionReportRead } from './attention_store.js';
@@ -55,7 +55,7 @@ export function resolveCodexQuestion(sid, text) {
   const session = store.getSession(sid), prompt = storedQuestion(session);
   if (prompt?.mode !== 'async' || prompt.answered) return;
   text ??= firstReply(sid, prompt)?.text;
-  if (!text) return;
+  if (!text || answerUpdate(text)) return;
   const updated = store.updateSession(sid, { structured_question: JSON.stringify({ ...prompt, ...resolution(prompt, text) }) });
   if (prompt.reportId) markAttentionReportRead(prompt.reportId);
   bus.emit('session-status', sessionStatusPayload(updated, { source: 'codex-question-answered', extra: { unread: attentionUnreadCount(sid) } }));
@@ -70,8 +70,8 @@ export function overlayCodexQuestions(session, events) {
   const existing = events.filter(e => e.kind === 'ask' && e.askId === prompt.id);
   const patched = events.map(e => {
     if (e.kind === 'you' && e.clientMessageId === `question-${prompt.id}`.slice(0, 128)) {
-      const answers = questionAnswers(prompt.questions, e.body);
-      if (answers.length) return { ...e, replyAnswers: answers };
+      const answers = questionAnswers(prompt.questions, e.body ?? e.text);
+      if (answers.length) return { ...e, replyToAskId: prompt.id, replyAnswers: answers };
     }
     if (e.kind !== 'ask' || e.askId !== prompt.id || !authoritative.answered || e.answered || e.closed) return e;
     return { ...e, ...questionStatus(authoritative, e.questionId) };

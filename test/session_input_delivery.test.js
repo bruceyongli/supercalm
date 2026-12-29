@@ -197,6 +197,18 @@ try {
       text: '<codex_internal_context source="goal">Continue working</codex_internal_context>' }] } }) + '\n');
   await refreshCodexQuestions(store.getSession(asyncId));
   assert.equal(JSON.parse(store.getSession(asyncId).structured_question).answered, false, 'goal continuation cannot answer a question');
+  const revision = '> **Question 2**\n> Which checks?\n\nUpdated answer: Focused';
+  const revisionKey = { client_message_id: 'question-update-fixture' };
+  const pendingId = store.createDecision({ session_id: asyncId, question: 'New question?' });
+  assert.equal((await send(asyncId, revision, revisionKey)).status, 200);
+  assert.equal((await send(asyncId, revision, revisionKey)).body.duplicate, true);
+  assert.equal(store.decisionsFor(asyncId).find(d => d.id === pendingId).status, 'pending');
+  story = await (await fetch(`http://127.0.0.1:${port}/api/session/${asyncId}/story`)).json();
+  const update = story.events.find(e => e.clientMessageId === revisionKey.client_message_id);
+  assert.deepEqual(update.replyAnswers, [{ number: 2, question: 'Which checks?', answer: 'Focused', updated: true }]);
+  appendFileSync(nativeFile, nativeRow({ type: 'message', role: 'user', content: [{ type: 'input_text', text: revision }] }));
+  await refreshCodexQuestions(store.getSession(asyncId));
+  assert.equal(JSON.parse(store.getSession(asyncId).structured_question).answered, false, 'an old answer update cannot close a newer prompt');
   assert.equal((await sendAnswers(answers)).status, 409, 'the old question cannot answer the new one');
   const mixed = { ...ask, call_id: 'call_mixed', arguments: JSON.stringify({ questions: [
     { title: 'Allow reload?', options: ['Allow', 'Offline only'] }, { title: 'Which device?' }] }) };
@@ -215,9 +227,10 @@ try {
   assert.equal(first.status, 200);
   assert.equal(other.status, 200);
   const mixedResult = await first.json();
-  assert.deepEqual(mixedResult.replyAnswers.map(a => a.answer), ['Offline only', 'MacBook Air M4\nSafari']);
+  assert.deepEqual(mixedResult.replyAnswers.map(a => [a.question, a.answer]),
+    [['Allow reload?', 'Offline only'], ['Which device?', 'MacBook Air M4\nSafari']]);
   assert.deepEqual(asyncTrace().filter(r => r.event === 'accepted').map(r => r.text).slice(1),
-    ['Allow reload?: Offline only\nWhich device?: MacBook Air M4\n  Safari']);
+    [revision, 'Allow reload?: Offline only\nWhich device?: MacBook Air M4\n  Safari']);
   assert.deepEqual(JSON.parse(store.getSession(asyncId).structured_question).answers, mixedResult.replyAnswers);
   assert.equal((await sendAnswers([mixedAnswers[0], { ...mixedAnswers[1], text: 'Changed' }])).status, 409);
   story = await (await fetch(`http://127.0.0.1:${port}/api/session/${asyncId}/story`)).json();

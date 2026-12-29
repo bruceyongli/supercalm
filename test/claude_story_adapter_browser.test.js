@@ -37,7 +37,10 @@ function current() {
     records[1] = native(1, 'assistant', [{ type: 'text', text: 'Confirmed the native records use explicit completion boundaries.' }], { id: 'opening', stop_reason: 'tool_use' });
     records[3] = tool(3, 'second', 'Check the explicit completion boundary');
   }
-  return parseSessionLog([...records, ...extra].join('\n'));
+  const events = parseSessionLog([...records, ...extra].join('\n'));
+  if (phase === 'answered' && revised) events.push({ kind: 'you', ts: Date.UTC(2026, 9, 6, 8, 0, 6), body: 'Story',
+    inputMessageId: 431, delivery: 'sent' });
+  return events;
 }
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://127.0.0.1').pathname;
@@ -84,7 +87,18 @@ try {
     assert.deepEqual(received, [{ handler: '/api/session/s_native/input', body: { text: 'Story', source: 'text' } }], 'native question choice reaches the shared input handler exactly once');
     await page.evaluate(() => story.refreshStory());
     assert.equal(await page.locator('[data-kind="report"] table').count(), 1, 'native end_turn report renders its actual rich content');
-    assert.match(await page.locator('[data-kind="ask"]').innerText(), /answered "Story"/);
+    assert.equal(await page.locator('[data-kind="ask"]').count(), 0);
+    assert.equal(await page.locator('.story-reply-question').innerText(), 'Which view should we verify?');
+    assert.equal(await page.locator('.story-reply-answer').innerText(), 'Story');
+    assert.equal(await page.locator('[data-kind="you"]').count(), 2, 'tool result and accepted input share one reply');
+    await page.getByRole('button', { name: 'Change answer' }).click();
+    assert.equal(await page.getByLabel('Revised answer').inputValue(), 'Story');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(received.length, 1);
+    revised = false;
+    await page.reload();
+    await page.waitForFunction(() => window.ready);
+    assert.equal(await page.locator('.story-reply-answer').innerText(), 'Story', 'the native result alone also identifies the answer');
     assert.equal(await page.locator('[data-story-ask-opt]').count(), 0, 'durable structured answer removes stale options');
     await page.evaluate(() => { window.reportNode = document.querySelector('[data-kind="report"]'); });
     await page.evaluate(() => story.refreshStory());

@@ -23,6 +23,7 @@ import { deviceHistory } from './device_history.js';
 import { stripAnsi } from './util.js';
 import { terminalQuestionPrompt } from './detect_classify.js';
 import { refreshCodexQuestions, overlayCodexQuestions, rememberStoryQuestions } from './codex_questions.js';
+import { answerUpdate } from './codex_question.js';
 import { claudeTerminalFrame } from './claude_lifecycle.js';
 import { createStoryUpdates } from './story_updates.js';
 import { bus } from './bus.js';
@@ -438,6 +439,12 @@ route('GET', '/api/session/:id/story', async (req, res, { id: sid }, url) => {
       void refreshCodexQuestions(s, { file: r.meta?.source === 'transcript' ? r.meta.file : null });
       r.events = overlayCodexQuestions(getSession(sid), r.events);
     }
+    // Queued updates already have a durable receipt but no native turn yet.
+    r.events = r.events.map(event => {
+      if (event.kind !== 'you' || event.replyAnswers || !event.clientMessageId?.startsWith('question-update-')) return event;
+      const update = answerUpdate(event.body ?? event.text);
+      return update ? { ...event, replyAnswers: [update] } : event;
+    });
     // Live CLI status line (only while working; one cheap capture-pane, off the cache since it changes
     // every second). Fail-open — a missing status just falls back to the generic working animation.
     const paneBegan = performance.now();

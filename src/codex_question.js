@@ -66,22 +66,38 @@ export function questionAnswers(questions, text) {
   if (!body || !questions?.length) return [];
   const lines = body.split(/\r?\n(?!  )/);
   const entries = questions.map((q, i) => {
-    const prefix = singleLine(q.question ?? q.body) + ': ';
+    const question = q.question ?? q.body;
+    const prefix = singleLine(question) + ': ';
     if (!lines[i]?.startsWith(prefix)) return null;
     const answer = lines[i].slice(prefix.length).replace(/\r?\n  /g, '\n').trim();
-    return answer && { id: q.questionId ?? q.id, answer };
+    return answer && { id: q.questionId ?? q.id, question, answer };
   });
   return lines.length === questions.length && entries.every(Boolean) ? entries : [];
 }
 
 export function resolveQuestionRows(rows, reply) {
   const answers = questionAnswers(rows, reply?.body);
+  // Some older clients sent only the selected label. An arbitrary follow-up
+  // can also close a prompt, so only link an exact single-question choice.
+  const [only] = rows;
+  if (!answers.length && rows.length === 1 && reply?.body && only.options?.some(o => o.label === reply.body)) {
+    answers.push({ id: only.questionId, question: only.body, answer: reply.body });
+  }
   for (const [i, row] of rows.entries()) {
     const value = answers[i]?.answer || (rows.length === 1 && reply?.body);
     if (value) Object.assign(row, { answered: true, answeredWith: value });
     else row.closed = true;
   }
-  if (answers.length) reply.replyAnswers = answers;
+  if (answers.length) Object.assign(reply, { replyToAskId: only.askId, replyAnswers: answers });
+}
+
+// Edits are normal follow-up messages. Keep the quoted question readable in
+// the CLI and never consume a newer pending prompt with an older correction.
+export function answerUpdate(text) {
+  const match = /^> \*\*Question(?: ([1-8]))?\*\*\n((?:> [^\n]*\n)+)\nUpdated answer: ([\s\S]+)$/.exec(text);
+  if (!match) return null;
+  return { question: match[2].slice(0, -1).replace(/^> /gm, ''), answer: match[3], updated: true,
+    ...(match[1] ? { number: Number(match[1]) } : {}) };
 }
 
 export function questionEvents(prompt) {

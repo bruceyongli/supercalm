@@ -121,7 +121,7 @@ import { flushTerminalTail, watchTerminalTail, stopTerminalTail } from './termin
 import { createTerminalPipeRepair } from './terminal_pipe.js';
 import { terminalSnapshot } from './terminal_snapshot.js';
 import { refreshCodexQuestions, resolveCodexQuestion } from './codex_questions.js';
-import { asyncAnswerText, questionAnswers, storedQuestion } from './codex_question.js';
+import { answerUpdate, asyncAnswerText, questionAnswers, storedQuestion } from './codex_question.js';
 import { createSessionLiveness, confirmedMissing, sessionHealthError } from './session_liveness.js';
 
 const exec = promisify(execFile);
@@ -4681,13 +4681,17 @@ async function deliverReplyNow(sid, text, { source = 'text', attachments = 0, se
   let message = null;
   try { message = store.addMessage(sid, 'in', source, text, { clientMessageId, deliveryState: queued ? 'queued' : 'sent' }); } catch {}
   try { if (checkpoint) store.addEvent(sid, 'request-checkpoint', checkpoint); } catch {}
-  try { store.answerPendingDecision(sid, { response: text, response_source: source }); } catch {} // link to the open ask, if any
+  const revising = clientMessageId?.startsWith('question-update-') && answerUpdate(text);
+  if (!revising) {
+    try { store.answerPendingDecision(sid, { response: text, response_source: source }); } catch {}
+  }
   try { store.addEvent(sid, 'input', { source, len: text.length, attachments }); } catch {}
   try { bus.emit('event', { type: 'input', session: sid, source }); } catch {} // doctrine distiller listens (fire-and-forget)
   // A new async question can arrive before the terminal acknowledges the last one.
-  if (storedQuestion(store.getSession(sid))?.id === storedQuestion(target)?.id) {
+  const currentQuestion = storedQuestion(store.getSession(sid));
+  if (currentQuestion?.id === storedQuestion(target)?.id && !(revising && currentQuestion && !currentQuestion.answered)) {
     try { noteReply(sid); } catch {}
-  }
+  } else bus.emit('changed');
   return { ok: true, replacedDraft: !!replacedDraft, message, queued };
 }
 

@@ -3,11 +3,12 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { parseSessionLog } from '../src/story.js';
+import { questionAnswers, asyncAnswerText } from '../src/codex_question.js';
 
 const root = new URL('../', import.meta.url);
-const assets = new Map(['story-view.js', 'story-request.js', 'common.js', 'session-indicator.js', 'provider-issue.js', 'markdown-inline.js', 'file-reference.js', 'tts-player.js']
+const assets = new Map(['story-view.js', 'story-request.js', 'common.js', 'session-indicator.js', 'provider-issue.js', 'markdown-inline.js', 'file-reference.js', 'tts-player.js', 'styles.css', 'story-reading.css']
   .map(name => ['/' + name, readFileSync(new URL('web/' + name, root))]));
-let multi = false, fail = false, mixed = false, delivered = null;
+let multi = false, fail = false, mixed = false, delivered = null, revision = null;
 const received = [];
 const nativeEvents = () => {
   const questions = [{ title: 'Which runtime?', options: ['Node', 'Bun'] },
@@ -16,13 +17,15 @@ const nativeEvents = () => {
   const row = payload => JSON.stringify({ type: 'response_item', timestamp: '2026-10-03T16:30:49.160Z', payload });
   return parseSessionLog([row({ type: 'function_call', name: 'request_user_input_async', call_id: 'call_async_browser', arguments: JSON.stringify({ questions }) }),
     row({ type: 'function_call_output', call_id: 'call_async_browser', output: '{"accepted":true}' }),
-    ...(delivered ? [row({ type: 'message', role: 'user', content: [{ type: 'input_text', text: delivered }] })] : [])].join('\n'));
+    ...[delivered, revision].filter(Boolean).map(text => row({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }))].join('\n'));
 };
-const fixture = `<!doctype html><meta name="viewport" content="width=device-width"><div id="story"></div>
+const fixture = `<!doctype html><meta name="viewport" content="width=device-width">
+<link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="story-reading.css">
+<style>#story {height: 90vh}</style><div id="story" class="story-panel"></div><textarea id="reply">Existing draft</textarea>
 <script type="module">window.story=await import('/story-view.js');await story.initStoryView({sessionId:'s_async_browser',panel:document.querySelector('#story')});window.ready=true;</script>`;
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://127.0.0.1').pathname;
-  if (assets.has(path)) { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end(assets.get(path)); }
+  if (assets.has(path)) { res.writeHead(200, { 'content-type': path.endsWith('.css') ? 'text/css' : 'text/javascript' }); return res.end(assets.get(path)); }
   if (path.endsWith('/story')) {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ ok: true, sessionId: 's_async_browser', events: nativeEvents(), status: 'working', meta: { source: 'transcript', file: 'private-native.jsonl' } }));
@@ -31,8 +34,12 @@ const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     received.push({ path, body: JSON.parse(raw) });
     res.writeHead(fail ? 409 : 200, { 'content-type': 'application/json' });
-    const text = received.at(-1).body.answers.map(a => a.question + ': ' + (a.text || a.values.map(v => v.label).join(', '))).join('\n');
-    const replyAnswers = text.split('\n').map((line, i) => ({ id: String(i), answer: line.split(': ')[1] }));
+    if (path.endsWith('/input')) {
+      return res.end(JSON.stringify(fail ? { error: 'Try again.' } : { ok: true, message: { ts: Date.parse('2026-10-03T16:30:49.160Z') } }));
+    }
+    const questions = nativeEvents().filter(e => e.kind === 'ask').map(e => ({ ...e, id: e.questionId, question: e.body }));
+    const text = asyncAnswerText({ id: 'call_async_browser', questions }, received.at(-1).body.answers);
+    const replyAnswers = questionAnswers(questions, text);
     return res.end(JSON.stringify(fail ? { error: 'The agent is busy; nothing was delivered.' }
       : { ok: true, text, replyAnswers, clientMessageId: 'question-call_async_browser', message: { ts: Date.parse('2026-10-03T16:30:49.160Z') } }));
   }
@@ -59,6 +66,8 @@ try {
     assert.equal(received.length, baseline + 1);
     assert.equal(received.at(-1).path, '/api/session/s_async_browser/answers');
     assert.deepEqual(received.at(-1).body.answers.map(a => a.values[0].label), ['Node', 'Full']);
+    assert.deepEqual(await page.locator('.story-reply-question').allTextContents(), ['Which runtime?', 'Which checks?']);
+    assert.equal(await page.locator('[data-kind=ask]').count(), 0, 'no repeated card during immediate receipt');
     assert.equal(received.at(-1).body.answers[0].ask_id, 'call_async_browser');
     await page.evaluate(() => window.story.refreshStory({ quiet: false }));
     assert.equal(await page.locator('[data-story-async-opt]').count(), 0, 'accepted choice does not reappear on a stale native ack');
@@ -106,10 +115,64 @@ try {
   for (const refresh of [false, true]) {
     if (refresh) { await mobile.reload(); await mobile.waitForFunction(() => window.ready); }
     assert.equal(await mobile.locator('[data-kind=you]').count(), 1);
-    assert.equal(await mobile.locator('[data-kind=ask]').filter({ hasText: 'macbook' }).count(), 0);
+    assert.equal(await mobile.locator('[data-kind=ask]').count(), 0);
+    assert.equal((await mobile.locator('body').innerText()).match(/Which device\?/g)?.length, 1);
     assert.equal((await mobile.locator('body').innerText()).match(/macbook air m4/g)?.length, 1);
     assert.deepEqual(await mobile.locator('.story-reply-line > span:last-child').allTextContents(), ['Node', 'macbook air m4']);
   }
+  const bubble = mobile.locator('[data-kind=you] .story-main').first();
+  assert.equal(await bubble.locator('[data-story-action=resend]').count(), 0, 'cannot accidentally resend a group');
+  const before = await bubble.boundingBox();
+  await bubble.hover();
+  assert.deepEqual(await bubble.boundingBox(), before);
+  await mobile.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: text => { window.copied = text; } } }));
+  await bubble.locator('[data-story-action=copy]').click();
+  assert.equal(await mobile.evaluate(() => window.copied), '1. Which runtime?\nNode\n2. Which device?\nmacbook air m4');
+  assert.ok(await bubble.locator('.story-reply-line').evaluateAll(lines => lines.every(line => {
+    const q = line.querySelector('.story-reply-question'), a = line.querySelector('.story-reply-answer');
+    return q.getBoundingClientRect().bottom <= a.getBoundingClientRect().top &&
+      parseFloat(getComputedStyle(q).fontSize) < parseFloat(getComputedStyle(a).fontSize) &&
+      getComputedStyle(q).color !== getComputedStyle(a).color;
+  })));
+  const revise = mobile.getByLabel('Revised answer');
+  await bubble.getByRole('button', { name: 'Change answer 1' }).click();
+  assert.equal(await revise.inputValue(), 'Node');
+  await revise.fill('Bun');
+  await revise.press('Escape');
+  assert.equal(await revise.count(), 0);
+  await bubble.getByRole('button', { name: 'Change answer 2' }).click();
+  assert.equal(await revise.inputValue(), 'macbook air m4');
+  assert.equal(await bubble.locator('.story-tools').isVisible(), false);
+  const update = mobile.getByRole('button', { name: 'Send update' });
+  assert.ok(await update.isDisabled());
+  await revise.fill('iPad\nSafari');
+  await mobile.evaluate(() => window.story.refreshStory());
+  assert.equal(await revise.inputValue(), 'iPad\nSafari');
+  assert.equal(received.length, count + 1, 'no update until explicit confirmation');
+  fail = true;
+  await update.click();
+  await mobile.locator('.story-answer-edit [role=alert]').waitFor();
+  assert.equal(await revise.inputValue(), 'iPad\nSafari');
+  const prior = received.at(-1);
+  fail = false;
+  await update.click();
+  await mobile.locator('[data-kind=you]').nth(1).waitFor();
+  assert.equal(received.length, count + 3);
+  assert.deepEqual(received.at(-1), prior, 'retry uses one receipt identity');
+  assert.equal(prior.path, '/api/session/s_async_browser/input');
+  assert.match(prior.body.client_message_id, /^question-update-/);
+  assert.equal(prior.body.text, '> **Question 2**\n> Which device?\n\nUpdated answer: iPad\nSafari');
+  assert.equal(await mobile.locator('#reply').inputValue(), 'Existing draft');
+  revision = prior.body.text;
+  await mobile.evaluate(() => window.story.refreshStory());
+  await mobile.reload();
+  await mobile.waitForFunction(() => window.ready);
+  assert.deepEqual(await mobile.locator('.story-reply-answer').allTextContents(), ['Node', 'macbook air m4', 'iPad\nSafari']);
+  assert.equal(await mobile.locator('.story-reply-question').last().innerText(), 'Updated Which device?');
+  await mobile.locator('[data-kind=you]').last().getByRole('button', { name: 'Change answer 2' }).click();
+  assert.equal(await revise.inputValue(), 'iPad\nSafari');
+  await mobile.getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(received.length, count + 3);
   await mobile.close();
 } finally {
   await browser.close();
