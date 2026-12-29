@@ -175,6 +175,28 @@ try {
   await page.evaluate(() => story.refreshStory({priority:true}));
   assert.ok(await page.locator('[data-kind=fail] [data-story-evidence]').isVisible());
   assert.equal(await page.locator('[data-report-action=checks]').last().textContent(),'Checks');
+  payload.events.push({kind:'report', ts:9, body:'[Old](out/old.mp4)'},
+    {kind:'report', ts:10, body:'[Current](out/current.mp4)'},
+    {kind:'report', ts:11, body:'[Helper](out/helper.mp4)', indent:true});
+  await page.evaluate(() => story.refreshStory({priority:true}));
+  assert.deepEqual(await page.locator('video[data-story-video]').evaluateAll(v => v.map(el => el.dataset.storyVideo)),
+    ['out/current.mp4'], 'only the latest parent report loads video, even with a newer helper result');
+  payload.status = 'working';
+  payload.liveStatus = {verb:'Background', bg:'2 shells', backgroundOnly:true};
+  await page.evaluate(() => {
+    document.querySelector('#story-panel').dataset.agent = 'Claude Code';
+    window.addEventListener('aios:story-terminal', e => window.openedTerminal = e.detail.sessionId);
+    return story.refreshStory({priority:true});
+  });
+  assert.equal(await page.locator('.story-working-verb').innerText(), 'Background');
+  assert.equal(await page.locator('.story-working-bg').innerText(), '2 shells');
+  assert.equal(await page.locator('.story-working-dots, [data-interrupt]').count(), 0);
+  await page.locator('[data-story-terminal]').click();
+  assert.equal(await page.evaluate(() => window.openedTerminal), 's_reading');
+  payload.liveStatus = {verb:'Brewing…', bg:'2 shells'};
+  await page.evaluate(() => story.refreshStory({priority:true}));
+  assert.equal(await page.locator('.story-working-verb').innerText(), 'Brewing…');
+  assert.equal(await page.locator('[data-interrupt]').count(), 1);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

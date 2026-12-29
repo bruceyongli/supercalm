@@ -45,6 +45,10 @@ function cleanDetail(d) {
 }
 export function extractLiveStatus(snap) {
   const frame = claudeTerminalFrame(snap);
+  // A finished reply can leave servers running. A count alone cannot prove the reply ended.
+  if (frame?.done && !frame.processing && frame.count > 0) {
+    return { verb: 'Background', detail: '', bg: frame.background.replace(/\s+still running$/i, ''), backgroundOnly: true };
+  }
   const lines = stripAnsi(frame ? `${frame.processing ? frame.recent : ''}\n${frame.footer}` : String(snap || ''))
     .split('\n').map((l) => l.trim()).filter(Boolean).slice(-16);
   let verb = null, detail = null, bg = frame?.count > 0 ? frame.background : null;

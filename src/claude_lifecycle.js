@@ -175,6 +175,8 @@ export function claudeTerminalFrame(screen) {
   const count = counts.length ? counts.reduce((n, match) => n + Number(match[1]), 0) : 0;
   const body = lines.slice(0, composerAt).join('\n');
   const recent = lines.slice(Math.max(0, composerAt - 6), composerAt)
+    // Claude can put a CLI update notice below the turn status and a diff alongside both.
+    .filter(line => !/^\s*✔\s+Update installed\s*·\s*restart to apply\s*(?:│.*)?$/i.test(line))
     .filter(line => line.trim() && !/^\s*[─━═_-]{8,}\s*$/.test(line)).at(-1) || '';
   const done = /^[\s✻✢✽✶✳✼*─━]*[A-Z][a-z]+ for \d/.test(recent);
   // Older CLI versions put the only count on the adjacent turn-end line.

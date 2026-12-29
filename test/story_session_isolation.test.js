@@ -21,7 +21,14 @@ const ownFile = join(rolloutDir, `rollout-2026-07-22T01-00-01-${OWN_UUID}.jsonl`
 writeFileSync(oldFile, JSON.stringify({ type: 'session_meta', payload: { id: OLD_UUID }, id: OLD_UUID, cwd: projectPath }) + '\n');
 
 const store = await import('../src/store.js');
-const { storyFor } = await import('../src/story_api.js');
+const { storyFor, extractLiveStatus } = await import('../src/story_api.js');
+const footer = '────────────────\n❯ \n────────────────\n⏵⏵ bypass permissions on · 2 shells · ↓ to manage';
+const done = '✻ Brewed for 3m 55s · done 2:19 PM · 2 shells still running    │diff\n    ✔ Update installed · restart to apply  │\n';
+assert.deepEqual(extractLiveStatus(done + footer), { verb: 'Background', detail: '', bg: '2 shells', backgroundOnly: true });
+assert.equal(extractLiveStatus(done + footer + ' · esc to interrupt').backgroundOnly, undefined, 'a live reply takes precedence');
+assert.equal(extractLiveStatus('⏺ A quiet turn\n' + footer).backgroundOnly, undefined, 'a count alone is inconclusive');
+assert.equal(extractLiveStatus('✻ Brewing… (12s · ↓ 110 tokens)\n' + footer).verb, 'Brewing…');
+assert.equal(extractLiveStatus(done + footer.replace('2 shells', '0 shells')), null);
 store.createProject({ id: 'p_story', name: 'Story isolation', path: projectPath });
 
 // Old rows need evidence too: sharing a project is not ownership of its newest transcript.

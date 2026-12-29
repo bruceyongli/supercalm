@@ -721,6 +721,7 @@ const storyIcons = {
   checks: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7.5 12l3 3L17 8',
   warning: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 7v6m0 4h.01',
   steps: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
+  terminal: 'M3 5h18v14H3zM7 9l3 3-3 3m6 0h4',
   sketch: 'M4 15 16 3l5 5L9 20l-6 1zM13 6l5 5',
   code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
   listen: 'M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v7H5a2 2 0 0 1-2-2zM21 13h-4v7h2a2 2 0 0 0 2-2z',
@@ -1293,9 +1294,10 @@ function renderWorking() {
   const detail = ls.detail ? `<span class="story-working-detail" aria-live="off">${esc(ls.detail)}</span>` : '';
   const bg = ls.bg ? `<span class="story-working-bg">${esc(ls.bg)}</span>` : '';
   if (feedSource) return `<div class="story-working" data-story-working>${dots}<span class="story-working-verb">${esc(ls.verb || 'Working…')}</span>${detail}${feedSource.cancel ? '<button type="button" data-cancel>Cancel</button>' : ''}</div>`;
-  const interrupt = working && /^(Codex|Claude)/i.test(panelEl?.dataset.agent || '') ?
+  const indicator = ls.backgroundOnly ? storyIcon('terminal', 15) : dots;
+  const interrupt = working && !ls.backgroundOnly && /^(Codex|Claude)/i.test(panelEl?.dataset.agent || '') ?
     '<button type="button" data-interrupt aria-label="Interrupt current reply" title="Interrupt current reply">□</button>' : '';
-  return `<div class="story-working" data-story-working><button type="button" data-story-terminal title="Open background terminal">${dots}<span class="story-working-verb">${esc(ls.verb || (working ? 'Working…' : 'Starting…'))}</span>${detail}${bg}${storyIcon('next',13)}</button>${interrupt}</div>`;
+  return `<div class="story-working" data-story-working><button type="button" data-story-terminal title="Open background terminal">${indicator}<span class="story-working-verb">${esc(ls.verb || (working ? 'Working…' : 'Starting…'))}</span>${detail}${bg}${storyIcon('next',13)}</button>${interrupt}</div>`;
 }
 
 // Blocking Codex and Claude menus can return structured results without a
