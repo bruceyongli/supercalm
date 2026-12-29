@@ -17,7 +17,7 @@ function address(tmp, id) {
   const short = relative(process.cwd(), full);
   const max = process.platform === 'darwin' ? 103 : 107;
   const path = Buffer.byteLength(full) <= max ? full : short;
-  // Node can silently truncate long sockaddr_un names. Never collide.
+  // Reject overlong socket names before Node can silently shorten them to the same address.
   if (Buffer.byteLength(path) > max) throw Error('Preview socket path too long');
   return path;
 }
