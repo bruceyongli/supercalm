@@ -129,6 +129,36 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 390]]) {
     await settle();
     assert.equal(await feed.evaluate(el => el.scrollTop), 180);
     assert.equal(await jump.isVisible(), true);
+
+    // This time the cache itself says both questions are open. Wait for fresh
+    // confirmation before offering controls, without interrupting a new draft.
+    await latest.click();
+    await page.evaluate(() => mount('s_other'));
+    hold = new Promise(resolve => { release = resolve; });
+    await page.evaluate(() => { window.loading = mount('s_test'); });
+    await feed.waitFor();
+    assert.equal(await feed.locator('[data-story-key^="ask|current|"]').count(), 2);
+    assert.equal(await page.locator('[data-question-call]').count(), 0);
+    assert.equal(await jump.isVisible(), false);
+    await draft.fill('A follow-up I have not sent');
+    release();
+    await page.evaluate(() => window.loading);
+    await settle();
+    assert.equal(await latest.isVisible(), false, 'typing during initial load keeps Latest');
+    assert.equal(await jump.innerText(), 'Review answers');
+    assert.ok(await draft.evaluate(el => document.activeElement === el));
+
+    // Another device answered the group. Old selections must not bring back
+    // an actionable question on refresh or on the next visit.
+    questions = active.map(q => ({...q, answered:true}));
+    await refresh();
+    assert.equal(await jump.isVisible(), false);
+    await page.evaluate(async () => { await mount('s_other'); await mount('s_test'); });
+    assert.equal(await page.locator('[data-question-call]').count(), 0);
+    assert.equal(await jump.isVisible(), false);
+    assert.equal(await draft.inputValue(), 'A follow-up I have not sent');
+    assert.deepEqual(writes, []);
+    questions = active;
     for (status of ['exited', 'error']) {
       await refresh();
       assert.equal(await page.locator('[data-question-call]').count(), 0);

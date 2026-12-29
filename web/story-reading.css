@@ -34,10 +34,10 @@
 }
 /* Keep both shortcuts clear of long choices, message tools and the running
    agent's Stop button. Scrolling or filling in a choice never resizes Story. */
-.story-panel:has(.story-fields, .story-ask-opts, .story-ask-reply) .story-head {
+.story-panel:has([data-question-call], .story-ask-opts, .story-ask-reply) .story-head {
   right: max(12px, min(3%, 24px), (100% - var(--story-width)) / 2);
 }
-.story-panel .story-feed:has(.story-fields, .story-ask-opts, .story-ask-reply) {
+.story-panel .story-feed:has([data-question-call], .story-ask-opts, .story-ask-reply) {
   margin-bottom: 54px;
   padding-bottom: 0;
 }
