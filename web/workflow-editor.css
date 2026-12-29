@@ -42,7 +42,12 @@
 .studio .wb-block [aria-pressed=true],.studio .wb-linking [data-pick] { background:#1b302f; border-color:#83dec8; box-shadow:0 0 0 3px #78d9c12e; }
 .studio .wb-block [data-pick]:hover { background:#223137; border-color:var(--node); }
 .studio .wb-block small { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:550; color:var(--node); }
+.studio .wb-block small.wb-long { margin-inline:-5px; gap:3px; font-size:11px; letter-spacing:-.015em; }
+.studio .wb-block .wb-long svg { width:14px; height:14px; flex:none; }
 .wb-block :is(small,b,span) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:1.35; }
+.wb-block:is(.wb-missing,.wb-reopen) span,.studio .wf-dialog .wb-fields .wb-warning { color:#ffcb88; }
+.studio .wb-block.wb-missing [data-pick] { border-color:#c68b4f; border-style:dashed; }
+.wb-fields .wb-warning { margin:0; font-size:13px; }
 .wb-block b { font-size:14px; font-weight:630; }
 .wb-block span { font-size:12px; font-weight:450; color:#a6b8c1; }
 .studio .wb-block [data-in],.studio .wb-block [data-port] { position:absolute; display:flex; left:0; top:50%; transform:translate(-50%,-50%);

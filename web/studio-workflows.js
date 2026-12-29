@@ -413,6 +413,7 @@ export function mountWorkflows(root,{signal,params,filters,devices,projects,sync
       </div>
       <button data-act="edit">Edit step…</button>
       ${ss?`<small>${esc(ss.id)} ${esc(ss.branch || '')}</small>`:''}
+      ${f.goal?`<section data-shared-goal><h3>Workflow goal</h3><p>${esc(f.goal)}</p></section>`:''}
       ${s.needs.length?`<section><h3>Inputs · ${s.needs.length-s.waiting.length}/${s.needs.length}</h3>${s.needs.map(k=>{
         const p=pick(f,k);
         return `<button class="wf-input" data-jump="${k}" data-state="${p.state}"><b>${esc(p.name)}</b><span>${esc(p.output || status(p))}</span></button>`;
@@ -515,6 +516,7 @@ export function mountWorkflows(root,{signal,params,filters,devices,projects,sync
       const inputs=s.needs.map(k=>pick(f,k));
       const unlocks=f.steps.filter(n=>n.waiting.length===1 && n.waiting[0]===s.id);
       const dlg=studioDialog(root,s.id==='approval'?'Approve design v'+f.design.version:s.name,`
+        ${f.goal?`<h3>Workflow goal</h3><p>${esc(f.goal)}</p>`:''}
         <p>${esc(s.task)}</p>${inputs.map(n=>`<h3>${esc(n.name)}</h3><p>${esc(n.output)}</p>`).join('')}
         ${s.checks?`<h3>Acceptance criteria</h3><p>${esc(s.checks)}</p>`:''}
         ${s.id!=='approval'?'<label>Decision notes<textarea rows="3" maxlength="2000" placeholder="What should the next agent use?"></textarea></label>':''}

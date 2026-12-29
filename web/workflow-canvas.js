@@ -16,7 +16,10 @@ function wire(a,b,vertical){
   return 'M'+a.x+' '+a.y+' C'+(a.x+r)+' '+a.y+' '+(b.x-r)+' '+b.y+' '+b.x+' '+b.y;
 }
 
-function arrange(nodes,vertical){
+const overlaps=(a,b)=>Math.abs(a.x-b.x)<width+18 && Math.abs(a.y-b.y)<height+18;
+
+// Prefer a short stack of branches to shrinking three parallel agents across a phone.
+export function arrangeWorkflow(nodes,compact){
   const ranks=new Map(),columns=[],points=new Map();
   for(const s of nodes){
     const rank=s.needs.length?1+Math.max(...s.needs.map(id=>ranks.get(id))):0;
@@ -24,16 +27,25 @@ function arrange(nodes,vertical){
     (columns[rank] ||= []).push(s);
   }
   const lanes=Math.max(...columns.map(c=>c.length));
+  const vertical=compact && (lanes<=2 || columns.length>=lanes);
+  const margin=compact?18:32;
+  const free=p=>![...points.values()].some(other=>overlaps(p,other));
+  // Reserve manual positions before placing new steps. Older saved graphs can
+  // contain overlapping coordinates. Give each obscured step a free slot.
+  for(const s of nodes)if(s.point && free(s.point))points.set(s.id,s.point);
   for(const [i,col] of columns.entries())for(const [j,s] of col.entries()){
+    if(points.has(s.id))continue;
     const v=(lanes-col.length)/2+j;
-    points.set(s.id,s.point || {x:32+(vertical?v*184:i*222),y:28+(vertical?i*135:v*128)});
+    const p={x:margin+(vertical?v*184:i*(compact?208:222)),y:28+(vertical?i*135:v*128)};
+    while(!free(p))p.y+=128;
+    points.set(s.id,p);
   }
-  return points;
+  return {points,vertical,margin};
 }
 
 export function workflowCanvas(dialog,{select,connect,move,describe,notice}){
   const view=dialog.querySelector('[data-work-view]'), plane=view.firstElementChild, surface=plane.firstElementChild;
-  let nodes=[],active,positions,zoom=1,custom=false,vertical,drag,link;
+  let nodes=[],active,positions,zoom=1,custom=false,compact,vertical,margin,drag,link;
   const target=id=>surface.querySelector('[data-block="'+id+'"]');
   const coords=e=>{
     const box=surface.getBoundingClientRect();
@@ -47,9 +59,9 @@ export function workflowCanvas(dialog,{select,connect,move,describe,notice}){
       (to?stroke(port(positions.get(drag.id),true,vertical),to,'draft'):'');
   }
   function size(){
-    const w=Math.max(...[...positions.values()].map(p=>p.x+width+32));
+    const w=Math.max(...[...positions.values()].map(p=>p.x+width+margin));
     const h=Math.max(...[...positions.values()].map(p=>p.y+height+28));
-    if(!custom)zoom=Math.max(vertical ? .81 : .64,Math.min(1,view.clientWidth/w,view.clientHeight/h));
+    if(!custom)zoom=Math.max(compact ? .81 : .64,Math.min(1,view.clientWidth/w,view.clientHeight/h));
     const left=Math.max(0,(view.clientWidth-w*zoom)/2),top=Math.max(0,(view.clientHeight-h*zoom)/2);
     plane.style.cssText='width:'+Math.ceil(w*zoom)+'px;height:'+Math.ceil(h*zoom)+'px';
     surface.style.cssText='width:'+w+'px;height:'+h+'px;left:'+left+'px;top:'+top+'px;transform:scale('+zoom+')';
@@ -57,16 +69,16 @@ export function workflowCanvas(dialog,{select,connect,move,describe,notice}){
   }
   function draw(next,selected,follow=false){
     nodes=next;active=selected;link=drag=null;
-    vertical=view.clientWidth<540;
-    positions=arrange(nodes,vertical);
+    compact=view.clientWidth<540;
+    ({points:positions,vertical,margin}=arrangeWorkflow(nodes,compact));
     surface.classList.toggle('wb-vertical',vertical);
     surface.innerHTML='<svg class="wb-lines" aria-hidden="true"></svg>'+nodes.map(s=>{
       const p=positions.get(s.id), label=s.kind==='human'?'You':s.kind==='design'?'Canvas':tools[s.tool] || s.tool;
       const info=describe(s);
-      return `<div data-block="${s.id}" class="wb-block wb-${s.kind}" style="left:${p.x}px;top:${p.y}px">
+      return `<div data-block="${s.id}" class="wb-block wb-${s.kind}${s.reopen?' wb-reopen':''}${s.missing?' wb-missing':''}" style="left:${p.x}px;top:${p.y}px">
         ${isSource(s)?'':'<i data-in></i>'}
-        <button type="button" data-pick aria-pressed="${active===s.id}" title="${esc(s.name+' · '+info)}">
-          <small>${icon(s.completedAt?'done':s.kind)}${esc(label)}</small><b>${esc(s.name)}</b><span>${esc(info)}</span>
+        <button type="button" data-pick aria-pressed="${active===s.id}" title="${esc(label+' · '+s.name+' · '+info)}">
+          <small${label.length>16?' class="wb-long"':''}>${icon(s.completedAt?'done':s.kind)}${esc(label)}</small><b>${esc(s.name)}</b><span>${esc(info)}</span>
         </button>
         ${s.id==='design'?'':`<button type="button" data-port title="Drag or click to connect" aria-label="Connect from ${esc(s.name)}">+</button>`}
       </div>`;
@@ -111,6 +123,9 @@ export function workflowCanvas(dialog,{select,connect,move,describe,notice}){
     if(d.port){
       const other=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-block]');
       edges();finishLink(d.id,other?.dataset.block);
+    }else if(nodes.some(s=>s.id!==d.id && overlaps(positions.get(s.id),positions.get(d.id)))){
+      draw(nodes,active);
+      notice('That space is occupied. Drop the step in an empty space.');
     }else move(d.id,positions);
   };
   surface.onpointercancel=()=>{if(drag)draw(nodes,active);};
@@ -133,7 +148,7 @@ export function workflowCanvas(dialog,{select,connect,move,describe,notice}){
   };
   const observer=new ResizeObserver(()=>{
     if(!nodes.length || drag)return;
-    if(vertical!==(view.clientWidth<540))draw(nodes,active);
+    if(compact!==(view.clientWidth<540))draw(nodes,active);
     else size();
   });
   observer.observe(view);

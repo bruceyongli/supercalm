@@ -71,7 +71,7 @@ try {
     const archivedRoot=designs.list(projectId,designId).design.root;
     db.prepare('DELETE FROM studio_canvases WHERE root=?').run(archivedRoot);
     const workflows=studioWorkflows({db,getSession,getProject,designs});
-    const plan={id:randomUUID(),projectId,designId,action:'create',title:'Agent Studio · Design handoff',steps:[
+    const plan={id:randomUUID(),projectId,designId,action:'create',title:'Agent Studio · Design handoff',goal:'Check chart on phone & tablet',steps:[
       {kind:'agent',tool:'codex',name:'Build A',task:'Build the chart',needs:['approval']},
       {kind:'agent',tool:'claude',name:'Build B',task:'Build the chart',needs:['approval']},
       {kind:'agent',tool:'codex',name:'Compare',task:'Verify delivery',needs:['n0','n1']},
@@ -230,10 +230,12 @@ try {
       await pick('.wf-switch [data-mode=queue]').click();await pick('.wf-events [data-jump=approval]').click();
       await pick('[data-act=approve]').click();
       assert.match(await pick('dialog').innerText(),/After approval[\s\S]*Build A[\s\S]*Build B[\s\S]*No session starts/);
+      assert.match(await pick('dialog').innerText(),/Check chart on phone & tablet/);
       await flowShot('approval-preview');
       await pick('dialog button[type=submit]').click();
       await pick('[data-act=launch]').waitFor();
       assert.equal(await pick('[data-node=n0]').getAttribute('data-state'),'ready');
+      assert.match(await pick('[data-shared-goal]').innerText(),/Check chart on phone & tablet/);
       for(const [step,sid] of [['n0','s_codex'],['n1','s_claude']]){
         await pick('[data-node='+step+']').click();
         await pick('[data-act=link]').click();
@@ -246,6 +248,16 @@ try {
         await pick('dialog button[type=submit]').click();
         await pick('[data-node='+step+'][data-state=done]').waitFor();
       }
+      await pick('[data-act=edit]').click();
+      assert.match(await pick('[data-block=approval]').innerText(),/Approved/);
+      await pick('[data-block=n0] [data-pick]').click();
+      await pick('[data-prop=sid]').selectOption('s_inspect');
+      assert.match(await pick('[data-block=n0]').innerText(),/Will reopen/);
+      assert.match(await pick('[data-block=n1]').innerText(),/Completed/);
+      await pick('[data-undo-step]').click();
+      assert.match(await pick('[data-block=n0]').innerText(),/Completed/);
+      await page.keyboard.press('Escape');
+      await pick('.wf-builder').waitFor({state:'detached'});
       await pick('[data-act=launch]').click();
       assert.match(await pick('#nl-task').inputValue(),/Delivered n0[\s\S]*Delivered n1/);
       await pick('#nl-cancel').click();
@@ -282,13 +294,29 @@ try {
       await pick('[data-scale=plus]').click();await pick('[data-scale=fit]').click();
       await pick('[data-create]').click();
       await pick('[data-wf-name]').fill('Same role, different settings');
+      await pick('[data-wf-template]').selectOption('explore');
+      assert.equal(await pick('.wb-missing').count(),3);
+      assert(await pick('[data-block] small').evaluateAll(labels=>labels.every(n=>n.scrollWidth<=n.clientWidth)));
+      await pick('.wb-missing [data-pick]').nth(1).click();
+      assert.equal(await pick('[data-prop=tool]').inputValue(),'opendesign');
+      assert(await pick('.wf-builder [type=submit]').isDisabled());
+      assert.match(await pick('[data-wb-note]').innerText(),/3 unavailable/);
       await pick('[data-wf-template]').selectOption('pair');
+      assert(await pick('.wf-builder [type=submit]').isEnabled());
       await flowShot('visual-builder');
       await pick('[data-wf-template]').selectOption('series');
       await pick('[data-row="0"] [data-prop=task]').fill('Compare screen candidates');
+      await pick('[data-wf-template]').selectOption('repair');
+      await pick('[data-keep-editing]').click();
+      assert.equal(await pick('[data-prop=task]').inputValue(),'Compare screen candidates');
       await pick('[data-copy]').first().click();
       await pick('[data-more] summary').click();
-      await pick('[data-row="1"] [data-prop=effort]').selectOption('low');
+      const effort=pick('[data-row="1"] [data-prop=effort]');
+      await effort.scrollIntoViewIfNeeded();
+      const top=await pick('.wb-side').evaluate(el=>el.scrollTop);
+      await effort.selectOption('low');
+      assert(await effort.evaluate(el=>el===document.activeElement && el.closest('details').open));
+      assert.equal(await pick('.wb-side').evaluate(el=>el.scrollTop),top);
       await flowShot('builder');
       await pick('dialog button[type=submit]').click();
       await pick('.wf-selected [data-node=n0][data-state=ready]').waitFor();
@@ -807,6 +835,9 @@ try {
       assert.equal(await pick('[data-prop=tool]').inputValue(),'codex');
       await pick('[data-prop=sid]').selectOption('s_codex');
       await page.mouse.move(1,1);
+      await page.keyboard.press('Escape');
+      await pick('[data-keep-editing]').click();
+      assert.equal(await pick('[data-prop=sid]').inputValue(),'s_codex');
       await flowShot('graph-editor');
       const stageHeight=async()=>(await pick('[data-work-view]').boundingBox()).height;
       const heightBefore=await stageHeight();
@@ -836,12 +867,20 @@ try {
       }
       assert.equal(await pick('.wb-lines path').count(),4);
       if(width===1440){
+        await block('Prototype A').dragTo(block('Prototype B'));
+        await pick('[data-wb-note]').filter({hasText:'occupied'}).waitFor();
+        assert.notEqual((await block('Prototype A').boundingBox()).y,(await block('Prototype B').boundingBox()).y);
         const b=await block('Build').boundingBox();
         await page.mouse.move(b.x+55,b.y+40);
         await page.mouse.down();
         await page.mouse.move(b.x+66,b.y+110,{steps:12});
         await page.mouse.up();
         assert((await block('Build').boundingBox()).y>b.y+20);
+        const css=()=>block('Build').evaluate(el=>el.parentElement.style.cssText);
+        const moved=await css();
+        await pick('.wf-builder [data-add]').click();
+        assert.equal(await css(),moved);
+        await pick('[data-undo-step]').click();
       }
       await pick('.wf-builder [type=submit]').click();
       await pick('.wf-builder').waitFor({state:'detached'});
@@ -853,6 +892,11 @@ try {
       if(width===1440)assert(loadSaved().steps[3].point);
       await card(created).locator('[data-edit-flow]').click();
       await pick('[data-wf-change]').fill('Add final sign-off');
+      await pick('[data-switch-goal]').click();
+      await pick('.wf-builder [type=submit]').click();
+      await pick('[data-wb-note]').filter({hasText:'Revise with AI'}).waitFor();
+      assert.equal(await pick('[data-wf-change]').inputValue(),'Add final sign-off');
+      assert.equal(loadSaved().rev,1);
       await pick('[data-generate]').click();
       await pick('[data-wb-note]').filter({hasText:'Draft ready'}).waitFor();
       assert.equal(await pick('[data-block]').count(),6);

@@ -222,5 +222,9 @@ try {
     console.log('Verified profile, normal HTTP launch, real Git branch, device export, resume instructions and canvas import passed');
   }
   console.log('studio_api: 3 isolated checkouts, one base, explicit permissions, scoped diff, replay and no real agents passed');
-} finally { db?.close(); await rm(dir,{force:true,recursive:true}); }
+} finally {
+  db?.close();
+  // The server's background model scan can finish writing the catalog during cleanup.
+  await rm(dir,{force:true,recursive:true,maxRetries:3,retryDelay:100});
+}
 process.exit(0);

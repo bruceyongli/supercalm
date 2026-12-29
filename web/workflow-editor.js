@@ -133,14 +133,27 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
   const newId=()=>'n'+nextIndex++;
   const selected=()=>steps.find(s=>s.id===active);
   const bound=s=>sessionMap.get(s.sid);
-  const describe=s=>isSource(s)?s.id==='design'?source.selectedOptions[0]?.textContent:'Before work starts':
-    s.completedAt?'Completed':s.kind==='human'?'Approval':s.sid?bound(s)?.title || s.sid:'New session';
-  const notice=text=>{note.textContent=text;};
+  const missing=s=>s.kind==='agent' && !s.sid && !catalog.some(t=>t.id===s.tool) &&
+    !flow?.steps.some(n=>n.id===s.id && !n.sid && n.tool===s.tool);
+  const unresolved=()=>steps.filter(missing).length;
+  function designSteps(){
+    if(source.value===flow?.designId)return flow.steps.filter(isSource);
+    const version=versions.find(v=>v.id===source.value);
+    return [sourceNodes[0],{...sourceNodes[1],completedAt:version?.approvedAt}];
+  }
+  const reviewStatus=s=>s.completedAt?'Approved':s.state==='locked'?'Awaiting revision':'Pending approval';
+  const describe=s=>s.id==='design'?source.selectedOptions[0]?.textContent:s.id==='approval'?reviewStatus(s):
+    s.missing?'Choose an agent':s.reopen?'Will reopen':s.completedAt?'Completed':
+    s.kind==='human'?'Approval':s.sid?bound(s)?.title || s.sid:'New session';
+  function notice(text){
+    const count=unresolved();
+    note.textContent=text || (count?`${count} unavailable ${count===1?'agent':'agents'}. Choose an agent or existing session for each marked step.`:'');
+  }
   const snapshot=()=>({steps:structuredClone(steps),active,title:title.value,goal:brief.value,designId:priorDesign,changed,revise:!request.hidden,canRevise:!toggle.hidden});
-  let field;
+  let field,currentTemplate='';
   function checkpoint(key){
     if(key && field===key)return;
-    if(key!==brief && key!==title)template.value='';
+    if(key!==brief && key!==title)template.value=currentTemplate='';
     field=key;
     undo.push(snapshot());if(undo.length>50)undo.shift();
     redo.length=0;if(key!==brief && key!==title)changed=true;
@@ -156,7 +169,7 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
     const state=stack.pop();
     steps=state.steps;active=state.active;title.value=state.title;brief.value=state.goal;
     promptMode(state.revise,state.canRevise);
-    template.value='';source.value=priorDesign=state.designId;changed=state.changed;field=null;
+    template.value=currentTemplate='';source.value=priorDesign=state.designId;changed=state.changed;field=null;
     draw();
   }
   q('[data-undo-step]').onclick=()=>undoChange(undo,redo);
@@ -194,12 +207,25 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
   function ordered(){
     return orderSteps(steps.map(s=>({...s,needs:source.value && !s.needs.length?['approval']:s.needs})),!!source.value);
   }
-  function draw(follow=false){
-    notice('');alert.textContent='';syncUndo();
-    source.title=source.value?source.selectedOptions[0].textContent:'Attach a saved design and its approval step';
-    const all=source.value?[...sourceNodes,...ordered()]:ordered();
+  function paint(follow=false){
+    const rows=ordered();
+    const impact=flow && editImpact(flow,rows,source.value,brief.value.trim());
+    for(const s of rows){
+      s.missing=missing(s);
+      if(s.completedAt && impact?.changed.has(s.id)){
+        s.reopen=true;
+        s.completedAt=null;
+      }
+    }
+    const all=source.value?[...designSteps(),...rows]:rows;
     if(!all.some(s=>s.id===active))active=steps[0].id;
     canvas.draw(all,active,follow);
+  }
+  function draw(follow=false){
+    notice('');alert.textContent='';syncUndo();
+    go.disabled=waiting || !!unresolved();
+    source.title=source.value?source.selectedOptions[0].textContent:'Attach a saved design and its approval step';
+    paint(follow);
     inspector();
     for(const el of dialog.querySelectorAll('[data-add],[data-approval],[data-copy]'))el.disabled=steps.length>=20;
   }
@@ -208,6 +234,7 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
     side.scrollTop=0;
     if(!s){
       side.innerHTML=`<h3>Design & approval</h3><p>${esc(source.selectedOptions[0].textContent)}</p>
+        <p>Design review · <strong>${reviewStatus(designSteps()[1])}</strong></p>
         <p>The design and its review stay together. Choose another version in Design input or remove both steps.</p>
         ${button('detach','Remove design input')}`;
       q('[data-detach]').onclick=()=>{source.value='';source.onchange();};
@@ -227,6 +254,7 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
         ${!human?button('copy','Duplicate','title="Add a parallel copy"'):''}
         ${button('remove','Remove',steps.length===1?'disabled':'')}
       </div>
+      ${missing(s)?'<p class="wb-warning">This agent is unavailable. Choose another agent or link a session below.</p>':''}
       <label>Name<input data-prop="name" maxlength="50" value="${esc(s.name)}"></label>
       ${human?'':`<label>Session<select data-prop="sid">${option('','New session when started',!s.sid)}
         ${s.sid && !bound(s)?option(s.sid,'Unavailable · '+s.sid,true):''}
@@ -251,22 +279,33 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
       // Bridge through a removed node, retaining the other dependencies.
       for(const next of steps)if(next.needs.includes(s.id))
         next.needs=[...new Set(next.needs.flatMap(id=>id===s.id?s.needs:[id]))];
-      active=steps[0].id;arrange();
+      active=steps[0].id;draw(true);
     };
   }
   dialog.onbeforeinput=e=>{
     if(e.target!==request && e.target.matches('input,textarea'))checkpoint(e.target);
   };
+  brief.oninput=()=>{if(flow)paint();};
   side.oninput=e=>{
     const key=e.target.dataset.prop,s=selected();
     if(!s || !key || e.target.tagName==='SELECT')return;
     s[key]=e.target.value;
     if(key==='name')canvas.rename(s.id,s.name);
+    else if(flow)paint();
   };
   side.onchange=e=>{
     const key=e.target.dataset.prop,s=selected(),value=e.target.value;
-    if(e.target.dataset.need){connect(e.target.dataset.need,s.id);q('[data-inputs]').open=true;return;}
-    if(!s || !key || e.target.tagName!=='SELECT')return;
+    const need=e.target.dataset.need;
+    if(!s || (!need && (!key || e.target.tagName!=='SELECT')))return;
+    const scroll=side.scrollTop,inputs=q('[data-inputs]').open,more=q('[data-more]').open;
+    if(need)connect(need,s.id);
+    else setOption(s,key,value);
+    q('[data-inputs]').open=inputs;
+    q('[data-more]').open=more;
+    side.scrollTop=scroll;
+    q(need?'[data-need="'+need+'"]':'[data-prop="'+key+'"]')?.focus({preventScroll:true});
+  };
+  function setOption(s,key,value){
     checkpoint();
     s[key]=value;
     if(key==='sid' || key==='tool'){
@@ -275,8 +314,7 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
     }
     if(key==='model')s.effort='';
     draw();
-    if(key==='model' || key==='effort')q('[data-more]').open=true;
-  };
+  }
   function arrange(){
     for(const s of steps)delete s.point;
     draw(true);
@@ -298,7 +336,7 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
       else Object.assign(node,{name:'New step',tool:catalog[0]?.id || 'codex',task:'Complete this step and report results.'});
       steps.push(node);
     }
-    active=node.id;arrange();
+    active=node.id;draw(true);
     q('[data-prop=name]').select();
   }
   q('[data-add]').onclick=()=>add('agent');
@@ -307,7 +345,7 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
     checkpoint();
     priorDesign=source.value;
     if(!source.value)for(const s of steps)s.needs=s.needs.filter(key=>key!=='approval');
-    arrange();
+    draw(true);
   };
   function install(rows,prior=[]){
     const ids=rows.map(s=>prior[s.ref]?.id || newId());
@@ -316,7 +354,7 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
       const needs=after.map(k=>ids[k]);
       if(needs.length && keep?.needs.includes('approval'))needs.unshift('approval');
       return {id:ids[i],name,task,kind,tool,sid:keep?.sid || sid,model:keep?.model,effort:keep?.effort,
-        checks:keep?.checks,completedAt:keep?.completedAt,needs};
+        checks:keep?.checks,completedAt:keep?.completedAt,point:keep?.point,needs};
     });
     active=steps[0].id;
     draw();
@@ -330,15 +368,20 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
       title.value=run.title.slice(0,100);
       source.value=priorDesign='';
       install(rows);
-    }else {
-      const rows=templateSteps(value,catalog);
-      install(rows);
-      const replaced=rows.filter(s=>s.replaces).map(s=>tools[s.replaces]+' → '+tools[s.tool]);
-      if(replaced.length)notice('Unavailable agents replaced in this draft. '+replaced.join(' · '));
-    }
-    template.value=value;
+    }else install(templateSteps(value));
+    template.value=currentTemplate=value;
   }
-  template.onchange=()=>{const value=template.value;if(value){checkpoint();preset(value);}};
+  template.onchange=async()=>{
+    const value=template.value;
+    if(!value)return;
+    if(!currentTemplate || runs.some(r=>r.id===currentTemplate)){
+      template.value=currentTemplate;
+      const ok=await confirmChange('Replace these steps?',
+        '<p>Using this template replaces the current steps, connections and session links in this draft. You can undo this change before saving.</p>','Replace steps');
+      if(!ok)return;
+    }
+    checkpoint();preset(value);
+  };
   const controller=new AbortController();
   dialog.addEventListener('close',()=>controller.abort(),{once:true});
   generate.onclick=async()=>{
@@ -362,23 +405,32 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
       install(result.steps,prior);
       notice('Draft ready. Review the steps or undo to restore the previous graph.');
     }catch(e){if(dialog.open)notice(e.message);}
-    finally{waiting=false;go.disabled=false;generate.textContent=brief.hidden?'Revise with AI':'Generate with AI';q('.wf-dialog-body').inert=false;}
+    finally{waiting=false;go.disabled=!!unresolved();generate.textContent=brief.hidden?'Revise with AI':'Generate with AI';q('.wf-dialog-body').inert=false;}
   };
   function confirmChange(heading,body,label){
     return new Promise(resolve=>{
       const dlg=studioDialog(root,heading,body,label);
+      dlg.q('footer').insertAdjacentHTML('afterbegin',button('keep-editing','Keep editing'));
+      dlg.q('[data-keep-editing]').onclick=dlg.close;
+      dlg.q('[data-keep-editing]').focus();
       dlg.dialog.addEventListener('close',()=>resolve(false),{once:true});
       dlg.submit(()=>{resolve(true);});
     });
   }
   if(flow)q('[data-delete-flow]').onclick=async()=>{
-    if(waiting || go.disabled)return;
+    if(waiting || (go.disabled && !unresolved()))return;
     const confirm=studioDialog(root,'Delete workflow?',`<h3>${esc(flow.title)}</h3>
       <p>This removes the workflow, its history and its session links. Sessions, files and saved designs will stay intact. Running work will continue.</p>`,'Delete workflow');
     confirm.dialog.classList.add('wb-delete');
     confirm.submit(async()=>{await remove();close();});
   };
   submit(async()=>{
+    if(request.value.trim()){
+      promptMode(true);
+      request.focus();
+      notice('This request has not been applied. Choose Revise with AI or clear the request before saving.');
+      return false;
+    }
     const rows=ordered();
     const goal=brief.value.trim(),name=title.value.trim() || goal.split(/[\n。.!?]/)[0].trim().slice(0,100) || rows[0].name;
     const bad=rows.find(s=>!s.name.trim() || !s.task.trim());
@@ -419,4 +471,13 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
     preset(selectedRun?.id || (focusDesign?'pair':'series'));
     brief.focus();
   }
+  const draft=()=>JSON.stringify([title.value,brief.value,request.value,q('[data-wf-device]').value,source.value,steps]);
+  const initial=draft();
+  async function dismiss(){
+    if(draft()===initial || await confirmChange('Discard unsaved changes?',
+        '<p>Your edits will be lost if you leave this workflow.</p>','Discard changes'))close();
+  }
+  dialog.oncancel=e=>{e.preventDefault();dismiss();};
+  dialog.onclick=e=>{if(e.target===dialog)dismiss();};
+  q('[data-dismiss]').onclick=dismiss;
 }

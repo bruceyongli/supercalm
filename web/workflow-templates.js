@@ -33,13 +33,11 @@ export const templates=[
   ['blank','Single step',[['codex','Work on task','Complete the workflow goal and report evidence.']]]
 ];
 
-export function templateSteps(key,catalog){
-  const ids=catalog.map(t=>t.id);
-  const choose=id=>ids.includes(id)?id:(catalog.find(t=>t.role==='designer' && !['claude','codex'].includes(id))?.id ||
-    catalog.find(t=>t.role!=='designer')?.id || ids[0] || id);
+// Preserve the requested role. The editor lets the operator resolve missing
+// agents explicitly, including by choosing an existing project session.
+export function templateSteps(key){
   return templates.find(t=>t[0]===key)[2].map(([agent,name,task,...after])=>{
     if(agent==='human')return {name,task,after,kind:'human'};
-    const tool=choose(agent);
-    return {name,task,after,kind:'agent',tool,...(tool!==agent && {replaces:agent})};
+    return {name,task,after,kind:'agent',tool:agent};
   });
 }

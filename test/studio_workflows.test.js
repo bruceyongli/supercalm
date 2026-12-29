@@ -7,6 +7,7 @@ import { studioWorkflows, claimWorkflowLaunch } from '../src/studio_workflows.js
 import { planWorkflow } from '../src/studio_planner.js';
 import { workflowDevice, orderSteps } from '../web/workflow-plan.js';
 import { templates, templateSteps } from '../web/workflow-templates.js';
+import { arrangeWorkflow } from '../web/workflow-canvas.js';
 import { layout } from '../web/workflow-graph.js';
 import { workflowBrief, suggestedReturn } from '../web/studio-workflows.js';
 const db = new DatabaseSync(':memory:');
@@ -230,8 +231,24 @@ assert.throws(reload,/unavailable/);
 assert.deepEqual(sessions,originalSessions);
 const tools=[{id:'codex',label:'Codex'},{id:'claude',label:'Claude Code'}];
 for(const [key] of templates){
-  const nodes=templateSteps(key,tools).map((s,i)=>({...s,id:'n'+i,needs:s.after.map(n=>'n'+n)}));
+  const nodes=templateSteps(key).map((s,i)=>({...s,id:'n'+i,needs:s.after.map(n=>'n'+n)}));
   assert.deepEqual(orderSteps(nodes),nodes);
+  if(key==='explore'){
+    assert.deepEqual(nodes.slice(0,3).map(s=>s.tool),['hermes-claude-design','opendesign','impeccable']);
+    const {vertical,points}=arrangeWorkflow(nodes,true);
+    assert.equal(vertical,false);
+    assert.equal(new Set(nodes.slice(0,3).map(n=>points.get(n.id).x)).size,1);
+    assert(points.get('n3').x>points.get('n0').x);
+  }
+  // A draft from an older editor may already contain stacked steps.
+  nodes[0].point={x:32,y:28};
+  if(nodes[1])nodes[1].point={x:32,y:28};
+  for(const compact of [false,true]){
+    const {points}=arrangeWorkflow(nodes,compact);
+    assert.deepEqual(points.get('n0'),{x:32,y:28});
+    for(const [id,a] of points)for(const [other,b] of points)if(other!==id)
+      assert(Math.abs(a.x-b.x)>=164 || Math.abs(a.y-b.y)>=88);
+  }
 }
 const devices=[{id:'bb2',online:true,default:true},{id:'bb1',online:true}];
 assert.equal(workflowDevice({launch_node:'bb1'},devices,'bb2'),'bb1');
