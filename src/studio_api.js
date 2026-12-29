@@ -103,8 +103,14 @@ if (EXECUTION_NODE === 'local') {
     return {design:designs.reference(id),flow:related[0] || null,flows:related};
   }));
   route('GET', '/api/studio/workflows', handle((_req, _params, url) =>
-    flows.load(url.searchParams.get('project'), url.searchParams.get('id'))));
-  route('POST', '/api/studio/workflows', handle(async req => flows.submit(await studioRequest(req, 300000))));
+    url.searchParams.get('overview')==='1' ? flows.overview() :
+      flows.load(url.searchParams.get('project'), url.searchParams.get('id'))));
+  route('POST', '/api/studio/workflows', handle(async req => {
+    const request=await studioRequest(req,300000);
+    if(request?.action==='create' && request.device && !executionDeviceList().some(d=>d.id===request.device && d.launchable!==false))
+      throw invalid('Choose a registered device.');
+    return flows.submit(request);
+  }));
   route('GET', '/api/studio/designs', handle(async (_req, _params, url) => {
     if(url.searchParams.has('saved'))return {canvases:designs.saved(url.searchParams.get('project'))};
     const thread=url.searchParams.get('thread');

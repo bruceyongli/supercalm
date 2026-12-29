@@ -54,9 +54,9 @@ export function layout(steps,w,h) {
   // five-column workflow scrolled even when all five labels fit on screen.
   const dx=portrait?142:124;
   const width=Math.max(w,dx*(portrait?lanes:count));
-  const height=Math.max(h,portrait ? count*91+10 : lanes*174+96);
+  const height=Math.max(h,portrait ? count*90+6 : lanes*146+34);
   const gap=portrait?Math.min(115,(height-10)/count):Math.min(240,width/count);
-  const span=portrait?Math.min(width/lanes,196):Math.min(200,(height-96)/lanes);
+  const span=portrait?Math.min(width/lanes,196):Math.min(180,(height-34)/lanes);
   for (const [i,col] of cols.entries()) for (const [j,s] of col.entries()) {
     const a=(i-(count-1)/2)*gap, b=(j-(col.length-1)/2)*span;
     positions.set(s.id,{x:width/2+(portrait?b:a),y:height/2+(portrait?a:b),rank:i});
@@ -82,7 +82,7 @@ function linkPath(from,to,L,back) {
     return `M${x-18} ${y-12} C${x-76} ${y-17} ${X+86} ${Y-26} ${X+20} ${Y-12}`;
   }
   if (back || jump) {
-    const via=back?L.height-64:54, side=back?-1:1;
+    const via=back?L.height-12:12, side=back?-1:1;
     return `M${x} ${y} h${side*33} C${x+side*75} ${y} ${x+side*44} ${via} ${x+side*76} ${via} H${X-side*76} C${X-side*44} ${via} ${X-side*75} ${Y} ${X-side*31} ${Y} H${X-side*23}`;
   }
   return `M${x} ${y} C${x+(X-x)*.56} ${y} ${x+(X-x)*.44} ${Y} ${X-24} ${Y}`;
@@ -91,19 +91,16 @@ function linkPath(from,to,L,back) {
 export function mapMarkup(flow,selected,L) {
   const {width,height,positions}=L;
   const byId=id=>flow.steps.find(s=>s.id===id);
-  const edges=[];
+  const edges=[], prefix='wf-'+flow.id+'-';
   function edge(from,to,back) {
     const a=positions.get(from.id), b=positions.get(to.id);
     const kind=back?'back':from.state==='done'?'passed':from.state==='running'?'live':'pending';
     const focus=from.id===selected || to.id===selected;
-    edges.push(`<path data-from="${from.id}" data-to="${to.id}" d="${linkPath(a,b,L,back)}" class="wf-line ${kind} ${focus?'focus':''}" marker-end="url(#wf-${kind})"><title>${esc(from.name)} → ${esc(to.name)}</title></path>`);
+    edges.push(`<path data-from="${from.id}" data-to="${to.id}" d="${linkPath(a,b,L,back)}" class="wf-line ${kind} ${focus?'focus':''}" marker-end="url(#${prefix}${kind})"><title>${esc(from.name)} → ${esc(to.name)}</title></path>`);
   }
   for (const s of flow.steps) for (const id of s.needs) edge(byId(id),s,false);
-  const shown=new Set();
-  for (const e of flow.history.filter(e=>e.type==='return').reverse()) {
-    if (!shown.has(e.target) && byId(e.target)?.feedback===e.reason) { edge(byId(e.step),byId(e.target),true); shown.add(e.target); }
-  }
-  const markers=['back','passed','live','pending'].map(k=>`<marker id="wf-${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="${k}" d="M0 0 10 5 0 10Z"/></marker>`).join('');
+  for(const e of flow.returns || [])edge(byId(e.step),byId(e.target),true);
+  const markers=['back','passed','live','pending'].map(k=>`<marker id="${prefix}${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="${k}" d="M0 0 10 5 0 10Z"/></marker>`).join('');
   return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true"><defs>${markers}</defs>${edges.join('')}</svg>`+
     flow.steps.map(s=>{
       const {x,y}=positions.get(s.id);
@@ -117,7 +114,7 @@ export function mapMarkup(flow,selected,L) {
       const text=wait && s.waiting.length>1 ? 'Needs '+s.waiting.length+' inputs' :
         wait && s.waiting[0]==='approval'?'After approval':
         wait && wait.length<=(compact?8:13)?'After '+wait:
-        s.id==='design' && s.state==='done' ? s.output : status(s);
+        s.id==='design' && s.state==='done' && flow.design ? 'Prototype v'+flow.design.version : status(s);
       const title=[s.name,info,s.session?.model || s.model,status(s),s.session?.id].filter(Boolean).join(' · ')+(detail?'\n'+detail.slice(0,360):'');
       return `<button class="wf-stop" data-node="${s.id}" data-state="${s.state}" aria-pressed="${s.id===selected}" style="left:${x}px;top:${y}px;width:${Math.min(178,(L.portrait?L.span:L.gap)-6)}px" title="${esc(title)}">
         <span class="wf-top"><small>${esc(shortOwner)}</small><b>${esc(s.name)}</b></span>
@@ -133,8 +130,9 @@ export function workflowMap(view,select,enter,signal) {
   let flow,chosen,zoom=1,drag,last='';
   function render(force=false) {
     if (!flow || !view.clientWidth) return;
-    const L=layout(flow.steps,view.clientWidth,view.clientHeight);
-    const key=JSON.stringify([L.width,L.height,L.portrait,flow.rev,flow.steps.map(s=>[s.state,s.name,status(s),s.session?.effort,s.session?.model,s.session?.id])]);
+    const L=layout(flow.steps,view.clientWidth,0);
+    view.parentElement.style.setProperty('--chart-height',L.height+'px');
+    const key=JSON.stringify([L.width,L.height,L.portrait,flow.rev,flow.steps]);
     surface.style.width=L.width*zoom+'px';
     surface.style.height=L.height*zoom+'px';
     drawing.classList.toggle('wf-portrait',L.portrait);
@@ -176,11 +174,12 @@ export function workflowMap(view,select,enter,signal) {
       render(changed);
       if (follow || changed) center(id);
     },
+    center,
     scale(key) {
-      const L=layout(flow.steps,view.clientWidth,view.clientHeight);
+      const L=layout(flow.steps,view.clientWidth,0);
       const auto=Math.min(1,view.clientWidth/L.width,view.clientHeight/L.height);
       zoom=key==='fit' ? (zoom===auto ? 1 : auto) : Math.max(.45,Math.min(2,zoom*(key==='plus'?1.2:1/1.2)));
-      render(); center(chosen);
+      render(); center(chosen || flow.steps[0].id);
       return Math.round(zoom*100);
     }
   };

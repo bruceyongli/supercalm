@@ -5,7 +5,8 @@ import { requestStory } from './story-request.js';
 import { reportPreview } from './studio-review.js';
 import { fileReferences, isFileReference, localFilePath } from './file-reference.js';
 import { cleanPrototype, designDocument } from './design-canvas.js';
-import { workflowMap, icon, owner, attention, status, stamp } from './workflow-graph.js';
+import { icon, owner, attention, status, stamp } from './workflow-graph.js';
+import { workflowCards, matchesFilters } from './workflow-cards.js';
 import { editWorkflow, option, sessionOptions, studioDialog } from './workflow-editor.js';
 
 const href=(s,action)=>'session?'+new URLSearchParams({id:s.sid,...(action?{inspectWork:action}:{})});
@@ -75,166 +76,230 @@ export function workflowBrief(f,s,design) {
   }
   return fields.filter(Boolean).join('\n\n');
 }
-const sample={
-  id:'preview',title:'Parallel approaches',history:[],steps:[
-    {id:'n0',name:'Approach A',kind:'agent',tool:'codex',state:'ready',needs:[]},
-    {id:'n1',name:'Approach B',kind:'agent',tool:'claude',state:'ready',needs:[]},
-    {id:'n2',name:'Review result',kind:'human',state:'locked',needs:['n0','n1'],waiting:['n0','n1']},
-  ]
-};
-export function mountWorkflows(root,{signal,params,project,device,catalog,sessions,launch}) {
-  root.innerHTML=`<div class="wf-header"><select data-flow-list aria-label="Workflow"></select>
-    <span data-progress></span><button data-canvases title="Saved canvases" aria-label="Saved canvases">${icon('design')}<span>Canvases</span></button><button data-create>${icon('plus')}New workflow</button></div>
+export function mountWorkflows(root,{signal,params,filters,devices,projects,syncFilters,catalog,sessions,launch}) {
+  root.innerHTML=`<div class="wf-header"><span data-progress></span>
+    <button data-canvases title="Saved canvases" aria-label="Saved canvases">${icon('design')}<span>Canvases</span></button>
+    <button data-create>${icon('plus')}New workflow</button></div>
     <div data-wf-error role="alert"></div>
     <section class="wf-board" hidden>
-      <div class="wf-stage">
-        <div class="wf-legend"><span class="is-done">Delivered</span><span class="is-active">Working</span><span class="is-you">Needs you</span><span>Waiting</span></div>
-        <div class="wf-scroll"><div class="wf-plane"><div class="wf-drawing"></div></div></div>
-        <div class="wf-zoom">${['minus','fit','plus'].map((k,i)=>`<button data-scale="${k}" title="${['Zoom out','Fit or reset','Zoom in'][i]}" aria-label="${['Zoom out','Fit or reset','Zoom in'][i]}">${icon(k)}</button>`).join('')}</div>
-        <button data-queue></button>
-      </div>
-      <aside class="wf-inspector">
-        <div class="wf-switch"><button data-mode="step">Step</button><button data-mode="queue">Next up</button><button data-mode="history">Activity</button></div>
+      <div class="wf-cards" tabindex="0" aria-label="Workflow charts"></div>
+      <aside class="wf-inspector" aria-label="Workflow actions">
+        <div class="wf-switch"><button data-mode="queue">Needs you <b></b></button><button data-mode="step">Step</button><button data-mode="history">Activity</button>
+        <button data-expand title="Expand panel" aria-label="Expand panel" aria-pressed="false">${icon('expand')}</button></div>
         <div class="wf-content" tabindex="-1"></div>
       </aside>
-      <div class="wf-log"></div>
     </section>`;
   const q=s=>root.querySelector(s), board=q('.wf-board'), panel=q('.wf-content'), error=q('[data-wf-error]');
-  let flow,projectId,selected=params.step,flowId=params.flow,mode='step',epoch=0,panelAbort,interval,editing=false,loading=false;
-  const map=workflowMap(q('.wf-scroll'),id=>choose(id,false),openNode,signal);
-  const valid=token=>token===epoch && !signal.aborted && !root.hidden && projectId===project();
+  let items=[], visible=[], flow, projectId, selected=params.step, flowId=params.flow, mode=flowId?'step':'queue';
+  let epoch=0, refresh=0, panelAbort, interval, editing=false, loading=false, detailRequest;
+  let detailFor, inbox, previousStep, inboxScroll=0;
+  const deviceName=id=>devices().find(d=>d.id===id)?.label || id;
+  const cards=workflowCards(root,{signal,select,open:openNode,deviceName});
+  const valid=token=>token===epoch && !signal.aborted && !root.hidden;
   const setError=e=>{error.textContent=e?.message || '';};
-  const url=(endpoint,query={})=>'api/studio/'+endpoint+'?'+new URLSearchParams({project:projectId,...query});
-  const isSample=()=>flow===sample;
-  q('[data-canvases]').onclick=async()=>{
-    const {q:find,dialog}=studioDialog(root,'Saved canvases','<div class="dd-links" data-saved>Loading…</div>');
-    try{
-      const {canvases}=await api(url('designs',{saved:'1'}),{signal});
-      if(!dialog.open || signal.aborted)return;
-      find('[data-saved]').innerHTML=canvases.map(d=>{
-        const href=d.id?designURL(d):'studio?'+new URLSearchParams({canvas:d.root});
-        return `<a href="${esc(href)}">${esc(d.title || d.brief || 'Untitled canvas')} <small>${d.version?'v'+d.version:'Draft'}${d.approvedAt?' · Approved':''} ↗</small></a>`;
-      }).join('') || 'No saved canvases in this project.';
-    }catch(e){find('[data-saved]').textContent=e.message;}
-  };
+  const url=(endpoint,query={},id=projectId)=>'api/studio/'+endpoint+'?'+new URLSearchParams({project:id,...query});
   const design=()=>api(url('designs',{id:flow.designId}),{signal}).then(d=>d.design);
-  const current=()=>pick(flow,selected);
-
-  function reflect() {
-    if (!flow || root.hidden) return;
+  const current=()=>flow && pick(flow,selected);
+  const activeCard=()=>visible.find(f=>f.id===flowId);
+  const choices=new Map();
+  function reflect(){
+    if(root.hidden)return;
     const page=new URL('studio',document.baseURI);
-    page.search=new URLSearchParams({project:projectId,...(isSample()?{}:{flow:flow.id,step:selected})});
+    page.search=new URLSearchParams({...(filters.project && {project:filters.project}),
+      ...(filters.device && {device:filters.device}),...(flowId && {flow:flowId,step:selected})});
     if(location.pathname===page.pathname)history.replaceState(history.state,'',page);
-    try {localStorage.setItem('studio.workflow.project',projectId);}catch{}
   }
-  function choose(id,follow=true,show=true) {
-    if (!flow || !pick(flow,id))return;
-    mode='step';selected=id;
-    map.paint(flow,id,follow);
-    inspect();
+  function expand(full){
+    board.classList.toggle('wf-expanded',full);
+    const button=q('[data-expand]');
+    button.setAttribute('aria-pressed',String(full));
+    button.title=full?'Show charts':'Expand panel';
+    button.setAttribute('aria-label',button.title);
+  }
+  function switchMode(next){
+    mode=next;
+    for(const b of q('.wf-switch').querySelectorAll('[data-mode]')){
+      b.setAttribute('aria-pressed',String(b.dataset.mode===mode));
+      b.disabled=b.dataset.mode!=='queue' && !visible.length;
+    }
+  }
+  function queue(preserve=false){
+    const offset=preserve?panel.scrollTop:inboxScroll;
+    ++epoch;detailRequest?.abort();panelAbort?.abort();
+    flow=flowId=selected=projectId=detailFor=undefined;
+    switchMode('queue');
+    cards.highlight(null,null);
+    panel.innerHTML=inbox.html;
+    panel.scrollTop=offset;
     reflect();
-    if(show && board.clientWidth<910) q('.wf-inspector').scrollIntoView({block:'nearest',behavior:'instant'});
   }
-  function openNode(id) {
-    const s=pick(flow,id);
-    if(s?.session)navigate(href(s));
-    else if(s?.kind==='design' || s?.id==='approval') preview();
-    else choose(id);
-  }
-  function paint(data,{prefer,focus=false,quiet=false}={}) {
-    const old=flow;
-    flow=data.flow || sample;
-    flowId=isSample()?undefined:flow.id;
-    if(!pick(flow,prefer || selected) || old && old.id!==flow.id && !prefer) selected=null;
-    selected=pick(flow,prefer)?.id || selected || focusStep(flow).id;
-    const list=q('[data-flow-list]');
-    list.innerHTML=isSample()?option('','Example · Parallel approaches'):data.items.map(f=>option(f.id,f.title,f.id===flow.id)).join('');
-    list.disabled=isSample();
-    board.hidden=false;
-    board.dataset.sample=String(isSample());
-    q('[data-progress]').textContent=isSample()?'Preview only':flow.steps.filter(s=>s.state==='done').length+' / '+flow.steps.length+' complete';
-    const queue=active(flow), human=queue.filter(s=>['decision','question','blocked','rework','stopped'].includes(s.state));
-    const next=q('[data-queue]');
-    next.hidden=!queue.length || isSample();
-    next.innerHTML=human.length?`<b>${human.length}</b> Needs you ${icon('arrow')}`:`<b>${queue.length}</b> Next up ${icon('arrow')}`;
-    next.classList.toggle('wf-attention',!!human.length);
-    q('.wf-log').innerHTML=isSample()?'Example workflow · No sessions started':
-      `<button data-mode="history"><i></i>Live</button>${historyEntries(flow).slice(0,1).map(e=>activity(flow,e)).join('')}<button data-mode="history">Activity ${icon('arrow')}</button>`;
-    map.paint(flow,selected,focus);
-    reflect();
-    const sameStep=quiet && old?.id===flow.id && old.rev===flow.rev && mode==='step';
-    if(!sameStep || JSON.stringify(pick(old,selected))!==JSON.stringify(current()))inspect(quiet);
-  }
-
-  async function load(id,quiet=false) {
-    if (root.hidden || signal.aborted) return;
-    if(quiet && (loading || editing || document.hidden || isInteracting(panel) || q('dialog[open]')))return;
-    const changed=projectId && projectId!==project();
-    projectId=project();
-    if(changed){flowId=selected=flow=undefined;mode='step';}
-    if(id!==undefined){flowId=id;selected=null;mode='step';}
+  async function select(id,key,next='step',follow=true,preserve=false){
+    const card=visible.find(f=>f.id===id);
+    if(!card || editing || signal.aborted || root.hidden)return;
     const token=++epoch;
-    if(!quiet){board.hidden=true;setError(null);q('[data-flow-list]').disabled=true;}
-    if(!projectId){setError(Error('Choose a registered project.'));return;}
-    loading=true;
-    try {
-      const data=await api(url('workflows',flowId?{id:flowId}:{}),{signal});
-      if(!valid(token))return;
-      if(data.projectId!==projectId || !Array.isArray(data.items))throw Error('Cannot load workflows.');
-      if(quiet && (isInteracting(panel) || q('dialog[open]')))return;
-      setError(null);
-      if(!quiet || board.hidden || (data.flow?.id || 'preview')!==flow?.id || data.flow?.rev!==flow?.rev ||
-         data.flow?.steps.some((s,i)=>JSON.stringify(s.session)!==JSON.stringify(flow?.steps[i]?.session)) ||
-         data.items.length!==q('[data-flow-list]').options.length && !isSample())paint(data,{quiet});
-    } catch(e) {
-      if(valid(token)){
-        setError(e);
-        if(!quiet && e.status===404 && flowId){flowId=null;return load();}
+    detailRequest?.abort();
+    if(mode==='queue')inboxScroll=panel.scrollTop;
+    flowId=id;projectId=card.projectId;
+    selected=pick(card,key)?.id || focusStep(card).id;
+    previousStep={id,key:selected};
+    if(!preserve)expand(false);
+    switchMode(next);
+    cards.highlight(id,selected,follow);
+    reflect();
+    setError(null);
+    if(detailFor!==card){
+      if(!preserve || flow?.id!==id){
+        panelAbort?.abort();flow=detailFor=undefined;
+        panel.innerHTML='<p role="status">Loading workflow…</p>';
       }
-    } finally {if(token===epoch)loading=false;}
+      const request=detailRequest=new AbortController();
+      try{
+        const data=await api(url('workflows',{id}),{signal:AbortSignal.any([signal,request.signal])});
+        if(!valid(token))return;
+        if(data.flow?.id!==id || data.flow.projectId!==projectId)throw Error('Workflow unavailable in this project.');
+        if(preserve && (q('dialog[open]') || isInteracting(panel)))return;
+        flow=data.flow;detailFor=card;
+        if(!current())selected=focusStep(flow).id;
+      }catch(e){
+        if(valid(token)){queue();setError(e);}
+        return;
+      }finally{if(detailRequest===request)detailRequest=undefined;}
+    }
+    inspect(preserve);
+    if(follow && !preserve)panel.focus({preventScroll:true});
   }
-  function stop() {
-    ++epoch;loading=false;editing=false;panelAbort?.abort();clearInterval(interval);
-    for (const el of root.querySelectorAll('dialog[open]')) el.close();
+  const choose=id=>select(flowId,id);
+  async function openNode(id,key){
+    if(flowId!==id || !flow || selected!==key)await select(id,key);
+    if(flowId!==id || selected!==key || !flow)return;
+    const s=current();
+    if(s?.session)navigate(href(s));
+    else if(s?.kind==='design' || s?.id==='approval')preview();
   }
-  function start() {
+  function render({quiet=false,follow=false}={}){
+    const before=inbox;
+    visible=items.filter(f=>matchesFilters(f,filters.project,filters.device));
+    const card=activeCard();
+    q('[data-progress]').textContent=visible.length+' workflow'+(visible.length===1?'':'s');
+    board.hidden=false;
+    cards.show(visible,!!(filters.project || filters.device));
+    inbox=cards.inbox();
+    q('[data-mode=queue] b').textContent=inbox.count;
+    if(quiet && mode==='queue' && before?.html===inbox.html){switchMode('queue');return;}
+    if(!card || mode==='queue'){
+      queue(quiet && mode==='queue');
+    }else if(!quiet || detailFor!==card){
+      return select(card.id,selected,mode,follow,quiet);
+    }
+  }
+  function filter(){
+    setError(null);
+    expand(false);
+    q('.wf-cards').scrollTop=0;
+    flowId=previousStep=undefined;inboxScroll=0;
+    render();
+  }
+  const interacting=()=>detailRequest || isInteracting(panel) || q('dialog[open]') || document.hidden;
+  async function load(quiet=false,focus){
+    if(root.hidden || signal.aborted || quiet && (loading || editing || interacting()))return;
+    const token=++refresh;
+    loading=true;
+    try{
+      const data=await api('api/studio/workflows?overview=1',{signal});
+      if(signal.aborted || root.hidden || token!==refresh || quiet && (interacting() || editing))return;
+      if(!Array.isArray(data.items))throw Error('Cannot load workflows.');
+      // Keep unchanged cards (and their loaded detail) stable as other sessions report.
+      if(quiet){
+        const previous=new Map(items.map(f=>[f.id,f]));
+        data.items=data.items.map(f=>{
+          const old=previous.get(f.id);
+          return old && JSON.stringify(old)===JSON.stringify(f)?old:f;
+        });
+        if(!error.textContent && detailFor===activeCard() && items.length===data.items.length && items.every((f,i)=>f===data.items[i]))return;
+      }
+      const known=rows=>[...new Set(rows.flatMap(f=>f.devices))].sort();
+      if(!quiet || JSON.stringify(known(items))!==JSON.stringify(known(data.items)))syncFilters(known(data.items));
+      items=data.items;
+      if(focus){
+        const item=items.find(f=>f.id===focus.id);
+        if(!item)throw Error('Saved workflow is unavailable. Refresh to try again.');
+        if(focus.created && !matchesFilters(item,filters.project,filters.device)){
+          if(filters.project && filters.project!==item.projectId)filters.project=item.projectId;
+          if(!matchesFilters(item,'',filters.device))filters.device='';
+          syncFilters();
+        }
+        flowId=item.id;selected=focus.step;mode='step';
+        if(focus.flow.rev===item.rev){flow=focus.flow;detailFor=item;}
+      }
+      setError(null);
+      await render({quiet,follow:!quiet && !!flowId});
+    }catch(e){
+      if(token===refresh && !signal.aborted)setError(e);
+    }finally{if(token===refresh)loading=false;}
+  }
+  function stop(){
+    ++refresh;++epoch;loading=editing=false;panelAbort?.abort();detailRequest?.abort();clearInterval(interval);
+    for(const el of root.querySelectorAll('dialog[open]'))el.close();
+  }
+  function start(){
     stop();
     if(root.hidden)return;
-    interval=setInterval(()=>load(undefined,true),8000);
+    interval=setInterval(()=>load(true),8000);
     return load();
   }
   signal.addEventListener('abort',stop,{once:true});
-  const refreshLive=coalesce(()=>load(undefined,true),1500);
-  function live(rows) {
-    if(!flow || root.hidden || projectId!==project() || signal.aborted)return;
-    if(flow.steps.some(s=>s.session && rows.get(s.sid)?.revision>s.session.revision)) refreshLive();
+  const refreshLive=coalesce(()=>load(true),1500);
+  function live(rows){
+    if(!root.hidden && !signal.aborted && items.some(f=>f.steps.some(s=>s.sid && rows.get(s.sid)?.revision>s.revision)))refreshLive();
   }
-  async function save(body,prefer) {
-    if(editing || projectId!==project())throw Error('Refresh this workflow first.');
+  async function save(body,prefer,pid=projectId){
+    if(editing || !pid || body.action!=='create' && (body.id!==flowId || projectId!==pid))throw Error('Refresh this workflow first.');
     const token=++epoch;
-    editing=true;
+    ++refresh;loading=false;editing=true;
     try{
-      const data=await api('api/studio/workflows',{method:'POST',headers:{'content-type':'application/json','x-aios-studio':'1'},body:JSON.stringify({projectId,...body}),signal});
+      const data=await api('api/studio/workflows',{method:'POST',headers:{'content-type':'application/json','x-aios-studio':'1'},body:JSON.stringify({projectId:pid,...body}),signal});
       if(!valid(token))return;
-      setError(null);
-      mode='step';
-      const next=prefer || focusStep(data.flow).id;
-      paint(data,{prefer:next,focus:true});
-    }finally{if(token===epoch){editing=false;loading=false;}}
+      if(data.flow?.id!==body.id || data.flow.projectId!==pid)throw Error('Refresh this workflow first.');
+      editing=false;
+      await load(false,{flow:data.flow,id:body.id,created:body.action==='create',step:prefer || focusStep(data.flow).id});
+    }finally{editing=false;}
   }
-  async function create(focusDesign,focusRun) {
-    if (root.hidden || !projectId || projectId!==project() || q('dialog[open]')) return;
+  function chooseProject(title,run){
+    const list=projects();
+    if(!list.length){setError(Error('Register a project first.'));return;}
+    if(filters.project && !list.some(p=>p.id===filters.project)){setError(Error('Select a registered project.'));return;}
+    if(filters.project || list.length===1)return run(filters.project || list[0].id);
+    const dlg=studioDialog(root,title,`<label>Project<select required data-choose-project>
+      ${list.map(p=>option(p.id,p.name,p.id===projectId)).join('')}</select></label>`,'Continue');
+    dlg.submit(()=>{const pid=dlg.q('select').value;dlg.close();return run(pid);});
+  }
+  q('[data-canvases]').onclick=()=>chooseProject('Saved canvases',async pid=>{
+    const {q:find,dialog}=studioDialog(root,'Saved canvases','<div class="dd-links" data-saved>Loading…</div>');
+    try{
+      const {canvases}=await api(url('designs',{saved:'1'},pid),{signal});
+      if(!dialog.open || signal.aborted)return;
+      find('[data-saved]').innerHTML=canvases.map(d=>{
+        const link=d.id?designURL(d):'studio?'+new URLSearchParams({canvas:d.root});
+        return `<a href="${esc(link)}">${esc(d.title || d.brief || 'Untitled canvas')} <small>${d.version?'v'+d.version:'Draft'}${d.approvedAt?' · Approved':''} ↗</small></a>`;
+      }).join('') || 'No saved canvases in this project.';
+    }catch(e){find('[data-saved]').textContent=e.message;}
+  });
+  async function create(focusDesign,focusRun,pid){
+    if(root.hidden || q('dialog[open]'))return;
+    if(!pid)return chooseProject('New workflow',id=>create(focusDesign,focusRun,id));
     const token=epoch;
     try {
-      const [d,r]=await Promise.all([api(url('designs',focusDesign?{id:focusDesign}:{}),{signal}),api('api/studio/runs',{signal})]);
+      const [d,r]=await Promise.all([api(url('designs',focusDesign?{id:focusDesign}:{},pid),{signal}),api('api/studio/runs',{signal})]);
       if(!valid(token))return;
       if(focusDesign && !d.versions.some(v=>v.id===focusDesign)){
         if(d.design?.id!==focusDesign)throw Error('Reopen this version in its original project.');
         d.versions.unshift({...d.design,title:d.design.brief.slice(0,80)});
       }
-      editWorkflow(root,{catalog:catalog(),sessions:sessions(),versions:d.versions,
-        runs:r.runs.filter(x=>x.projectId===projectId && x.lanes.every(l=>!l.archived)),
-        focusDesign,focusRun,save});
+      const runs=r.runs.filter(x=>x.projectId===pid && x.lanes.every(l=>!l.archived));
+      editWorkflow(root,{catalog:catalog(),sessions:sessions(pid),versions:d.versions,runs,focusDesign,focusRun,
+        projectName:projects().find(p=>p.id===pid)?.name || pid,devices:devices(),
+        preferred:runs.find(r=>r.id===focusRun)?.device || filters.device,
+        save:body=>save(body,null,pid)});
     } catch(e){if(valid(token))setError(e);}
   }
   function embedded(box,d) {
@@ -296,18 +361,9 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
     panelAbort?.abort();
     const ctrl=panelAbort=new AbortController();
     const f=flow,s=current();
-    for(const b of q('.wf-switch').children)b.setAttribute('aria-pressed',String(b.dataset.mode===mode));
-    if(isSample()){
-      panel.innerHTML=`<small>EXAMPLE</small><h2>${esc(s.name)}</h2><p>Two agents can tackle the same task independently. Review their work, send either one back or choose a result for verification.</p>
-        ${primary('create','Set up workflow')}<p>Start with a design, a parallel run or your own steps.</p>`;
-      return;
-    }
+    const head=`<div class="wf-context"><span>${esc(cards.context(activeCard()))}</span><b>${esc(f.title)}</b></div>`;
     if(mode==='history'){
-      panel.innerHTML=`<div class="wf-events">${historyEntries(f).map(e=>activity(f,e)).join('')}</div>`;
-      return;
-    }
-    if(mode==='queue'){
-      panel.innerHTML=`<div class="wf-events">${active(f).map(n=>`<button data-jump="${n.id}" data-state="${n.state}"><small>${esc(status(n))}</small><b>${esc(n.name)}</b><span>${esc(why(f,n))}</span></button>`).join('') || '<p>No pending decisions or handoffs.</p>'}</div>`;
+      panel.innerHTML=head+`<div class="wf-events">${historyEntries(f).map(e=>activity(f,e)).join('')}</div>`;
       return;
     }
     const source=s.id==='design' || s.id==='approval';
@@ -316,20 +372,19 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
     const targets=['locked','done'].includes(s.state)?[]:returnTargets(f,s);
     const canReturn=targets.length>0;
     const canDraft=s.feedback && ss && !s.waiting.length;
-    const launchTool=s.state==='ready' && catalog().find(t=>t.id===s.tool);
     const action=s.state==='decision'?primary('approve',s.id==='approval'?'Approve v'+f.design.version:'Approve step'):
-      s.state==='ready'?(launchTool?.available?primary('launch','Start session…'):''):
+      s.state==='ready'?'<div data-launch-action></div>':
       s.state==='question'?primary('session','Answer in session'):
       canDraft?primary('draft','Prepare feedback'):
       canDeliver?primary('deliver','Hand off result'):'';
     const task=s.task || f.design?.brief || '';
     const checks=s.checks || (source && f.design.checks);
-    panel.innerHTML=`<div class="wf-detail" data-state="${s.state}">
+    panel.innerHTML=head+`<div class="wf-detail" data-state="${s.state}">
       <small class="wf-state">${esc(status(s))}</small>
       <h2>${esc(s.name)}</h2>
       <small>${esc([label(f,s),ss?.model || s.model || (source&&s.kind==='design' && f.design.model),ss?.execution_node].filter(Boolean).join(' · '))}</small>
       <p class="wf-why">${esc(why(f,s))}</p>
-      ${s.state==='ready' && !launchTool?.available?`<p class="wf-return">${esc(launchTool?.reason || 'This agent is unavailable on the selected device. Choose a different device or link a session.')}</p>`:''}
+      ${s.state==='ready'?'<label class="wf-run-on">Run on<select data-step-device></select></label><p role="status" data-launch-status></p>':''}
       ${ss && s.output?reportLinks(s.sid,reportPreview(s.output)):''}
       <div data-suggestion></div>
       ${s.feedback && s.state!=='rework'?`<p class="wf-return">${esc(s.feedback)}</p>`:''}
@@ -352,6 +407,7 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
       ${ss?`<section><h3>Latest activity</h3><div data-story="${esc(s.sid)}">Checking session…</div><a href="${href(s,'changes')}">Inspect changes ${icon('session')}</a></section>`:''}
       ${s.sid && (canDeliver || s.state==='blocked')?'<section><button data-act="unlink">Unlink session…</button></section>':''}
     </div>`;
+    if(s.state==='ready')runOptions(f,s,ctrl);
     if(ss){
       const box=q('[data-story]');
       if(previous && priorSid===s.sid)box.innerHTML=previous;
@@ -375,13 +431,42 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
     }
   }
 
+  // Each launch still checks the selected workflow's project and the chosen
+  // device. Browsing across all projects never broadens the launch scope.
+  function runOptions(f,s,ctrl){
+    const input=q('[data-step-device]'), notice=q('[data-launch-status]'), place=q('[data-launch-action]');
+    const project=projects().find(p=>p.id===f.projectId);
+    const pinned=project?.launch_node || (project?.execution_node!=='local' && project?.execution_node);
+    const available=devices().filter(d=>d.online && (!pinned || d.id===pinned));
+    const preferred=[choices.get(f.id),pinned,f.device,...(activeCard()?.devices || []),available.find(d=>d.default)?.id]
+      .find(id=>available.some(d=>d.id===id));
+    input.innerHTML=available.map(d=>option(d.id,d.label,d.id===preferred)).join('') || option('','No connected device');
+    input.disabled=!available.length;
+    let ticket=0;
+    input.onchange=async()=>{
+      const token=++ticket, device=input.value;
+      place.replaceChildren();
+      if(!device){notice.textContent='Connect a compatible device to start this step.';return;}
+      if(!catalog().some(t=>t.id===s.tool)){notice.textContent='Add this agent in Capabilities or link a session.';return;}
+      notice.textContent='Checking agent availability…';
+      try{
+        const data=await api(url('capabilities',{device},f.projectId),{signal:ctrl.signal});
+        if(ctrl.signal.aborted || ticket!==token)return;
+        if(data.device!==device || data.projectId!==f.projectId || !data.agents.some(a=>a.id===s.tool && a.supported && a.state==='installed'))
+          throw Error('This agent is unavailable on this device. Choose another device or link a session.');
+        notice.textContent='';
+        choices.set(f.id,device);
+        place.innerHTML=primary('launch','Start session…');
+      }catch(e){if(!ctrl.signal.aborted && token===ticket)notice.textContent=e.message;}
+    };
+    void input.onchange();
+  }
   function returnTargets(f,s) {
     return f.steps.filter(p=>s.upstream.includes(p.id) && p.kind!=='human' && p.state==='done').reverse();
   }
   async function act(key,proposal) {
     const f=flow,s=current();
     const body={id:f.id,step:s.id,rev:f.rev,action:key};
-    if(key==='create')return create();
     if(key==='preview')return preview();
     if(key==='session' && s.session)return navigate(href(s));
     if(key==='designer')return navigate(designURL(f.design,f.id));
@@ -393,10 +478,10 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
       return openWorkflowDraft(s.sid,'Please revise '+s.name+' using the updated inputs and report the new result.\n\n'+brief);
     }
     if(key==='launch'){
-      const token=epoch,chosen=device();
-      if(!catalog().some(t=>t.id===s.tool && t.available))throw Error('Select a device with this agent in Capabilities first.');
+      const token=epoch,chosen=choices.get(f.id);
+      if(!chosen || q('[data-step-device]')?.value!==chosen)throw Error('Check the selected device.');
       const d=f.designId?await design():null;
-      if(!valid(token) || current()!==s || chosen!==device())return;
+      if(!valid(token) || current()!==s || chosen!==q('[data-step-device]')?.value)return;
       return launch({projectId,device:chosen,tool:s.tool,signal,workflow:{...body,model:s.model,effort:s.effort},
         designId:f.designId,handoff:workflowBrief(f,s,d)});
     }
@@ -405,7 +490,7 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
       dlg.submit(()=>save({...body,sid:s.sid,sessionRevision:s.session?.revision},s.id));
     }
     if(key==='link'){
-      const choices=sessions().filter(row=>!f.steps.some(n=>n.sid===row.id) && (!s.model || s.model===row.model) && (!s.effort || s.effort===row.effort));
+      const choices=sessions(f.projectId).filter(row=>!f.steps.some(n=>n.sid===row.id) && (!s.model || s.model===row.model) && (!s.effort || s.effort===row.effort));
       const dlg=studioDialog(root,'Link session',`<label>${esc(s.name)} · ${esc(label(f,s))}<select required data-sid>${sessionOptions(choices,s.tool)}</select></label>
         <p>Track this session here. No task will be sent.</p>`,'Link session');
       dlg.submit(()=>save({...body,sid:dlg.q('[data-sid]').value},s.id));
@@ -443,20 +528,23 @@ export function mountWorkflows(root,{signal,params,project,device,catalog,sessio
   }
   root.onclick=e=>{
     const b=e.target.closest('button');
-    if(!b || b.closest('dialog'))return;
-    if(b.hasAttribute('data-create')) {void create();return;}
+    if(!b || b.closest('dialog') || b.disabled || editing)return;
+    if(b.hasAttribute('data-create')){void create();return;}
+    if(b.hasAttribute('data-clear')){
+      filters.project=filters.device='';
+      syncFilters();filter();return;
+    }
+    if(b.hasAttribute('data-expand')){expand(!board.classList.contains('wf-expanded'));return;}
+    if(b.dataset.mode==='queue'){queue();return;}
+    if(b.dataset.mode){
+      const card=activeCard() || visible.find(f=>f.id===previousStep?.id) || visible[0];
+      if(card)void select(card.id,card.id===previousStep?.id?previousStep.key:selected,b.dataset.mode);
+      return;
+    }
+    if(b.dataset.flow){void select(b.dataset.flow,b.dataset.jump);return;}
     if(!flow)return;
-    if(b.dataset.scale){
-      const percent=map.scale(b.dataset.scale);
-      q('[data-scale=fit]').title='Fit or reset · '+percent+'%';
-    }
-    if(b.dataset.jump)choose(b.dataset.jump);
-    if(b.dataset.mode || b.hasAttribute('data-queue')){
-      mode=b.dataset.mode || 'queue';inspect();
-      if(board.clientWidth<910)q('.wf-inspector').scrollIntoView({block:'nearest'});
-    }
+    if(b.dataset.jump)void choose(b.dataset.jump);
     if(b.dataset.act)void act(b.dataset.act).catch(setError);
   };
-  q('[data-flow-list]').onchange=e=>load(e.target.value);
-  return {start,stop,live,create,inspect:()=>{if(flow && !root.hidden && mode==='step' && current()?.state==='ready' && !isSample() && !isInteracting(panel))inspect(true);}};
+  return {start,stop,live,create,filter};
 }

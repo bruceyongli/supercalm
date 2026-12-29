@@ -34,7 +34,7 @@ export function init(host, params = {}) {
   host.innerHTML = `<section class="studio st-ui">
     <header class="st-heading"><h1>Agent Studio</h1>
     <nav class="st-tabs" aria-label="Agent Studio"><button data-tab-studio="flow">Workflows</button><button data-tab-studio="agents">Capabilities</button><button data-tab-studio="runs">Parallel runs</button></nav><button type="button" data-refresh>Refresh</button></header>
-    <div class="st-target"><label>Project <select data-project></select></label><label>Run on<select data-device></select></label><span data-device-info role="status"></span></div>
+    <div class="st-target"><label>Project <select data-project></select></label><label><span data-device-label>Run on</span><select data-device></select></label><span data-device-info role="status"></span></div>
     <div data-load role="status">Loading projects…</div>
     <div data-workflows hidden></div>
     <section data-agent-setup hidden>
@@ -87,15 +87,41 @@ export function init(host, params = {}) {
   window.addEventListener('aios:cli-changed',e=>{
     if(device.value===e.detail.device)void inspect();
   },{signal:ctrl.signal});
+  // Overview filters must never become a destination for an agent launch.
+  const filters={project:params.project || '',device:params.device || ''};
+  const target={project:params.project || '',device:''};
+  const browsing=()=>!q('[data-workflows]').hidden;
+  const allProjects=()=>projects.flatMap(p=>[p,...(p.merged_projects || [])]);
+  let knownDevices=[];
+  function targets(){
+    const all=browsing(), values=all?filters:target;
+    const merged=values.project && !projects.some(p=>p.id===values.project);
+    const choices=all || merged ? allProjects():projects;
+    q('[data-device-label]').textContent=all?'Device':'Run on';
+    project.innerHTML=(all?option('','All projects',!values.project):'')+
+      choices.map(p=>option(p.id,p.name,p.id===values.project)).join('');
+    if(values.project && !choices.some(p=>p.id===values.project)){
+      if(all)project.add(new Option(values.project,values.project,true,true));
+      else project.selectedIndex=-1;
+    }
+    const other=[...new Set([...knownDevices,values.device])].filter(id=>id && id!=='@none' && !devices.some(d=>d.id===id));
+    device.innerHTML=(all?option('','All devices',!values.device):'')+
+      devices.map(d=>option(d.id,d.label+(d.online?'':' (offline)'),d.id===values.device,!all&&!d.online)).join('')+
+      (all?other.map(id=>option(id,id,id===values.device)).join('')+option('@none','Unassigned',values.device==='@none'):'');
+    if(!all && (!values.device || !devices.some(d=>d.id===values.device && d.online)))pickDevice();
+  }
   const workflows = mountWorkflows(q('[data-workflows]'), {
-    signal:ctrl.signal, params, project:()=>project.value,device:()=>device.value,launch:openLaunch,
-    sessions:()=>getHome().sessions.filter(s=>s.project_id===project.value),
-    catalog:()=>tools.map(t=>({...t,available:inventory?.agents.some(a=>a.id===t.id && a.supported && a.state==='installed'),
-      reason:inventory?'':q('[data-load]').textContent})),
+    signal:ctrl.signal, params, filters, devices:()=>devices, projects:allProjects,launch:openLaunch,
+    sessions:id=>getHome().sessions.filter(s=>s.project_id===id), catalog:()=>tools,
+    syncFilters(ids){
+      if(ids)knownDevices=ids;
+      if(browsing())targets();
+    },
   });
   async function mapWork(designId,runId) {
+    const id=project.value;
     await tab('flow');
-    if(alive()) await workflows.create(designId,runId);
+    if(alive()) await workflows.create(designId,runId,id);
   }
   function update() {
     picker.sync(locked());
@@ -152,23 +178,22 @@ export function init(host, params = {}) {
     update();
   }
   function pickDevice() {
-    const p = projects.find(r => r.id === project.value);
+    const p = allProjects().find(r => r.id === project.value);
     const target = p?.launch_node || (p?.execution_node !== 'local' && p?.execution_node);
     const preferred = devices.find(d => d.id === target) || devices.find(d => d.default && d.online) || devices.find(d => d.online);
     device.value = preferred?.id || '';
   }
   async function inspect() {
-    if (locked()) return;
+    if (locked() || browsing()) return;
     const token = ++epoch;
     inventory = null;
     renderCapabilities();
     picker.show(tools,null,device.selectedOptions[0]?.textContent);
     q('[data-device-info]').textContent = ''; update();
     if (!project.value || !devices.some(d => d.id === device.value && d.online)) {
-      q('[data-load]').textContent = project.value ? 'Choose an online device to run agents.' : 'Register a project in Projects to see its agents.'; workflows.inspect(); return;
+      q('[data-load]').textContent = project.value ? 'Choose an online device to run agents.' : 'Register a project in Projects to see its agents.'; return;
     }
     q('[data-load]').textContent = 'Checking installed tools…';
-    workflows.inspect();
     try {
       const data = await api('api/studio/capabilities?' + new URLSearchParams({device:device.value, project:project.value}), {signal:ctrl.signal});
       if (!alive() || epoch !== token) return;
@@ -177,7 +202,6 @@ export function init(host, params = {}) {
       q('[data-device-info]').textContent = 'Checked ' + new Date(data.checkedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
       showAgents();
     } catch (error) { if (alive() && epoch === token) q('[data-load]').textContent = error.message || 'Device unavailable. Retry refresh.'; }
-    finally { if (alive() && epoch===token) workflows.inspect(); }
   }
   function live() {
     const index = new Map(getHome().sessions.map(s => [s.id, s]));
@@ -240,7 +264,8 @@ export function init(host, params = {}) {
         if (pendingId && !attempt) {
           if (found) {
             selected = found.id;
-            if (projects.some(p => p.id === found.projectId) && project.value !== found.projectId) {
+            if (browsing())target.project=found.projectId;
+            else if (projects.some(p => p.id === found.projectId) && project.value !== found.projectId) {
               project.value = found.projectId; pickDevice(); void inspect();
             }
             outcome.textContent = `Previous request found in ${found.project}. Check its sessions below.`;
@@ -287,11 +312,18 @@ export function init(host, params = {}) {
     }
   };
   function tab(name) {
+    const switched=browsing()!==(name==='flow');
+    if(switched && name==='flow' && projects.length)Object.assign(target,{project:project.value,device:device.value});
+    if(switched && projects.length)++epoch;
     q('[data-agent-setup]').hidden=name!=='agents';
     q('[data-runs]').hidden = name !== 'runs'; q('[data-agents]').hidden = name !== 'agents';
     q('[data-workflows]').hidden = name !== 'flow';
     root.classList.toggle('show-workflows',name==='flow');
     if(name!=='flow') workflows.stop();
+    if(switched && projects.length){
+      targets();
+      if(name!=='flow')void inspect();
+    }
     q('[data-load]').hidden = name==='flow';
     for (const b of root.querySelectorAll('[data-tab-studio]')) b.setAttribute('aria-pressed', String(b.dataset.tabStudio === name));
     if (parallel() && projects.length) void historyLoad();
@@ -304,8 +336,14 @@ export function init(host, params = {}) {
   for (const b of root.querySelectorAll('[data-tab-studio]')) b.onclick = () => tab(b.dataset.tabStudio);
   task.oninput = () => { if (!pendingId) outcome.textContent = ''; update(); };
   pi.onchange = update;
-  project.onchange = () => { pickDevice(); historyView(); workflows.start(); void inspect(); };
-  device.onchange = () => void inspect();
+  project.onchange = () => {
+    if(browsing()){filters.project=project.value;workflows.filter();return;}
+    pickDevice(); historyView(); void inspect();
+  };
+  device.onchange = () => {
+    if(browsing()){filters.device=device.value;workflows.filter();return;}
+    void inspect();
+  };
   async function load() {
     const token = ++epoch;
     if (locked()) { if (!busy) await historyLoad(); return; }
@@ -315,21 +353,8 @@ export function init(host, params = {}) {
     if (!alive() || token !== epoch) return;
     if (!options) { q('[data-load]').hidden = false; q('[data-load]').textContent = 'Cannot load launch options. Try Refresh.'; return; }
     projects = options.projects || []; devices = (options.executionDevices || []).filter(d => d.launchable !== false); tools = options.tools || [];
-    let oldProject = project.value || params.project;
-    // A pinned design or workflow in a merged project still belongs to its original repository.
-    if(oldProject && (params.flow || params.fromDesign)){
-      const source=projects.flatMap(p=>p.merged_projects || []).find(p=>p.id===oldProject);
-      if(source)projects=[...projects,source];
-    }
-    if (!oldProject && !q('[data-workflows]').hidden) {
-      try { oldProject=projects.find(p=>p.id===localStorage.getItem('studio.workflow.project'))?.id; }catch{}
-    }
-    const oldDevice = device.value;
-    project.innerHTML = projects.map(p => option(p.id,p.name,p.id === oldProject)).join('');
-    device.innerHTML = devices.map(d => option(d.id,d.label + (d.online ? '' : ' (offline)'),false,!d.online)).join('');
-    if (oldProject && !projects.some(p => p.id === oldProject)) project.selectedIndex = -1;
-    if (oldDevice) device.value = devices.some(d => d.id === oldDevice && d.online) ? oldDevice : '';
-    else pickDevice();
+    if(!browsing() && project.options.length)Object.assign(target,{project:project.value,device:device.value});
+    targets();
     const starting=workflows.start();
     if(params.fromDesign && params.project===project.value) {
       const version=params.fromDesign;
@@ -338,7 +363,7 @@ export function init(host, params = {}) {
       if(alive() && token===epoch) await workflows.create(version);
     }
     if (parallel()) void historyLoad();
-    if (alive() && token === epoch) await inspect();
+    if (!browsing() && alive() && token === epoch) await inspect();
   }
   q('[data-refresh]').onclick = load;
   const unsubscribe = subscribeHome(live);

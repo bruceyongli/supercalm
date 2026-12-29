@@ -169,6 +169,7 @@
 .studio .st-target label { grid-template-columns:auto minmax(0,1fr); align-items:center; gap:10px; }
 .studio .st-target select { color:var(--st-text); background:#16191d; }
 .studio .st-target > span { margin:0 0 0 auto; }
+.studio .st-target [data-device-label] { width:42px; }
 .studio :is(textarea,select) { background:#14171b; border:1px solid #383e46; border-radius:8px; font-weight:450; text-overflow:ellipsis; }
 .studio textarea:focus { outline:1px solid var(--st-green); outline-offset:0; }
 @container studio (max-width:799px) {
@@ -192,7 +193,7 @@
 @container studio (min-width:761px) {
   .studio > .st-target label { flex:0 0 auto; }
   .studio > .st-target select { width:clamp(103px,10vw,176px); }
-  .studio > .st-target label:nth-child(2) select { width:98px; }
+  .studio > .st-target label:nth-child(2) select { width:112px; }
 }
 @container studio (max-width:760px) {
   .studio > .st-target label { flex:1 1 160px; max-width:none; }

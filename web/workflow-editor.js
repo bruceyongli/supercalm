@@ -36,11 +36,13 @@ export function studioDialog(root,heading,html,action) {
 
 const agent=(tool,name,task,needs=[])=>({kind:'agent',tool,name,task,needs});
 const human=(name,task,needs)=>({kind:'human',name,task,needs});
-export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,focusRun,save}) {
+export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,focusRun,save,projectName,devices,preferred}) {
   const id=crypto.randomUUID();
   const pickDesign=versions.find(v=>v.id===focusDesign);
   const selectedRun=runs.find(r=>r.id===focusRun);
   const {dialog,q,submit}=studioDialog(root,'New workflow',`
+    <div class="wf-pair"><label>Project<input readonly value="${esc(projectName)}"></label>
+      <label>Preferred device<select data-wf-device>${option('','Choose at launch')}${devices.map(d=>option(d.id,d.label,d.id===preferred)).join('')}</select></label></div>
     <div class="wf-pair">
       <label>Name<input required maxlength="100" data-wf-name placeholder="What are we delivering?"></label>
       <label>Start from<select data-wf-template>
@@ -160,6 +162,6 @@ export function editWorkflow(root,{catalog,sessions,versions,runs,focusDesign,fo
   };
   template.onchange=preset;
   preset();
-  submit(()=>save({action:'create',id,title:title.value,designId:source.value || null,
+  submit(()=>save({action:'create',id,title:title.value,device:q('[data-wf-device]').value,designId:source.value || null,
     steps:steps.map(s=>({...s,needs:source.value&&!s.needs.length?['approval']:s.needs}))}));
 }

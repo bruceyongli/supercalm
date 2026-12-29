@@ -55,6 +55,7 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
   }}]);
   const find=db.prepare('SELECT * FROM studio_workflows WHERE id=? AND projectId=?');
   const list=db.prepare('SELECT id,title,updatedAt FROM studio_workflows WHERE projectId=? ORDER BY updatedAt DESC,rowid DESC');
+  const all=db.prepare('SELECT * FROM studio_workflows ORDER BY updatedAt DESC,rowid DESC');
   const recent=db.prepare(`SELECT f.id,f.projectId,f.title,l.step FROM studio_workflow_sessions l
     JOIN studio_workflows f ON f.id=l.flow WHERE sid=? AND f.projectId=? ORDER BY f.updatedAt DESC`);
   const byDesign=db.prepare(`SELECT f.id,f.title,f.projectId,f.rev,d.version,d.id designId,
@@ -67,6 +68,8 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
   const pin=db.prepare('INSERT INTO studio_workflow_sessions VALUES (?,?,?)');
   const unpin=db.prepare('DELETE FROM studio_workflow_sessions WHERE flow=?');
   const design=db.prepare('SELECT id,root,parent,version,approvedAt,createdAt,brief,design FROM studio_designs WHERE projectId=? AND id=?');
+  const designMeta=db.prepare(`SELECT version,root,json_extract(design,'$.engine') engine,json_extract(design,'$.skill') skill
+    FROM studio_designs WHERE projectId=? AND id=?`);
   const history=db.prepare('SELECT id,parent FROM studio_designs WHERE projectId=? AND root=? ORDER BY version');
   const saving=new Set();
   const project = id => {
@@ -104,12 +107,11 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
     }
     return links;
   }
-  function view(flow) {
-    const v=flow.designId ? version(flow.projectId,flow.designId) : null;
+  function evaluate(flow,lookup) {
     const done=new Set();
-    const steps=flow.steps.map(s=>{
+    return flow.steps.map(s=>{
       const waiting=s.needs.filter(id=>!done.has(id));
-      const session=s.sid ? owned(flow.projectId,s.sid) : null;
+      const session=s.sid ? lookup(flow.projectId,s.sid) : null;
       let state;
       if (waiting.length) state='locked';
       else if (s.completedAt) state='done';
@@ -121,9 +123,57 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
         if (s.feedback && ['waiting','stopped'].includes(state)) state='rework';
       }
       if (state==='done') done.add(s.id);
-      return {...s,session,waiting,state,upstream:[...ancestors(flow.steps,s)]};
+      return {...s,session,waiting,state};
     });
+  }
+  function view(flow) {
+    const v=flow.designId ? version(flow.projectId,flow.designId) : null;
+    const steps=evaluate(flow,owned);
+    for(const s of steps)s.upstream=[...ancestors(flow.steps,s)];
     return {...flow,steps,design:v};
+  }
+  // The controller owns the workflow and mirrors the sessions on each device.
+  // Return only graph and inbox fields here. Fetch tasks, handoffs, history and
+  // reports for the active workflow through the project-scoped detail route.
+  function overview() {
+    const items=[],projects=new Map(),sessions=new Map();
+    function lookup(projectId,sid){
+      // A session can appear in several workflows. Retain ownership checks on cache hits.
+      if(!sessions.has(sid)){
+        const s=getSession(sid);
+        sessions.set(sid,s && {project:s.project_id,info:sessionInfo(s)});
+      }
+      const row=sessions.get(sid);
+      return row?.project===projectId ? row.info : null;
+    }
+    for (const {data,...head} of all.iterate()) {
+      const {projectId}=head;
+      if(!projects.has(projectId))projects.set(projectId,getProject(projectId));
+      const p=projects.get(projectId);
+      if(p?.lifecycle!=='persistent')continue;
+      const f={...head,...JSON.parse(data)};
+      const devices=new Set();
+      const steps=evaluate(f,lookup).map(({id,name,kind,needs,waiting,state,tool,effort,session})=>{
+        if(session?.execution_node)devices.add(session.execution_node);
+        return {id,name,kind,needs,waiting,state,tool,effort:session?.effort || effort,
+          ...(session && {sid:session.id,revision:session.revision,device:session.execution_node,lastActivity:session.last_activity})};
+      });
+      const d=f.designId && designMeta.get(projectId,f.designId);
+      const owner=d && designs.owner?.(d.root);
+      const source=owner && lookup(projectId,owner);
+      if(source?.execution_node)devices.add(source.execution_node);
+      const target=f.device || p.launch_node || (p.execution_node!=='local' && p.execution_node);
+      if(!devices.size && target)devices.add(target);
+      const returns=[];
+      for(const event of f.history.slice().reverse()){
+        if(event.type==='return' && !returns.some(r=>r.target===event.target) &&
+           f.steps.some(s=>s.id===event.target && s.feedback===event.reason))
+          returns.push({step:event.step,target:event.target});
+      }
+      items.push({...head,projectName:p.name || p.id,devices:[...devices],steps,returns,
+        ...(d && {design:{version:d.version,engine:d.engine,skill:d.skill}})});
+    }
+    return {items};
   }
   function load(projectId,id) {
     project(projectId);
@@ -133,7 +183,7 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
   }
   function store(f) {
     const {id,projectId,title,rev,steps,designId,history,createdAt}=f;
-    const now=Date.now(), data=JSON.stringify({steps,designId,history:history.slice(-150),createdAt});
+    const now=Date.now(), data=JSON.stringify({steps,designId,history:history.slice(-150),createdAt,device:f.device});
     if (!rev) db.prepare('INSERT INTO studio_workflows VALUES (?,?,?,1,?,?)').run(id,projectId,title,now,data);
     else if (!db.prepare('UPDATE studio_workflows SET rev=rev+1,updatedAt=?,data=? WHERE id=? AND projectId=? AND rev=?')
       .run(now,data,id,projectId,rev).changes) throw bad('Workflow changed. Refresh it first.');
@@ -148,11 +198,12 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
       throw bad('The session configuration does not match this step.');
     s.sid=sid;
   }
-  function create({id,projectId,title,designId,steps}) {
+  function create({id,projectId,title,designId,steps,device}) {
     if (!uuid(id) || !Array.isArray(steps) || !steps.length || steps.length>20) throw bad('Choose 1–20 steps and a workflow ID.',400);
     if (find.get(id,projectId)) throw bad('This workflow already exists. Refresh to open it.');
     const now=Date.now();
     const f={id,projectId,title:field(title,100),designId:designId || null,steps:[],createdAt:now,history:[]};
+    if(device)f.device=field(device,128);
     if (designId) {
       const v=version(projectId,designId);
       f.steps.push({id:'design',name:'Design',kind:'design',needs:[],completedAt:v.createdAt,output:'Prototype v'+v.version},
@@ -275,7 +326,7 @@ export function studioWorkflows({db,getSession,getProject,designs}) {
     const s=typeof id==='string' && getSession(id);
     return s?.project_id ? recent.all(id,s.project_id) : [];
   }
-  const controller={load,submit,claim,references,forDesign,reference:id=>references(id)[0] || null};
+  const controller={overview,load,submit,claim,references,forDesign,reference:id=>references(id)[0] || null};
   controllers.set(db,controller);
   return controller;
 }

@@ -151,7 +151,14 @@ try {
     {kind:'agent',tool:'claude',name:'Verify',needs:['n0'],task:'Check the result.'}
   ]};
   assert.equal((await request('studio/workflows',newWorkflow,false)).status,400);
-  assert.equal((await request('studio/workflows',newWorkflow)).data.flow.steps[2].state,'ready');
+  assert.equal((await request('studio/workflows',{...newWorkflow,device:'unregistered'})).status,400);
+  assert.equal((await request('studio/workflows',{...newWorkflow,device:'local'})).data.flow.steps[2].state,'ready');
+  const board=await request('studio/workflows?overview=1');
+  assert.equal(board.status,200);
+  assert.deepEqual(board.data.items.map(f=>[f.id,f.projectId,f.projectName,f.devices]),[[flowId,projectId,'Studio',['local']]]);
+  assert.equal(board.data.items[0].steps[2].state,'ready');
+  assert.doesNotMatch(JSON.stringify(board.data),/Build the approved|Check both views|history|brief/);
+  assert.equal((await request('studio/workflows?project=p_missing&id='+flowId)).status,404);
   const fromFlow={...handoff,studioFlow:{id:flowId,step:'n0',rev:1}};
   assert.equal((await request('session',{...fromFlow,studioDesign:null})).status,409);
   assert.equal((await request('session',{...fromFlow,tool:'claude',studioFlow:{...fromFlow.studioFlow,step:'n1'}})).status,409);

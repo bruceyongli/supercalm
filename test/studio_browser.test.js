@@ -46,7 +46,8 @@ try {
     const actions=[],designLaunches=[],profileLaunches=[];
 
     const db=new DatabaseSync(':memory:');
-    const getProject=id=>id===projectId?{id,name:'AIOS',lifecycle:'persistent',path:ROOT}:null;
+    const projects=[{id:projectId,name:'AIOS',lifecycle:'persistent',path:ROOT}];
+    const getProject=id=>projects.find(p=>p.id===id);
     const actors=sessions.map(s=>({...s,revision:3,category:'review',status:'waiting'}));
     actors.push({...actors[0],id:'s_inspect',title:'Compare both designs'});
     const getSession=id=>actors.find(s=>s.id===id);
@@ -89,7 +90,8 @@ try {
       if (p==='bad'||url.pathname==='/bad') leak=true;
       if (p==='api/studio/workflows') {
         try{
-          if(req.method()==='GET')return json(workflows.load(projectId,url.searchParams.get('id')));
+          if(req.method()==='GET')return json(url.searchParams.has('overview')?workflows.overview():
+            workflows.load(url.searchParams.get('project'),url.searchParams.get('id')));
           assert.equal(req.headers()['x-aios-studio'],'1');
           return json(workflows.submit(req.postDataJSON()));
         }catch(error){return route.fulfill({status:error.status||400,json:{error:error.message}});}
@@ -117,8 +119,8 @@ try {
         }catch(e){return route.fulfill({status:400,json:{error:e.message}});}
       }
       if(p==='api/phone/home')return json({sessions:actors,counts:{}});
-      if(p==='api/launch-options')return json({projects:[{id:projectId,name:'AIOS',path:'/fixture'}],executionDevices:[{id:device,label:'Development Mac',online:true,default:true},{id:'other',label:'Test Mac',online:true}],tools:defaults.tools()});
-      if(p==='api/studio/capabilities')return json({device,projectId,parallel:!unavailable,wiki:true,checkedAt:now,agents:defaults.tools().map((t,i)=>({id:t.id,parallel:t.id!=='agy',state:i===3?'missing':'installed',version:t.version || ['0.180.0','2.1.0','1.11.0',null][i],skills:t.skill?[t.skill]:i===0?['accessibility','browser-check']:[],flags:['--model','--resume'],supported:true}))});
+      if(p==='api/launch-options')return json({projects:projects.map(p=>({...p,path:'/fixture'})),executionDevices:[{id:device,label:'Development Mac',online:true,default:true},{id:'other',label:'Test Mac',online:true}],tools:defaults.tools()});
+      if(p==='api/studio/capabilities')return json({device:url.searchParams.get('device'),projectId:url.searchParams.get('project'),parallel:!unavailable,wiki:true,checkedAt:now,agents:defaults.tools().map((t,i)=>({id:t.id,parallel:t.id!=='agy',state:i===3?'missing':'installed',version:t.version || ['0.180.0','2.1.0','1.11.0',null][i],skills:t.skill?[t.skill]:i===0?['accessibility','browser-check']:[],flags:['--model','--resume'],supported:true}))});
       if(p==='api/studio/runs') {
         if(req.method()==='GET')return json({runs:[...visualRuns,run]});
         const body=req.postDataJSON();
@@ -171,6 +173,10 @@ try {
     await pick('[data-node=approval]').waitFor();
     assert.equal(await pick('[data-node]').count(),6);
     assert.equal(await pick('.wf-line').count(),6);
+    assert.equal(await pick('[data-project]').inputValue(),'');
+    assert.equal(await pick('[data-device]').inputValue(),'');
+    await pick('.wf-inbox [data-jump=approval]').click();
+    await pick('[data-act=approve]').waitFor();
     assert.equal(await pick('[data-node=approval]').getAttribute('aria-pressed'),'true');
     const flowShot=async name=>{
       await page.waitForTimeout(150);
@@ -200,7 +206,7 @@ try {
       await pick('[data-node=n2]').click();
       assert.match(await pick('.wf-why').innerText(),/Build A.*Build B/);
       assert.equal(await pick('[data-act=launch]').count(),0);
-      await pick('[data-queue]').click();await pick('.wf-events [data-jump=approval]').click();
+      await pick('.wf-switch [data-mode=queue]').click();await pick('.wf-events [data-jump=approval]').click();
       await pick('[data-act=approve]').click();await pick('dialog button[type=submit]').click();
       await pick('[data-act=launch]').waitFor();
       assert.equal(await pick('[data-node=n0]').getAttribute('data-state'),'ready');
@@ -230,7 +236,7 @@ try {
       assert.equal(await pick('dialog textarea').inputValue(),'Please fix the contrast.');
       await pick('dialog button[type=submit]').click();
       await pick('[data-node=n0][data-state=rework]').waitFor();
-      assert.match(await pick('[data-queue]').innerText(),/Needs you/);
+      assert.match(await pick('.wf-switch [data-mode=queue]').innerText(),/Needs you/);
       assert.equal(await pick('[data-node=n1]').getAttribute('data-state'),'done');
       assert.equal(await pick('[data-node=n2]').getAttribute('data-state'),'locked');
       await pick('[data-story] .wf-story').waitFor();
@@ -258,9 +264,9 @@ try {
       await pick('[data-row="1"] [data-prop=effort]').selectOption('low');
       await flowShot('builder');
       await pick('dialog button[type=submit]').click();
-      await pick('[data-node=n0][data-state=ready]').waitFor();
-      assert.match(await pick('[data-node=n1]').innerText(),/low/);
-      await pick('[data-node=n2]').click();assert.equal(await pick('.wf-input').count(),2);
+      await pick('.wf-selected [data-node=n0][data-state=ready]').waitFor();
+      assert.match(await pick('.wf-selected [data-node=n1]').innerText(),/low/);
+      await pick('.wf-selected [data-node=n2]').click();await pick('.wf-input').nth(1).waitFor();assert.equal(await pick('.wf-input').count(),2);
     }
     assert.equal(await pick('[data-tab-studio=design]').count(),0);
     const drawer=async()=>{if(!await pick('#dk-sess-plus').isVisible() || await pick('#dk-side').evaluate(el=>el.inert))
@@ -486,7 +492,7 @@ try {
       assert.match(await pick('.dd-flow:has([data-submit-flow])').innerText(),/Change the title/);
       await snapshot('multi-flow');
       await pick('[data-submit-flow="'+first.id+'"]').click();
-      await pick('[data-node=approval][data-state=decision]').waitFor();
+      await pick('[data-card="'+first.id+'"] [data-node=approval][data-state=decision]').waitFor();
       assert.equal(workflows.load(projectId,first.id).flow.design.version,4);
       assert.equal(workflows.load(projectId,second.id).flow.design.version,3);
       assert.equal(designLaunches.length,1);
@@ -634,6 +640,129 @@ try {
       assert.equal(await pick('[data-versions]').inputValue(),versions[1].id);
       assert.equal(designLaunches.length,1);
     }
+    // Exercise independent cards and queue routing with identical step IDs.
+    const other='p_audio';
+    projects.push({id:other,name:'Voice Studio',lifecycle:'persistent',path:'/audio'});
+    const add=(projectId,title,steps,device)=>workflows.submit({action:'create',id:randomUUID(),projectId,title,steps,device}).flow;
+    const agent=(name,tool,needs=[],sid)=>({kind:'agent',name,task:'Check '+name,tool,needs,sid});
+    const review=(name,needs,task)=>({kind:'human',name,needs,task});
+    const gate=add(other,'Offline transcription',[
+      review('Confirm scope',[],'Confirm support for local transcription before starting the build.'),
+      agent('Build','codex',['n0']),agent('Verify','claude',['n1'])],'other');
+    add(projectId,'Keyboard shortcuts',[agent('Map shortcuts','codex'),agent('Review conflicts','claude',['n0'])]);
+    actors.push({...actors[0],id:'s_flow_question',project_id:other,execution_node:'other',category:'decision',question:'Should timestamps use the original time zone?'},
+      {...actors[1],id:'s_compact',status:'working',execution_node:'other'});
+    const mixed=add(projectId,'New session · Navigation update',[
+      agent('Desktop','codex',[],'s_codex'),agent('Mobile','claude',[],'s_compact'),
+      review('Choose layout',['n0','n1'],'Review both versions.'),agent('Integration','codex',['n2']),
+      review('Final review',['n3'],'Confirm keyboard and touch support.')]);
+    const question=add(other,'Transcript export',[
+      agent('Timestamps','codex',[],'s_flow_question'),agent('Export view','claude',['n0']),
+      agent('Verify files','pi',['n1']),review('Sign off',['n2'],'Confirm export formats and timing.')]);
+    workflows.submit({action:'deliver',id:mixed.id,projectId,step:'n0',rev:mixed.rev,sid:'s_codex',sessionRevision:actors[0].revision,output:'Desktop flow verified.'});
+    const before=workflows.overview().items;
+    const card=f=>pick('[data-card="'+f.id+'"]');
+    const jump=f=>pick('.wf-inbox [data-flow="'+f.id+'"][data-jump=n0]');
+    const inView=()=>page.evaluate(()=>{
+      const view=document.querySelector('.wf-cards').getBoundingClientRect();
+      const node=document.querySelector('.wf-selected [data-node][aria-pressed=true]').getBoundingClientRect();
+      return node.top>=view.top-1 && node.bottom<=view.bottom+1 && node.left>=view.left-1 && node.right<=view.right+1;
+    });
+    if(width===1440)await page.setViewportSize({width:1840,height:1070});
+    await page.mouse.move(1,1);
+    await page.goto('http://localhost/aios/studio');
+    await jump(gate).waitFor();
+    assert.equal(await pick('[data-card]').count(),before.length);
+    assert.equal(await pick('[data-project]').inputValue(),'');
+    assert.equal(await pick('[data-device]').inputValue(),'');
+    assert.equal(await pick('[data-mode=queue]').getAttribute('aria-pressed'),'true');
+    assert.equal(await pick('[data-node][aria-pressed=true]').count(),0);
+    const markers=await pick('.wf-cards marker').evaluateAll(rows=>rows.map(m=>m.id));
+    assert.equal(new Set(markers).size,before.length*4);
+    assert.equal(await pick('.wf-inbox [data-state=running]').count(),0);
+    assert.equal(await pick('[data-mode=queue] b').textContent(),String(await pick('.wf-inbox [data-flow]:not([data-state=ready])').count()));
+    await flowShot('workflow-list');
+    if(width===1440){
+      await card(mixed).locator('.wf-scroll').hover();
+      await page.mouse.wheel(0,190);
+      await page.waitForFunction(()=>document.querySelector('.wf-cards').scrollTop>50);
+      assert.equal(await pick('.wf-content').evaluate(e=>e.scrollTop),0);
+    }
+    if(width===390){
+      await pick('[data-expand]').click();
+      assert.equal(await pick('[data-expand]').getAttribute('aria-pressed'),'true');
+    }
+    await jump(gate).click();
+    await pick('[data-act=approve]').waitFor();
+    assert(await inView(),width+' selected step outside card viewport');
+    assert.equal(await pick('.wf-selected').getAttribute('data-card'),gate.id);
+    assert.equal(await pick('[data-node][aria-pressed=true]').getAttribute('data-node'),'n0');
+    assert.equal(await pick('.wf-context b').textContent(),gate.title);
+    assert.equal(await pick('.wf-detail h2').textContent(),'Confirm scope');
+    await flowShot('workflow-selection');
+    await pick('.wf-switch [data-mode=history]').click();
+    await pick('.wf-events button').filter({hasText:'Workflow created'}).waitFor();
+    assert.equal(await pick('.wf-context b').textContent(),gate.title);
+    await pick('.wf-switch [data-mode=step]').click();
+    await pick('.wf-switch [data-mode=queue]').click();
+    await pick('.wf-switch [data-mode=step]').click();
+    await pick('[data-act=approve]').waitFor();
+    assert.equal(await pick('.wf-selected').getAttribute('data-card'),gate.id);
+    await page.reload();
+    await pick('[data-act=approve]').waitFor();
+    assert.equal(await pick('.wf-selected').getAttribute('data-card'),gate.id);
+    assert.deepEqual(workflows.overview().items,before);
+    await pick('[data-act=approve]').click();
+    await pick('dialog textarea').fill('Use local mode');
+    await pick('dialog button[type=submit]').click();
+    await pick('[data-act=launch]').waitFor();
+    assert.equal(workflows.load(other,gate.id).flow.steps[0].output,'Use local mode');
+    assert.equal(workflows.load(projectId,mixed.id).flow.steps[0].output,'Desktop flow verified.');
+    assert.equal(await pick('[data-step-device]').inputValue(),'other');
+    await pick('[data-act=launch]').click();
+    await pick('#nl-task').waitFor();
+    assert.equal(await pick('#nl-project').inputValue(),other);
+    assert.equal(await pick('#nl-device').inputValue(),'other');
+    assert.match(await pick('#nl-task').inputValue(),/Use local mode/);
+    await pick('#nl-cancel').click();
+    await pick('[data-mode=queue]').click();
+    await jump(question).click();
+    await pick('[data-act=session]').waitFor();
+    assert.equal(await pick('.wf-selected').getAttribute('data-card'),question.id);
+    await card(question).locator('[data-node=n2]').click();
+    await pick('.wf-detail[data-state=locked]').waitFor();
+    assert.equal(await pick('[data-act=approve],[data-act=launch],[data-act=session]').count(),0);
+    await pick('[data-device]').selectOption('other');
+    assert.equal(await pick('[data-card]').count(),3);
+    await pick('[data-project]').selectOption(projectId);
+    assert.equal(await pick('[data-card]').getAttribute('data-card'),mixed.id);
+    await pick('[data-tab-studio=agents]').click();
+    assert.equal(await pick('[data-device]').inputValue(),device);
+    await pick('[data-tab-studio=flow]').click();
+    await card(mixed).waitFor();
+    assert.equal(await pick('[data-device]').inputValue(),'other');
+    assert.equal(await pick('[data-project]').inputValue(),projectId);
+    await pick('[data-project]').selectOption(other);
+    assert.equal(await pick('[data-card]').count(),2);
+    assert.equal(await pick('.wf-inbox [data-flow]').count(),2);
+    await page.mouse.move(1,1);
+    await flowShot('workflow-filter');
+    await pick('[data-device]').selectOption(device);
+    await pick('[data-clear]').waitFor();
+    assert.equal(await pick('[data-card],.wf-inbox [data-flow]').count(),0);
+    await pick('[data-clear]').click();
+    assert.equal(await pick('[data-card]').count(),before.length);
+    await pick('[data-device]').selectOption('@none');
+    assert(await pick('[data-card]').count()>0);
+    assert.equal(await card(question).count(),0);
+    await pick('[data-device]').selectOption('');
+    await pick('.wf-header [data-create]').click();
+    await pick('[data-choose-project]').selectOption(other);
+    await pick('dialog button[type=submit]').click();
+    await pick('[data-wf-device]').waitFor();
+    assert.equal(await pick('.wf-builder input[readonly]').inputValue(),'Voice Studio');
+    await page.keyboard.press('Escape');
+    assert.deepEqual(errors,[]);
     await page.close(); db.close(); console.log(`Shared sessions and Studio ${width} · workflows, versions, rework, review, Pi consent, same-ID retry and handoff passed`);
   }
 } finally { await browser.close(); await rm(cacheDir,{recursive:true,force:true}); }
