@@ -155,6 +155,9 @@ try {
   const refreshed=store.getSession(sid);
   assert.equal(refreshed.codex_uuid,null);
   assert.equal(await childPid(),beforePid);
+  const fallback=await get('story');
+  assert.equal(fallback.meta.source,'fallback');
+  assert.equal(fallback.meta.agentSince,refreshed.agent_since);
   const fresh=agentManifest(refreshed);
   const files=[];
   for (const role of ['user','developer']) {
@@ -172,6 +175,9 @@ try {
   do {
     const page=await get('story?rounds=1'+(cursor?'&cursor='+encodeURIComponent(cursor):''));
     assert.ok(page.events,JSON.stringify(page));
+    assert.equal(page.meta.source,'transcript');
+    assert.equal(page.meta.file,files[1]);
+    assert.equal(page.meta.agentSince,refreshed.agent_since);
     pages.unshift(...page.events);
     cursor=page.meta.cursor;
     assert.ok(pages.length<30);

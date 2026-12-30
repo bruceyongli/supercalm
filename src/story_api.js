@@ -233,10 +233,16 @@ export async function storyFor(sid, options = {}) {
     cursor=null;
     if (!options.full && (old || page.some(e=>e.kind==='you'))) { next=encode(index+1,null); break; }
   }
+  // Every page identifies the live feed, including pages read entirely from
+  // an older file. A fallback-to-native change still replaces the browser feed.
+  if (!meta) {
+    const source=await storySource(sid);
+    meta=source?.file ? {file:source.file,source:'transcript'} :
+      {file:null,source:'fallback',binding:s.tool==='codex'?s.codex_uuid:null};
+  }
   const current=getSession(sid);
   if (current?.agent_since!==s.agent_since) throw invalidPage();
-  const identity='agents|'+sid+'|'+s.agent_since;
-  return {sessionId:sid,events,meta:{...meta,identity,source:meta?.source || 'transcript',
+  return {sessionId:sid,events,meta:{...meta,agentSince:s.agent_since,
     cursor:next,trimmed:!!next,count:events.length}};
 }
 
@@ -506,9 +512,9 @@ route('GET', '/api/session/:id/story', async (req, res, { id: sid }, url) => {
     const r = await storyFor(sid, { rounds, full, cursor, timings });
     if (r.error) return json(res, 404, { error: r.error });
     if (outline) {
-      const { source, file, binding, identity, cursor:next } = r.meta;
+      const { source, file, binding, agentSince, cursor:next } = r.meta;
       const previews = storyOutline(r.events);
-      return json(res, 200, { sessionId:r.sessionId, events:previews, meta:{ source, file, binding, identity, cursor:next } });
+      return json(res, 200, { sessionId:r.sessionId, events:previews, meta:{ source, file, binding, agentSince, cursor:next } });
     }
     // Live session status (NOT baked into storyFor's cached meta — status changes far more often than
     // the transcript) so the story view can show a calming "working" animation while the agent runs.
