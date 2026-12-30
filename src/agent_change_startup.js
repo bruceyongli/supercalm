@@ -15,6 +15,9 @@ function folderChoice(screen, paths) {
   if (!menu || menu.options.length !== 2 || menu.affirmative !== 0 ||
       menu.options[0].label !== 'Trust and continue' || !['Quit','Back to Agent Command Center'].includes(menu.options[1].label) ||
       menu.options.filter(o => o.selected).length !== 1) return null;
+  // The shared parser extracts known choices. Reject extra or relabelled
+  // rows as well, even when the two expected choices are still visible.
+  if (!/^ *(?:› *)?1\. Trust and continue *\n+ *(?:› *)?2\. (?:Quit|Back to Agent Command Center)\s+enter continue · esc (?:quit|back · ⌃c quit)\s*$/m.test(screen)) return null;
   // Codex hard-wraps long paths, including inside a directory name.
   const match = screen.match(/^\s*Folder access *\n([\s\S]+?)\n\s*Trust this folder\? Codex can read, edit, and run files here,/);
   if (!match || !paths.has(match[1].split('\n').map(line=>line.trim()).join(''))) stop('Codex requested trust for an unverified folder.');
@@ -53,6 +56,10 @@ export async function waitForAgentStartup({ target, cwd, autonomy, guard, readSc
         },
         async sendKey(key) {
           if ((await identify()).info !== owner.info) stop('The new Codex terminal changed during startup.');
+          // The identity lookup yields to the event loop. Check the actual
+          // selection again before sending the single irreversible key.
+          if (key === 'enter' && folderChoice(await readScreen(), paths)?.length !== 1)
+            stop('The Codex trust selection changed before confirmation.');
           guard();
           await tmux('send-keys','-t',owner.pane, {enter:'Enter',up:'Up',down:'Down'}[key]);
         },
