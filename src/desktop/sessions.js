@@ -451,7 +451,12 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     }
     if (action==='read') {
       if (!matches(v,id)) return {away:true,links:links()};
-      return snapshot(v,id,true);
+      const result=snapshot(v,id,true);
+      if(body.ifRevision===result.session.revision && !body.historyPage) {
+        const {id,observedAt,status,canReply,canStop,hasDraft,turn,header,older,canProbeEarlier,latest}=result.session;
+        return {links:result.links,unchanged:{id,observedAt,status,canReply,canStop,hasDraft,turn,header,older,canProbeEarlier,latest}};
+      }
+      return result;
     }
     if(action==='recheck') {
       if(!body.header || body.header!==headerKey(v,id) || v.conflict || v.active && v.active!==id ||

@@ -8,6 +8,7 @@ try {
   for(const width of [1440,390]) {
     const page=await browser.newPage({viewport:{width,height:900}});
     let locked=false, displayAsleep=false, unavailable=false, away=false, rejectSend=false;
+    let archived=false;
     const errors=[], calls=[], id=randomUUID(), title='Project <test>';
     const session={id,title,status:'ready',observedAt:Date.now(),url:'https://chatgpt.com/c/'+id,
       revision:'a',config:{model:'6.3 Astra',effort:'Pro'},project:'Lab',canReply:true,
@@ -26,6 +27,8 @@ try {
     });
     await page.route('**/*',async route=>{
       const request=route.request(), path=new URL(request.url()).pathname;
+      if(path==='/aios/chatgpt-desktop.png')return route.fulfill({contentType:'image/png',
+        body:await readFile(new URL('../web/chatgpt-desktop.png',import.meta.url))});
       if(path==='/aios/session')return route.fulfill({contentType:'text/html',
         body:await readFile(new URL('../web/app.html',import.meta.url),'utf8')});
       if(path==='/aios/api/launch-options')return route.fulfill({json:{executionDevices:[{id:'local',label:'Test Mac',online:true}],tools:[],projects:[]}});
@@ -35,6 +38,20 @@ try {
         assert.equal(request.headers()['x-aios-desktop'],'1');
         const params=request.postDataJSON();
         calls.push(params);
+        if(archived && params.action==='directory' && params.savedHandle===handle){
+          return route.fulfill({json:{...data,savedSession:{...session,canReply:false,status:'saved',archiveVersion:'saved-1',
+            files:[{...session.files[0],saved:true,slot:'offline-copy'},session.files[1]]}}});
+        }
+        if(archived && params.action==='file') {
+          assert.equal(params.savedFile,'offline-copy');
+          return route.fulfill({headers:{'content-type':'application/octet-stream','x-desktop-name':'Report.html',
+            'x-desktop-saved':'1'},body:'archived'});
+        }
+        if(archived && params.action==='read'){
+          assert.equal(params.ifRevision,session.revision);
+          assert.equal(params.archiveVersion,'saved-1');
+          return route.fulfill({json:{...data,unchanged:{id,status:'ready',canReply:true,observedAt:Date.now()}}});
+        }
         if(params.action==='health')return route.fulfill({json:{...data,health:{installed:true,supported:true,running:true,trusted:true,locked,displayAsleep}}});
         if(params.action==='read' && unavailable || params.action==='reply' && rejectSend)
           return route.fulfill({status:503,json:{error:'No reply from the Mac'}});
@@ -79,7 +96,11 @@ try {
     const q=s=>page.locator(s);
     await q('#story-panel [data-story-ev]').first().waitFor();
     assert.equal(await q('#session-title-value').textContent(),title);
-    assert.equal(await q('#story-panel img').count(),0);
+    assert.equal(await q('#story-panel .story-body img').count(),0);
+    assert.equal(await q('#story-panel img').count(),1);
+    for(const icon of ['.story-author img','#s-badge img']){
+      assert.equal(await q(icon).evaluate(async el=>{await el.decode();return el.naturalWidth;}),96);
+    }
     assert.equal(await q('#story-panel script').count(),0);
     assert.equal(await q('#story-panel .story-body h2').textContent(),'Summary');
     assert.equal(await q('#story-panel .story-body strong').textContent(),'Keep this');
@@ -173,6 +194,32 @@ try {
       assert.equal(calls.filter(c=>c.action==='reply').length,2,'exactly two explicit sends');
       assert.equal(await q('#reply').inputValue(),'Do not replay this');
     }
+    archived=locked=true;
+    const before=calls.length;
+    await page.reload();
+    await q('#composer-notice').filter({hasText:'Mac locked'}).waitFor();
+    await q('#story-panel .story-body h2').filter({hasText:'Summary'}).waitFor();
+    await q('#reply').fill('Stay offline');
+    assert(await q('#send').isDisabled());
+    await q('[data-mode=files]').click();
+    assert.equal(await q('[data-files] > div').count(),2);
+    assert(await q('[data-files] [data-file=newer]').isDisabled());
+    const offlineFile=page.waitForEvent('download');
+    await q('[data-files] [data-saved-file]').click();
+    assert.equal((await offlineFile).suggestedFilename(),'Report.html');
+    await q('#workspace-files [data-history]').click();
+    assert(await q('[data-scan]').isDisabled());
+    await q('[data-query]').fill('Summary');
+    assert.match(await q('[data-summary]').textContent(),/1 matching message.*Saved history/);
+    await q('[data-close-history]').click();
+    assert(calls.slice(before).every(c=>['health','directory','file'].includes(c.action)));
+    await q('[data-mode=story]').click();
+    locked=false;
+    await q('#composer-notice [data-refresh]').click();
+    await q('#send:enabled').waitFor();
+    assert.equal(await q('#reply').inputValue(),'Stay offline');
+    assert.equal(await q('#story-panel .story-body h2').count(),1);
+    assert.equal(calls.slice(before).filter(c=>c.action==='read').length,1);
     assert.deepEqual(errors,[]);
     await page.close();
     console.log('Shared ChatGPT session · search, text escaping, model picker, download, draft, send and stop passed at',width);

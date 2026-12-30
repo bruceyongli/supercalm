@@ -1302,7 +1302,10 @@ function eventHtml(ev, previewVideo = false) {
     `<a href="${esc(fileHref(a.path))}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a>`).join(' ')}</div>` : '';
   const body = (bodyText || imgsHtml || uploadsHtml)
     ? `<div class="story-body${rich ? ' md' : ''}">${linkedBody}${imgsHtml}${uploadsHtml}${videosHtml}</div>` : '';
-  const heading = ev._author ? `<div class="story-author">${/^codex\b/i.test(ev._author) ? codexMark : storyIcon(feedSource?.icon || 'code', 18)}${esc(ev._author)}</div>` : '';
+  const authorMark = feedSource?.authorIcon
+    ? `<img src="${esc(feedSource.authorIcon)}" alt="" width="24" height="24">`
+    : /^codex\b/i.test(ev._author) ? codexMark : storyIcon(feedSource?.icon || 'code', 18);
+  const heading = ev._author ? `<div class="story-author">${authorMark}${esc(ev._author)}</div>` : '';
   const asyncAsk = isAsk && ev.askMode === 'async';
   const groupSize = asyncAsk ? questionGroup(ev.askId).length : 0;
   const live = needsReply(ev);

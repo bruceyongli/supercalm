@@ -56,6 +56,7 @@ try {
         const b=req.postDataJSON(),{device,action}=b;
         calls.push(b);
         if(req.method()!=='POST'||req.headers()['x-aios-desktop']!=='1'||!b.requestId)errors.push('Missing desktop header or ID');
+        if(device==='offline' && action==='directory' && b.savedOnly)return json({device,links:[],registered:false});
         if(device==='offline')errors.push('Offline request');
         if(device==='other')return json({device,links:[],registered:true,health:{...health,locked:alternateLocked},
           chats:[],projects:[],active:null,canStart:true});
@@ -106,7 +107,7 @@ try {
       if(!extname(p))return route.fulfill({body:html,contentType:'text/html'});
       const file=p.startsWith('assets/')?await assets.get('/'+p):null;
       if(!file)return route.abort();
-      return route.fulfill({body:file.body,contentType:({'.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml'})[extname(p)]||'application/octet-stream'});
+      return route.fulfill({body:file.body,contentType:({'.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.png':'image/png'})[extname(p)]||'application/octet-stream'});
     });
     const q=s=>page.locator(s), w=s=>q('dialog.dc-connect '+s);
     const drawer=async()=>{

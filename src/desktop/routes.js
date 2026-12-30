@@ -1,5 +1,6 @@
 // Keep desktop data out of the global session lists, terminal recovery and
 // /api/session/:id forwarding. A worker cannot grant itself operator access.
+import { desktopArchive } from './archive.js';
 import { pipeline } from 'node:stream/promises';
 import { authorizeDesktop } from '../execution_pair_authority.js';
 import { executionNode, nodeResponse } from '../execution_transport.js';
@@ -9,8 +10,9 @@ import { issue } from './access.js';
 import { chatGPT } from './sessions.js';
 
 const path = '/api/desktop/chatgpt';
-function attachment(res, name, size) {
+function attachment(res, name, size, saved=false) {
   res.writeHead(200, {
+    ...(saved?{'x-desktop-saved':'1'}:{}),
     'content-type':'application/octet-stream', 'content-length':size,
     'content-disposition':fileDisposition(name,{download:true}),
     'x-desktop-name':encodeURIComponent(name),
@@ -19,7 +21,7 @@ function attachment(res, name, size) {
   });
 }
 export function registerDesktop({route, json, readBody, workerAuthorized, authorize=authorizeDesktop,
-  local=chatGPT, node=EXECUTION_NODE, resolveDevice=executionNode, forward=nodeResponse}) {
+  local=chatGPT, node=EXECUTION_NODE, resolveDevice=executionNode, forward=nodeResponse, archive}) {
   let checking = 0;
   route('POST', path, async (req,res)=>{
     try {
@@ -34,8 +36,43 @@ export function registerDesktop({route, json, readBody, workerAuthorized, author
       try { body = JSON.parse((await readBody(req,100000)).toString('utf8')); } catch {}
       if (!body || typeof body.device!=='string' || !/^[a-z][\w-]{0,39}$/.test(body.device)) throw issue('Choose a device.',400);
       if (res.destroyed) return;
-      if (node==='local' && body.device!==node) {
-        const response=await forward(resolveDevice(body.device),path,{method:'POST',body,timeout:body.action==='setup'?180000:60000});
+      const {device,action}=body;
+      const remote=node==='local' && device!==node?resolveDevice(device):null;
+      if(!remote && device!==node)throw issue('Check the selected device.',400);
+      // Never forward the archive path or expose it on an execution worker.
+      if(node==='local')archive??=desktopArchive();
+      const store=node==='local'?archive:null;
+      res.setHeader?.('cache-control','private, no-store');
+      if(action==='directory' && store && (body.savedHandle || body.savedOnly)){
+        const saved=store.directory(device,body.savedHandle);
+        if(saved.savedSession || body.savedOnly)return json(res,200,saved);
+      }
+      const target=action==='file' && store?.target(body);
+      const serve=async item=>{
+        if(!item)throw issue('Saved file is no longer available.',404);
+        attachment(res,item.name,item.size,true);
+        return pipeline(item.bytes,res);
+      };
+      if(action==='file' && store && (body.savedFile || target)){
+        const item=store.file(body,body.savedFile || target.slot);
+        if(item || body.savedFile)return await serve(item);
+      }
+      if(action==='file' && store && !target)throw issue('Refresh to confirm this file before downloading.');
+      const download=async(name,size,stream)=>{
+        if(target){
+          await store.saveFile(body,target,name,size,stream);
+          return serve(store.file(body,target.slot));
+        }
+        attachment(res,name,size);
+        return pipeline(stream,res);
+      };
+      if(body.ifRevision && store && !store.current(body))delete body.ifRevision;
+      const send=result=>{
+        if(store)result=store.record(body,result);
+        return json(res,200,{...result,device});
+      };
+      if(remote) {
+        const response=await forward(remote,path,{method:'POST',body,timeout:body.action==='setup'?180000:60000});
         if (body.action==='file' && response.ok && response.headers.get('content-type')==='application/octet-stream') {
           const name=decodeURIComponent(response.headers.get('x-desktop-name')||'');
           const size=Number(response.headers.get('content-length'));
@@ -43,21 +80,16 @@ export function registerDesktop({route, json, readBody, workerAuthorized, author
             await response.body.cancel();
             throw issue('Invalid download from this device.');
           }
-          attachment(res,name,size);
-          return await pipeline(response.body,res);
+          return await download(name,size,response.body);
         }
         const result=await response.json();
-        if (response.ok && result.device===body.device) return json(res,200,result);
+        if (response.ok && result.device===body.device) return send(result);
         if (!response.ok && result.code==='desktop-chatgpt') throw issue(result.error,response.status);
         throw issue('Check the desktop integration and version on this device.',503);
       }
-      if (body.device!==node) throw issue('Check the selected device.',400);
       const result=await local(body);
-      if (result.bytes) {
-        attachment(res,result.name,result.bytes.length);
-        return res.end(result.bytes);
-      }
-      json(res,200,{...result,device:node});
+      if(result.bytes)return await download(result.name,result.bytes.length,[result.bytes]);
+      return send(result);
     } catch (e) {
       if (res.headersSent) return res.destroy();
       const known = e.code==='desktop-chatgpt';

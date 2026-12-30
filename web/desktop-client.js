@@ -79,9 +79,14 @@ function update(data,action,order) {
     /^(?:draft-[a-f0-9]{32}|[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(l.id)).map(l=>{
     const prior=previous?.links.find(r=>r.handle===l.handle);
     return {...l,device,sid:'s_chatgpt_'+device+'_'+l.handle,mac:labels.get(device)||device,
-      liveUntil:data.session?.id===l.id?Date.now()+20000:
+      liveUntil:(data.session || data.unchanged)?.id===l.id?Date.now()+20000:
         action==='directory' || action==='rename'?prior?.liveUntil||0:0};
   });
+  // The restore response covers archived chats only. Keep verified links
+  // that have not yet been opened on this version.
+  if(data.savedSession)for(const prior of previous?.links||[]){
+    if(!links.some(l=>l.handle===prior.handle || l.id===prior.id))links.push(prior);
+  }
   if(action==='unlink')for(const row of previous?.links||[]){
     if(!links.some(l=>l.sid===row.sid))clearPrivateDrafts(row.sid);
   }
@@ -112,7 +117,7 @@ export async function desktopRequest(device,action,fields={},signal) {
     const a=document.createElement('a');
     a.href=URL.createObjectURL(blob); a.download=name; a.click();
     setTimeout(()=>URL.revokeObjectURL(a.href),60000);
-    return;
+    return {saved:response.headers.get('x-desktop-saved')==='1'};
   }
   let data;
   try {data=await api(path,opts);}
@@ -141,16 +146,20 @@ export async function loadDesktopLinks(devices) {
   pending?.abort();
   const ctrl=pending=new AbortController();
   rememberDevices(devices);
-  for(const id of directory.keys())if(!devices.some(d=>d.id===id && d.online))directory.delete(id);
+  for(const id of directory.keys())if(!devices.some(d=>d.id===id))directory.delete(id);
   refresh();
   // One operator check at a time. No desktop application is launched.
   for(const {id,online} of devices){
-    if(!online || ctrl.signal.aborted)continue;
+    if(ctrl.signal.aborted)break;
     const seq=revisions.get(id);
-    try {await desktopRequest(id,'directory',{},ctrl.signal);}
+    try {await desktopRequest(id,'directory',online?{}:{savedOnly:true},ctrl.signal);}
     catch(error) {
       // A busy response says nothing about membership. Keep the last
       // verified links for this device, but clear them on access failure.
+      if(temporaryDesktopError(error) && !ctrl.signal.aborted && online && error.status!==429){
+        try {await desktopRequest(id,'directory',{savedOnly:true},ctrl.signal);continue;}
+        catch(fallback){error=fallback;}
+      }
       if(error.status!==429 && !ctrl.signal.aborted && seq===revisions.get(id) && directory.delete(id))refresh();
     }
   }

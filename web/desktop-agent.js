@@ -11,6 +11,8 @@ import {navigate} from './navigation.js';
 import {glyph} from './workspace-ui.js';
 import {renderDesktopText} from './desktop-format.js';
 
+const appIcon=new URL('./chatgpt-desktop.png',import.meta.url).href;
+
 export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,closeActions}) {
   const q=s=>shell.querySelector(s);
   const alive=()=>!signal.aborted && shell.isConnected;
@@ -21,15 +23,16 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   let current,selected,link,menu,composer,previous,timer,epoch=0;
   let busy=false,stale=false,away=false,locked=false,error='',scanning=false,cancelled=false,catalog;
   let retry=0, power='',wakePending=false, attemptedWake=false;
-  const idle=()=>!busy && !away && !stale && !locked && !link?.parked && !!current;
+  let savedOnly=false;
+  const idle=()=>!savedOnly && !busy && !away && !stale && !locked && !link?.parked && !!current;
   const label=()=>link?.alias || link?.title || 'ChatGPT';
   const state=()=>link?.parked?'Parked':locked?power || 'Mac locked':retry?'Reconnecting':away?'Not open on Mac':
-    stale?'Check connection':!current?'Connecting…':current.status==='working'?'Generating':
+    stale?'Check connection':savedOnly?'Saved · Connecting…':!current?'Connecting…':current.status==='working'?'Generating':
     current.status==='ready'?'Ready':'Status unavailable';
   const time=value=>new Date(value).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 
   for(const node of shell.querySelectorAll('#term,[data-mode=terminal],#workspace-split,#term-keys,#term-draft,.session-tools,#session-voice,.session-cleanup-row,[data-session-resources],[data-session-tools],[data-session-project],[data-choose-files]'))node.hidden=true;
-  q('#s-badge').innerHTML='<small>'+glyph('device')+'<span>'+esc(device)+'</span></small>';
+  q('#s-badge').innerHTML=`<small><img src="${esc(appIcon)}" width="20" height="20" alt="ChatGPT"><span>${esc(device)}</span></small>`;
   panel.dataset.agent='ChatGPT';
   const fileTab=q('[data-mode=files]');
   fileTab.hidden=false;
@@ -44,7 +47,7 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   shell.insertAdjacentHTML('beforeend',`
     <dialog class="st-ui dc-history" aria-label="ChatGPT history">
       <header><h2>History and files</h2><button data-close-history>Close</button></header>
-      <small>Scanning scrolls this conversation on the Mac and may copy its private link. Results stay in this tab.</small>
+      <small>Scanning scrolls this conversation on the Mac and may copy its private link. Supercalm saves the pages it reads.</small>
       <div class="dc-search">
         <button data-scan>Scan history</button>
         <input type="search" data-query aria-label="Find messages and files" placeholder="Find messages and files">
@@ -87,9 +90,13 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     unlink.hidden=!link;
     for(const b of [park,resume,unlink,q('[data-action-rename]'),q('[data-session-rename]')])b.disabled=busy || !link || !!menu;
     for(const b of shell.querySelectorAll('[data-refresh],[data-setup],[data-reopen]'))b.disabled=busy;
-    for(const b of shell.querySelectorAll('[data-file],[data-setting],[data-older],[data-latest],[data-history],[data-choice]')) {
+    const canScan=idle() && !current?.canStop && !!current?.url && !current.latest && !current.hasDraft && !menu;
+    if(!scanning)scan.disabled=!canScan;
+    for(const b of shell.querySelectorAll('[data-file],[data-setting],[data-older],[data-latest],[data-history],[data-choice],[data-locate]')) {
       b.disabled=!idle() || !!current.canStop || (!!menu && !b.dataset.choice);
-      if(b.hasAttribute('data-history')) b.disabled ||= !current?.url || current.latest || current.hasDraft;
+      if(b.hasAttribute('data-history'))b.disabled=!catalog && !canScan;
+      if(b.dataset.savedFile)b.disabled=false;
+      if(b.hasAttribute('data-locate'))b.disabled=!canScan;
     }
     for(const b of shell.querySelectorAll('[data-dismiss]'))b.disabled=busy;
     q('[data-older]').hidden=!current?.older;
@@ -108,6 +115,7 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
       locked?'Mac locked. Reconnecting after unlock…':
       away?'Not active on this Mac. Checking for your return…':menu?'A settings menu is open on the Mac.':
       current?.hasDraft?'A draft is already open on the Mac.':current?.latest?'Viewing earlier messages.':
+      savedOnly?'Showing saved history while connecting…':
       !current?'Connecting to ChatGPT…':'');
     if(!current) {
       q('[data-files]').textContent=paused?'Resume this session to load files.':
@@ -129,7 +137,7 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     if(cancel)cancel.disabled=!idle() || !current.canStop;
   }
   const source={
-    private:true,allLabel:'All messages',filters:[['report','ChatGPT']],
+    private:true,authorIcon:appIcon,allLabel:'All messages',filters:[['report','ChatGPT']],
     renderBody:ev=>renderDesktopText(ev.format),
     empty(node){node.textContent=link?'Send a message to start this conversation.':'Opening session…';},
     cancel(){if(idle() && current.canStop)void perform(async()=>show(await command('stop',{turn:current.turn})));},
@@ -162,27 +170,37 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   function fileButton(f) {
     const same=current.files.filter(item=>item.name===f.name);
     const name=esc(f.name)+(same.length>1?' · '+(same.indexOf(f)+1)+' of '+same.length:'');
-    return f.downloadable?`<button type="button" data-file="${esc(f.id)}">${glyph('download')}${name}</button>`:`<span>${glyph('file')}${name}</span>`;
+    if(f.saved)return `<button type="button" data-file="${esc(f.id)}" data-saved-file="${esc(f.slot)}">${glyph('download')}${name} · Saved</button>`;
+    return f.downloadable?`<button type="button" data-file="${esc(f.id)}">${glyph('download')}${name}${f.slot?' · On Mac':''}</button>`:`<span>${glyph('file')}${name}${f.slot?' · Listed only':''}</span>`;
   }
-  function show(data) {
+  function show(data,fromArchive=false,redraw=false) {
     const row=desktopRow(id);
     if(!row || row.id!==data.session?.id)throw Error('This session changed. Refresh to check it.');
     link=row;selected=row.id;
     current=data.session;
+    savedOnly=fromArchive;
     stale=away=locked=wakePending=attemptedWake=false;
     power='';retry=0;
     error='';
     title();
-    if(previous!==current.revision) {
+    const version=[current.revision,current.archiveVersion,savedOnly].join('/');
+    if(redraw || previous!==version) {
       const first=!previous;
-      previous=current.revision;
+      previous=version;
+      const byTurn=current.messages.map(()=>[]);
+      for(const f of current.files)byTurn[f.message].push(f);
+      if(current.archiveVersion){
+        catalog={messages:current.messages.map((m,i)=>({...m,files:byTurn[i]})),
+          fileCount:current.files.length,saved:true};
+      }
       const rows=current.messages.map((m,i)=>({
         kind:m.role==='user'?'you':'report',body:m.text,format:m.format,messageId:'turn-'+i,
-        _author:m.role==='user'?null:'ChatGPT',files:current.files.filter(f=>f.message===i),
+        _author:m.role==='user'?null:'ChatGPT',files:byTurn[i],
       }));
       publish(rows,current.status==='working'?{verb:'ChatGPT is responding…'}:null,first);
       if(!rows.length)panel.querySelectorAll('.story-empty').forEach(source.empty);
-      files.querySelector('[data-count]').textContent=current.files.length+' loaded';
+      files.querySelector('[data-count]').textContent=current.files.length+' loaded'+
+        (current.archiveVersion?' · '+current.files.filter(f=>f.saved).length+' saved':'');
       q('[data-files]').innerHTML=current.files.map((f,i)=>`<div><small>${i+1} · Message ${f.message+1}</small>${fileButton(f)}</div>`).join('') ||
         '<p class="timeline-empty">No files in the loaded messages. Scan history to find earlier files.</p>';
       showRunSettings(q('#composer-settings-toggle'),{model:current.config.model || 'ChatGPT',effort:current.config.effort});
@@ -206,13 +224,15 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     title();
   }
   async function read(request=epoch) {
-    const result=await call('read');
+    const result=await call('read',current?.archiveVersion?
+      {ifRevision:current.revision,archiveVersion:current.archiveVersion}:{});
     if(request!==epoch)return;
     if(result.away) {
       away=true;retry=0;stale=false;error='';
       applyLink();
       return;
     }
+    if(result.unchanged && current?.id===result.unchanged.id)result.session={...current,...result.unchanged};
     show(result);
   }
   function schedule(immediate=false) {
@@ -260,9 +280,11 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   }
   async function observe(fields) {
     if(!fields.lockCheck || !link) {
-      await desktopRequest(device,'directory',{},signal);
+      const initial=!current;
+      const index=await desktopRequest(device,'directory',initial?{savedHandle:id.slice(-32)}:{},signal);
       if(!alive())return;
       applyLink();
+      if(initial && index.savedSession)show({session:index.savedSession},true);
     }
     if(link.parked)return;
     const {health:h}=await call('health',fields);
@@ -312,7 +334,7 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     await call('resume');await refresh({wake:true});
   });
   unlink.onclick=()=>{
-    if(!link || busy || !confirm('Remove “'+label()+'” from Supercalm? The original chat stays in ChatGPT.'))return;
+    if(!link || busy || !confirm('Remove “'+label()+'” and its saved history and files from Supercalm? The original chat stays in ChatGPT.'))return;
     void perform(async()=>{
       await call('unlink');
       if(isPinned(id))togglePin(id);
@@ -353,26 +375,27 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     }
     const {messages,reason,gaps,fileCount,pages}=catalog;
     let matches=0;
-    const totals=[messages.length+' messages',fileCount+' file entries',pages+' pages',
+    const totals=[messages.length+' messages',fileCount+' file entries',catalog.saved?'Saved history':pages+' pages',
       gaps?gaps+' gaps between pages':'',reason?'Partial history · '+reason:''].filter(Boolean).join(' · ');
     results.innerHTML=messages.map((m,i)=>{
       if(filesOnly && !m.files.length)return '';
       if(term && ![m.text,...m.files.map(f=>f.name)].some(t=>t.toLowerCase().includes(term)))return '';
       matches++;
-      const files=m.files.map(f=>`<div>${f.preview?'Upload':'Output'} · ${esc(f.name)}</div>`).join('');
+      const files=m.files.map(f=>`<div>${f.preview?'Upload':'Output'} · ${f.saved?fileButton(f):esc(f.name)}</div>`).join('');
       return `<article><strong>${i+1} · ${m.role==='user'?'You':'ChatGPT'}</strong>${files}
         <details><summary>${esc(m.text.slice(0,100))}${m.text.length>100?'…':''}</summary>
           <div class="story-body md">${renderDesktopText(m.format) ?? '<p>'+esc(m.text)+'</p>'}</div></details>
-        ${files?'<button data-locate="'+i+'">Show files in chat</button>':''}</article>`;
+        ${m.files.some(f=>!f.saved)?'<button data-locate="'+i+'">Show files in chat</button>':''}</article>`;
     }).join('') || '<small>No matches in these pages.</small>';
-    summary.textContent=(term || filesOnly?matches+' matching '+(matches===1?'message':'messages')+' · Scanned ':'')+totals;
+    summary.textContent=(term || filesOnly?matches+' matching '+(matches===1?'message':'messages')+' · '+(catalog.saved?'':'Scanned '):'')+totals;
     results.scrollTop=0;
+    controls();
   }
   function walk(locate) {
     if(scanning) {cancelled=true;scan.disabled=true;return;}
     void perform(async()=>{
       scanning=true;cancelled=false;
-      scan.textContent='Stop scan';
+      scan.disabled=false;scan.textContent='Stop scan';
       results.inert=true;
       let pages=0;
       try {
@@ -380,15 +403,20 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
           if(request.action==='older')pages++;
           summary.textContent=request.action==='latest'?'Returning to latest…':
             (locate?'Finding files':'Reading ChatGPT')+' · Page '+(pages+1);
-          return call(request.action,request);
+          return call(request.action,{...request,historyPage:true});
         },{cancelled:()=>cancelled || !alive(),locate});
         if(!alive())return;
-        if(!locate)catalog=data;
+        if(!locate && !catalog?.saved)catalog=data;
         renderHistory();
         await read();
+        if(!locate && catalog?.saved) {
+          catalog.reason=data.reason;
+          catalog.gaps=data.gaps;
+          renderHistory();
+        }
         if (locate) {
           const matches=current?.messages.map((m,i)=>m.role===locate.role && m.text===locate.text?i:-1).filter(i=>i>=0);
-          if(!data.located || away || matches?.length!==1 || !current.files.some(f=>f.message===matches[0])) {
+          if(!data.located || away || matches?.length!==1 || !current.files.some(f=>f.message===matches[0] && f.downloadable)) {
             summary.textContent='Could not confirm that file on the Mac. Scan again to update the list.';
             return;
           }
@@ -414,16 +442,39 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   dialog.onclose=()=>{cancelled=true;};
   results.onclick=e=>{
     const b=e.target.closest('[data-locate]');
-    if(b && catalog)walk(catalog.messages[Number(b.dataset.locate)]);
+    if(b && catalog){
+      const i=Number(b.dataset.locate);
+      const index=current?.files.findIndex(f=>f.message===i && f.downloadable);
+      if(catalog.saved && index>=0){
+        dialog.close();pane('files');
+        q('[data-files]').children[index]?.querySelector('button')?.focus();
+      } else walk(catalog.messages[i]);
+    }
   };
   shell.addEventListener('click',e=>{
     const b=e.target.closest('button');
-    if(!b || b.disabled || busy)return;
+    if(!b || b.disabled)return;
+    if(b.dataset.savedFile){
+      void call('file',{savedFile:b.dataset.savedFile}).catch(e=>{
+        if(!alive())return;
+        if(dialog.open)summary.textContent=e.message;
+        else {error=e.message;controls();}
+      });
+      return;
+    }
+    if(busy && !b.hasAttribute('data-history'))return;
     if(b.hasAttribute('data-older'))void perform(async()=>show(await command('older')));
     if(b.hasAttribute('data-history')){renderHistory();dialog.showModal();}
     if(b.hasAttribute('data-latest'))void perform(async()=>show(await command('latest')));
     if(b.hasAttribute('data-dismiss'))dismiss();
-    if(b.dataset.file)void perform(()=>command('file',{file:b.dataset.file}));
+    if(b.dataset.file)void perform(async()=>{
+      const file=current.files.find(f=>f.id===b.dataset.file && f.downloadable);
+      const result=await command('file',{file:b.dataset.file});
+      if(result?.saved && file) {
+        file.saved=true;
+        show({session:current},false,true);
+      }
+    });
     if(b.dataset.setting)void perform(async()=>{
       const setting=b.dataset.setting;
       const data=await command('options',{setting});

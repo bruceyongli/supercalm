@@ -1,5 +1,5 @@
-// Explicit agent-initiated history walk. No background scrolling and no
-// transcript cache. Files belong to their message even when names repeat.
+// Only an explicit scan scrolls the Mac. The controller saves each verified
+// page before returning it. Keep duplicate files attached to their turns.
 const issue=message=>Object.assign(new Error(message),{code:'desktop-chatgpt'});
 
 function pageOf(session) {
