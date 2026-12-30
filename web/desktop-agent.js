@@ -24,6 +24,8 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   let busy=false,stale=false,away=false,locked=false,error='',scanning=false,cancelled=false,catalog;
   let retry=0, power='',wakePending=false, attemptedWake=false;
   let savedOnly=false;
+  let deviceStatus;
+  const showDeviceStatus=()=>deviceStatus?.(state(),busy || !!menu || !!link?.parked);
   const idle=()=>!savedOnly && !busy && !away && !stale && !locked && !link?.parked && !!current;
   const scrollable=s=>s?.url && s.status==='ready' && !s.canStop && !s.hasDraft;
   const hasEarlier=s=>!!(s?.messages.length && !s.historyComplete && (s.older || s.canProbeEarlier && s.header));
@@ -118,6 +120,7 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     const status=state();
     q('[data-health]').textContent='ChatGPT · '+status;
     q('#s-status').textContent=status;
+    showDeviceStatus();
     q('[data-seen]').textContent=current?'Checked '+time(current.observedAt):'Check the Mac';
     const rollup=q('#session-rollup');
     rollup.hidden=false;
@@ -578,7 +581,11 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   },{signal});
   void perform(()=>refresh({wake:!document.hidden}));
   return {
-    state,
+    watchDevice(update,lifetime){
+      deviceStatus=update;
+      lifetime.addEventListener('abort',()=>{if(deviceStatus===update)deviceStatus=null;},{once:true});
+      showDeviceStatus();
+    },
     connect:()=>perform(async()=>{
       await refresh({wake:true});
       if(away && !stale && !locked && !link?.parked)show(await call('open'));

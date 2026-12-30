@@ -178,14 +178,12 @@ export function openDevicePanel(shell,device,lifetime,desktop){
   shell.append(dialog);
   if(desktop){
     q('[data-chat]').hidden=false;
-    q('[role=status]').textContent='ChatGPT · '+desktop.state();
-    q('[data-connect]').onclick=async e=>{
-      e.currentTarget.disabled=true;
-      q('[role=status]').textContent='Connecting…';
-      await desktop.connect();
-      q('[role=status]').textContent='ChatGPT · '+desktop.state();
-      q('[data-connect]').disabled=false;
-    };
+    const status=q('[data-chat] [role=status]'),connect=q('[data-connect]');
+    desktop.watchDevice((state,disabled)=>{
+      status.textContent='ChatGPT · '+state;
+      connect.disabled=disabled;
+    },ctrl.signal);
+    connect.onclick=()=>desktop.connect();
   }
   const mac=location.hostname.split('.')[0];
   if(device==='local' || device.toLowerCase()===mac.toLowerCase())mountScreenShare(q('#st-screen'),ctrl.signal);

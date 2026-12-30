@@ -9,7 +9,7 @@ try {
   for(const width of [1440,390]) {
     const page=await browser.newPage({viewport:{width,height:900}});
     let locked=false, displayAsleep=false, unavailable=false, away=false, rejectSend=false;
-    let archived=false,indexed=false,paging,failOlder=false;
+    let archived=false,indexed=false,paging,failOlder=false,healthGate;
     const errors=[], calls=[], id=randomUUID(), title='Project <test>';
     const session={id,title,status:'ready',observedAt:Date.now(),url:'https://chatgpt.com/c/'+id,
       revision:'a',config:{model:'6.3 Astra',effort:'Pro'},project:'Lab',canReply:true,
@@ -73,7 +73,10 @@ try {
           assert.equal(params.archiveVersion,'saved-1');
           return route.fulfill({json:{...data,unchanged:{id,status:'ready',canReply:true,observedAt:Date.now()}}});
         }
-        if(params.action==='health')return route.fulfill({json:{...data,health:{installed:true,supported:true,running:true,trusted:true,locked,displayAsleep}}});
+        if(params.action==='health'){
+          await healthGate;
+          return route.fulfill({json:{...data,health:{installed:true,supported:true,running:true,trusted:true,locked,displayAsleep}}});
+        }
         if(params.action==='read' && unavailable || params.action==='reply' && rejectSend)
           return route.fulfill({status:503,json:{error:'No reply from the Mac'}});
         if(params.action==='read' && away)return route.fulfill({json:{...data,away:true}});
@@ -275,8 +278,19 @@ try {
       assert.equal(await q('#reply').inputValue(),'Do not replay this');
     }
     archived=locked=true;
+    const gate=Promise.withResolvers();
+    healthGate=gate.promise;
     const before=calls.length;
     await page.reload();
+    await q('#s-badge .chatgpt-mark').waitFor();
+    await q('#s-badge').click();
+    const deviceState=q('.device-screen [data-chat] [role=status]');
+    await deviceState.filter({hasText:'Saved · Connecting'}).waitFor();
+    assert(await q('.device-screen [data-connect]').isDisabled());
+    gate.resolve();
+    await deviceState.filter({hasText:'Mac locked'}).waitFor();
+    await q('.device-screen [data-connect]:enabled').waitFor();
+    await q('.device-screen [data-close]').click();
     await q('#composer-notice').filter({hasText:'Mac locked'}).waitFor();
     await q('#story-panel .story-body h2').filter({hasText:'Summary'}).waitFor();
     await q('#reply').fill('Stay offline');
