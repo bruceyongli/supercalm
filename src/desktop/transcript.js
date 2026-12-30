@@ -1,0 +1,58 @@
+// ChatGPT's web view presents already-rendered text. An AXStaticText boundary
+// can be a font change in the middle of a word, not a paragraph break.
+function element(n, child) {
+  const {role,tag,row}=n;
+  if(role==='AXHeading')return 'h'+(/^[1-6]$/.test(row.AXValue)?row.AXValue:3);
+  if(role==='AXList')return /\bOrderedList[- ]|\blist-decimal\b/.test(tag) || child.ordered?'ol':'ul';
+  if(role==='AXListItem' || n.parent?.role==='AXList' || /\bListItem-/.test(tag))return 'li';
+  if(role==='AXTable')return 'table';
+  if(role==='AXRow')return 'tr';
+  if(role==='AXCell')return /header/i.test(tag+' '+row.AXRoleDescription)?'th':'td';
+  if(role==='AXBlockQuote' || row.AXRoleDescription==='blockquote' || /\bBlockquote-/.test(tag))return 'blockquote';
+  if(/AXStrongStyleGroup|\bfont-(semi)?bold\b/.test(tag))return 'strong';
+  if(/AXEmphasisStyleGroup|\bitalic\b/.test(tag))return 'em';
+  if(/\bline-through\b/.test(tag))return 's';
+  if(/\bchatgpt-code-scrollport\b|\bCodeBlock-/.test(tag))return 'pre';
+  if(/AXCodeStyleGroup|\bInlineCode-/.test(tag))return 'code';
+  if(/\bParagraph-|\bmarkdown-prose-text\b/.test(tag))return 'p';
+}
+
+// Only send structural names and visible text. Never forward raw HTML, class
+// attributes, document URLs or the rest of the accessibility tree.
+export function formattedReply(parts, heading) {
+  const root=[], groups=new Map();
+  for(const n of parts) {
+    const path=[];
+    let skip=false;
+    for(let p=n.parent;p && p!==heading.parent && p.index>heading.index;p=p.parent) {
+      if(/(?:^| )(?:sr-only|ActionBar-)/.test(p.tag)){skip=true;break;}
+      path.push(p);
+    }
+    if(skip)continue;
+    let list=root;
+    for(let j=path.length-1;j>=0;j--){
+      const parent=path[j], tag=element(parent,path[j-1] || n);
+      if(!tag)continue;
+      let group=groups.get(parent);
+      if(!group){
+        group={tag,children:[]};
+        groups.set(parent,group);
+        list.push(group);
+      }
+      list=group.children;
+    }
+    const raw=n.row.AXValue;
+    const text=n.role==='AXStaticText' && typeof raw==='string'?raw:n.label;
+    if(list===root && root.length && typeof root.at(-1)==='string')root.push('\n');
+    list.push(text);
+  }
+  if(!groups.size)return null;
+  const plain=item=>{
+    if(typeof item==='string')return item;
+    const {tag,children}=item;
+    if(tag==='tr')return children.map(plain).join('\t')+'\n';
+    if(tag==='ul'||tag==='ol')return children.map((c,i)=>(tag==='ol'?(i+1)+'. ':'• ')+plain(c).trimEnd()).join('\n')+'\n';
+    return children.map(plain).join('')+(/^(?:p|pre|blockquote|table|h[1-6])$/.test(tag)?'\n':'');
+  };
+  return {text:root.map(plain).join('').trim(),format:root};
+}

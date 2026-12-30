@@ -1,7 +1,7 @@
 // Session provider for a single explicitly managed conversation. Opening the
 // workspace observes the Mac. Only an explicit action may change the active chat.
 import {escapeHtml as esc,setSessionBrowserIdentity} from './common.js';
-import {desktopRequest,desktopRow,privateDrafts} from './desktop-client.js';
+import {desktopRequest,desktopRow,privateDrafts,temporaryDesktopError} from './desktop-client.js';
 import {openDesktopSetup} from './desktop-setup.js';
 import {history as collectHistory,historyPageLimit} from './desktop-history.js';
 import {mountComposer,showRunSettings} from './session-composer.js';
@@ -9,6 +9,7 @@ import {initStoryView,destroyStoryView,setStoryActive} from './story-view.js';
 import {openLaunch,isPinned,togglePin} from './shell.js';
 import {navigate} from './navigation.js';
 import {glyph} from './workspace-ui.js';
+import {renderDesktopText} from './desktop-format.js';
 
 export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,closeActions}) {
   const q=s=>shell.querySelector(s);
@@ -19,9 +20,10 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   const park=q('#b-stop'),resume=q('#b-resume'),unlink=q('#b-kill');
   let current,selected,link,menu,composer,previous,timer,epoch=0;
   let busy=false,stale=false,away=false,locked=false,error='',scanning=false,cancelled=false,catalog;
+  let retry=0, power='',wakePending=false, attemptedWake=false;
   const idle=()=>!busy && !away && !stale && !locked && !link?.parked && !!current;
   const label=()=>link?.alias || link?.title || 'ChatGPT';
-  const state=()=>link?.parked?'Parked':locked?'Mac locked':away?'Not open on Mac':
+  const state=()=>link?.parked?'Parked':locked?power || 'Mac locked':retry?'Reconnecting':away?'Not open on Mac':
     stale?'Check connection':!current?'Connecting…':current.status==='working'?'Generating':
     current.status==='ready'?'Ready':'Status unavailable';
   const time=value=>new Date(value).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
@@ -100,11 +102,16 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     const rollup=q('#session-rollup');
     rollup.hidden=false;
     rollup.textContent=[status,current && current.messages.length+(current.messages.length===1?' message loaded':' messages loaded'),link?.project].filter(Boolean).join(' · ');
-    const hint=error || (paused?'Session parked. Resume to reconnect.':locked?'Mac locked. Reconnecting after unlock…':
-      away?'This session is not active on the Mac.':menu?'A settings menu is open on the Mac.':
+    const hint=error || (paused?'Session parked. Resume to reconnect.':
+      locked && power==='Display asleep'?'Display asleep. Waiting for the Mac to wake…':
+      locked && power==='Inactive login'?'Switch to the connected user on the Mac.':
+      locked?'Mac locked. Reconnecting after unlock…':
+      away?'Not active on this Mac. Checking for your return…':menu?'A settings menu is open on the Mac.':
       current?.hasDraft?'A draft is already open on the Mac.':current?.latest?'Viewing earlier messages.':
       !current?'Connecting to ChatGPT…':'');
     if(!current) {
+      q('[data-files]').textContent=paused?'Resume this session to load files.':
+        locked || stale || away?'Files will load after reconnection. '+status+'.':'Connecting to ChatGPT to load files…';
       const empty=panel.querySelector('.story-empty');
       if(empty)empty.textContent=[label(),state()].join(' · ');
       showRunSettings(q('#composer-settings-toggle'),{model:'ChatGPT'});
@@ -122,7 +129,8 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     if(cancel)cancel.disabled=!idle() || !current.canStop;
   }
   const source={
-    private:true,filters:[['','All messages'],['you','My requests'],['report','ChatGPT']],
+    private:true,allLabel:'All messages',filters:[['report','ChatGPT']],
+    renderBody:ev=>renderDesktopText(ev.format),
     empty(node){node.textContent=link?'Send a message to start this conversation.':'Opening session…';},
     cancel(){if(idle() && current.canStop)void perform(async()=>show(await command('stop',{turn:current.turn})));},
     decorate(node,event) {
@@ -161,14 +169,15 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     if(!row || row.id!==data.session?.id)throw Error('This session changed. Refresh to check it.');
     link=row;selected=row.id;
     current=data.session;
-    stale=away=locked=false;
+    stale=away=locked=wakePending=attemptedWake=false;
+    power='';retry=0;
     error='';
     title();
     if(previous!==current.revision) {
       const first=!previous;
       previous=current.revision;
       const rows=current.messages.map((m,i)=>({
-        kind:m.role==='user'?'you':'report',body:m.text,messageId:'turn-'+i,
+        kind:m.role==='user'?'you':'report',body:m.text,format:m.format,messageId:'turn-'+i,
         _author:m.role==='user'?null:'ChatGPT',files:current.files.filter(f=>f.message===i),
       }));
       publish(rows,current.status==='working'?{verb:'ChatGPT is responding…'}:null,first);
@@ -200,31 +209,41 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     const result=await call('read');
     if(request!==epoch)return;
     if(result.away) {
-      away=true;
+      away=true;retry=0;stale=false;error='';
       applyLink();
       return;
     }
     show(result);
   }
-  function schedule() {
+  function schedule(immediate=false) {
     clearTimeout(timer);
-    if(!alive() || busy || link?.parked || document.hidden || document.querySelector('dialog.dc-connect'))return;
-    if(locked) {
-      timer=setTimeout(()=>perform(()=>refresh({lockCheck:true})),8000);
+    if(!alive() || busy || link?.parked || document.hidden || document.querySelector('dialog.dc-connect') || menu)return;
+    if(locked || retry) {
+      // Only repeat health/directory/read. A failed send, stop, download
+      // or change of settings must never enter an automatic retry loop.
+      const ms=retry?Math.min(30000,2000*2**(retry-1)):8000;
+      timer=setTimeout(()=>{
+        const wake=wakePending && !document.hidden;
+        wakePending=false;
+        void perform(()=>refresh(wake?{wake:true}:{lockCheck:true}));
+      },immediate===true?0:ms);
       return;
     }
-    if(!idle() || menu)return;
+    if(!idle() && !(away && !stale))return;
     timer=setTimeout(async()=>{
       const request=++epoch;
       try {await read(request);}
-      catch(e) {if(alive() && request===epoch)failure(e);}
+      catch(e) {if(alive() && request===epoch)failure(e,true);}
       if(alive() && request===epoch){controls();schedule();}
-    },current.status==='working'?2500:6500);
+    },immediate===true?0:away?8000:current.status==='working'?2500:6500);
   }
-  function failure(e) {
+  function failure(e,observing=false) {
     locked=e.status===423;
-    stale=true;
+    stale=true;power='';
+    retry=observing && temporaryDesktopError(e)?Math.min(5,retry+1):0;
+    wakePending=observing && !attemptedWake && !e.offline && (locked || retry===1);
     error=locked?'':e.message || 'Check the Mac, then refresh.';
+    if(retry)error=e.offline?'Open ChatGPT on the Mac. Checking automatically…':'Connection interrupted. Retrying automatically…';
   }
   async function perform(work) {
     if(busy || !alive())return;
@@ -234,6 +253,12 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     finally {busy=false;if(alive()){controls();schedule();}}
   }
   async function refresh(fields={}) {
+    wakePending=false;
+    if(fields.wake)attemptedWake=true;
+    try {await observe(fields);}
+    catch(e){if(alive())failure(e,true);}
+  }
+  async function observe(fields) {
     if(!fields.lockCheck || !link) {
       await desktopRequest(device,'directory',{},signal);
       if(!alive())return;
@@ -242,9 +267,16 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     if(link.parked)return;
     const {health:h}=await call('health',fields);
     locked=!!h.locked;
+    power=h.inactive?'Inactive login':h.displayAsleep?'Display asleep':'';
     stale=away=false;
-    if(locked)return;
-    if(!h.trusted || !h.running)throw Error(!h.running?'Open ChatGPT on the Mac.':'Enable Supercalm Bridge in Accessibility.');
+    if(locked){
+      wakePending=h.displayAsleep && !h.inactive && !attemptedWake;
+      retry=0;
+      return;
+    }
+    if(!h.installed)throw Error('Set up Supercalm Bridge on the Mac.');
+    if(!h.trusted)throw Error('Enable Supercalm Bridge in Accessibility.');
+    if(!h.running)throw Object.assign(Error('Open ChatGPT on the Mac.'),{status:503,offline:true});
     await read();
   }
   function clearMenu() {
@@ -329,7 +361,8 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
       matches++;
       const files=m.files.map(f=>`<div>${f.preview?'Upload':'Output'} · ${esc(f.name)}</div>`).join('');
       return `<article><strong>${i+1} · ${m.role==='user'?'You':'ChatGPT'}</strong>${files}
-        <details><summary>${esc(m.text.slice(0,100))}${m.text.length>100?'…':''}</summary><p>${esc(m.text)}</p></details>
+        <details><summary>${esc(m.text.slice(0,100))}${m.text.length>100?'…':''}</summary>
+          <div class="story-body md">${renderDesktopText(m.format) ?? '<p>'+esc(m.text)+'</p>'}</div></details>
         ${files?'<button data-locate="'+i+'">Show files in chat</button>':''}</article>`;
     }).join('') || '<small>No matches in these pages.</small>';
     summary.textContent=(term || filesOnly?matches+' matching '+(matches===1?'message':'messages')+' · Scanned ':'')+totals;
@@ -410,7 +443,16 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     if(dialog.open)dialog.close();
     destroyStoryView(id);
   },{once:true});
-  document.addEventListener('visibilitychange',schedule,{signal});
+  function reconnect() {
+    if(!document.hidden && (locked || retry || away)){
+      if(power==='Display asleep')wakePending=true;
+      schedule(true);
+    }
+    else schedule();
+  }
+  document.addEventListener('visibilitychange',reconnect,{signal});
+  window.addEventListener('online',reconnect,{signal});
+  window.addEventListener('focus',()=>{if(locked || retry || away)reconnect();},{signal});
   window.addEventListener('aios:desktop-setup',schedule,{signal});
   // Importing the session already mounted is a same-URL navigation. Refresh
   // it in place so a newly verified chat immediately replaces an away notice.

@@ -450,7 +450,12 @@ body.session-page .cmd-item.sel { background: #32363c; }
 .desktop-session :is(.dc-turn-files,.dc-files) svg { flex:none; width:16px; height:16px; }
 .desktop-session :is(.dc-turn-files,.dc-files,#s-settings,#composer-notice) button:enabled { cursor:pointer; color:#a4d7ff; }
 .desktop-session :is(.dc-turn-files,.dc-files,#s-settings,#composer-notice) button:enabled:hover { background:#24364a; }
-.desktop-session #composer-notice button { margin:3px 0 3px 6px; }
+.desktop-session #composer-notice { max-height:min(32dvh,190px); display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px; }
+.desktop-session #composer-notice button { margin:0; }
+.desktop-session .dc-files { color:var(--dim); line-height:1.55; overflow-wrap:anywhere; }
+.desktop-session .dc-history .story-body { padding-top:10px; }
+.desktop-session .dc-history .story-body strong { font-size:inherit; color:var(--ink); }
+.desktop-session .dc-history .story-body pre { white-space:pre; }
 .desktop-session #s-settings, .desktop-session [data-options] { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
 .desktop-session [data-options]:empty { display:none; }
 .desktop-session .workspace-head { justify-content:space-between; }

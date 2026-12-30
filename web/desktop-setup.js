@@ -2,7 +2,7 @@
 // parameter can create a session, grant permission or send the first message.
 import {api,escapeHtml as esc} from './common.js';
 import {navigate} from './navigation.js';
-import {desktopRequest,desktopURL,rememberDevices,registeredDesktop} from './desktop-client.js';
+import {desktopRequest,desktopURL,rememberDevices,registeredDesktop,temporaryDesktopError} from './desktop-client.js';
 
 const option=(id,label)=>`<option value="${esc(id)}">${esc(label)}</option>`;
 export function openDesktopSetup({mode='setup',device='',projectHint,host=document.body,signal,onOpen,onClose,onDone}={}) {
@@ -27,8 +27,8 @@ export function openDesktopSetup({mode='setup',device='',projectHint,host=docume
   const forms=new Map();
   function formFor(device) {
     if(!forms.has(device)) {
-      const hint=projectHint?.device===device && projectHint.project;
-      const matches=hint && overview?.projects?.filter(p=>p.title===hint);
+      const hint=(projectHint?.fromProject || projectHint?.device===device) && projectHint?.project;
+      const matches=hint && overview?.projects?.filter(p=>p.title.normalize('NFC').trim()===hint.normalize('NFC').trim());
       forms.set(device,{project:hint?(matches?.length===1?matches[0].id:'missing'):'',url:''});
     }
     return forms.get(device);
@@ -188,18 +188,29 @@ export function openDesktopSetup({mode='setup',device='',projectHint,host=docume
     const device=devices.find(d=>d.id===mac.value);
     if(!device?.online)return page(0,'Choose an online Mac','Select a connected device. You can pair another Mac in Settings → Execution devices.');
     if(action!=='retryLock')page(1,'Checking ChatGPT','Verifying the helper and the current desktop.');
-    const {health:h,registered}=await call(action==='setup'?'setup':'health',{
-      wake:action==='health' && !document.hidden,lockCheck:action==='retryLock',
-    });
+    const retry=()=>{
+      if(!live() || device.id!==mac.value)return;
+      if(document.hidden || busy){unlockTimer=setTimeout(retry,8000);return;}
+      void run('',()=>check('retryLock'));
+    };
+    let result;
+    try {
+      result=await call(action==='setup'?'setup':'health',{
+        wake:action==='health' && !document.hidden,lockCheck:action==='retryLock',
+      });
+    } catch(error) {
+      if(!live())return;
+      if(!['health','retryLock'].includes(action) || !temporaryDesktopError(error))throw error;
+      unlockTimer=setTimeout(retry,8000);
+      return page(0,'Reconnecting','Waiting for the selected Mac. Checking again automatically.');
+    }
+    const {health:h,registered}=result;
     if(!live())return;
     if(!h.supported)return page(0,'Choose a Mac','ChatGPT Desktop requires a Mac with a signed-in desktop.');
     if(h.locked){
-      const retry=()=>{
-        if(!live() || device.id!==mac.value)return;
-        if(document.hidden || busy){unlockTimer=setTimeout(retry,8000);return;}
-        void run('',()=>check('retryLock'));
-      };
       unlockTimer=setTimeout(retry,8000);
+      if(h.inactive)return page(0,'Switch Mac user','Switch to the connected user on the Mac. Supercalm will check again automatically.');
+      if(h.displayAsleep)return page(0,'Display asleep','Choose Check again to wake the Mac. Supercalm will reconnect when the desktop is available.');
       return page(0,'Unlock the Mac','macOS is locked. Leave ChatGPT open. Supercalm will reconnect after you unlock this Mac.');
     }
     if(!h.installed) {

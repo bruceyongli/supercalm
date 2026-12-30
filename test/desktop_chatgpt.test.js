@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withFileLease } from '../src/archive_lock.js';
-import { collectDownload } from '../src/desktop/access.js';
+import { collectDownload, consoleState, wakeDisplay } from '../src/desktop/access.js';
 import { history } from '../web/desktop-history.js';
 import { desktopIndex, desktopSessions } from '../src/desktop/sessions.js';
 import { chatId, chatUrl, decode } from '../src/desktop/view.js';
@@ -19,6 +19,28 @@ assert.equal(chatId(url),id);
 assert.equal(chatId(url+'?origin=app'),id);
 for (const invalid of ['file:///c/'+id,'http://chatgpt.com/c/'+id,url+'/extra',url+'%2f..',url.replace('.com','.com.fake'),
   'https://chatgpt.com@invalid.test/c/'+id,'https://chatgpt.com/../c/'+id,123,[],null])assert.equal(chatId(invalid),null);
+
+// A dark display can carry a temporary lock flag. Never infer permission
+// from power alone, or from a different login on the same machine.
+const consoleInfo={uid:501,console:true,login:true,asleep:false};
+const awake=consoleState(consoleInfo,501);
+const sleeping=consoleState({...consoleInfo,asleep:true,locked:true},501);
+const protectedScreen=consoleState({...consoleInfo,locked:true},501);
+assert(!awake.locked);
+assert.equal(consoleState({...consoleInfo,asleep:true},501).locked,false);
+assert.throws(()=>consoleState({},501),e=>e.status===503);
+let wakes=0;
+const wake=async()=>{wakes++;};
+const noWait=async()=>{};
+for(const blocked of [protectedScreen,consoleState(consoleInfo,502),consoleState({...consoleInfo,console:false},501)]){
+  assert((await wakeDisplay(blocked,async()=>awake,wake,noWait)).locked);
+}
+assert.equal(wakes,0);
+const transition=[sleeping,protectedScreen,awake];
+assert.deepEqual(await wakeDisplay(sleeping,async()=>transition.shift(),wake,noWait),awake);
+assert.equal(wakes,1);
+assert((await wakeDisplay(sleeping,async()=>protectedScreen,wake,noWait)).locked);
+assert.equal(wakes,2);
 
 // Only the shape of the Mac UI. Neither the fixture nor the test uses a live login.
 const state={title:'Quarterly report',draft:'',menu:'',power:5,model:'6.3 Astra',thread:'one',working:false,
@@ -68,6 +90,43 @@ function shot() {
   }
   if (state.menu==='models')for(const name of ['GPT-6.1 Terra','GPT-6.2 Sol','Delete'])add(w,'MenuItem',name);
   return {pid:4,stamp:'current',rows};
+}
+// Rendered Electron turns split paragraphs at style boundaries.
+{
+  const rows=[];
+  const add=(parent,role,attrs={})=>rows.push({parent,AXRole:'AX'+role,...attrs})-1;
+  const text=(p,AXValue)=>add(p,'StaticText',{AXValue});
+  const group=(p,AXDOMClassList,AXSubrole)=>add(p,'Group',{AXDOMClassList,AXSubrole});
+  const thread=group(-1,'thread-scroll-container');
+  const turn=t=>{const h=add(thread,'Heading',{AXTitle:t,AXDOMClassList:'sr-only'});text(h,t);};
+  turn('You said:');text(thread,'Can you summarize the design review?');
+  turn('ChatGPT said:');
+  const h=add(thread,'Heading',{AXValue:2,AXDOMClassList:'Heading-abc'});text(h,'Design review');
+  const p=group(thread,'Paragraph-abc markdown-prose-text');
+  text(p,'Keep the ');text(group(p,'font-semibold','AXStrongStyleGroup'),'main navigation');text(p,' visible on small screens.');
+  const l=add(thread,'List',{AXDOMClassList:'List-abc UnorderedList-abc'});
+  for (const [b,t] of [['Typography','Use a larger section title.'],['Spacing','Leave room for the status badge.']]){
+  const li=group(l,'ListItem-abc markdown-prose-text');add(li,'ListMarker',{AXValue:'• '});text(group(li,'font-semibold','AXStrongStyleGroup'),b);text(li,' — '+t);
+  }
+  const quote=add(thread,'Group',{AXRoleDescription:'blockquote'});text(group(quote,'Paragraph-abc'),'Check the result at 390 px before release.');
+  const code=group(group(thread,'chatgpt-code-scrollport'),'font-mono whitespace-pre','AXCodeStyleGroup');
+  text(code,'.toolbar {\n  display: flex;\n  gap: 12px;\n}');
+  const tbl=add(thread,'Table');for(const [a,b] of [['Screen','Status'],['Mobile','Ready'],['Desktop','Review']]){
+  const tr=add(tbl,'Row');text(add(tr,'Cell'),a);text(add(tr,'Cell'),b);}
+  const hidden=group(thread,'sr-only');
+  text(hidden,'Hidden UI');
+  const [question,answer]=decode({rows}).messages;
+  assert.equal(question.text,'Can you summarize the design review?');
+  assert(answer.text.includes('Keep the main navigation visible'));
+  assert(answer.text.includes('  gap: 12px;'));
+  assert(answer.text.includes('Mobile\tReady'));
+  assert(!answer.text.includes('Hidden UI'));
+  assert.deepEqual(answer.format.map(n=>n.tag),['h2','p','ul','blockquote','pre','table']);
+  assert.equal(answer.format[1].children[1].tag,'strong');
+  assert.equal(answer.format[2].children.length,2);
+  assert.equal(answer.format[4].children[0].tag,'code');
+  const page=await history({id},async()=>({session:{id,url,status:'ready',messages:[question,answer],files:[]}}));
+  assert.deepEqual(page.messages[1].format,answer.format);
 }
 const events=[];
 let copied=url;

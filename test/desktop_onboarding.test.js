@@ -29,7 +29,7 @@ try {
     const errors=[],calls=[],directoryFailures=[],handle='d'.repeat(32),sid='s_chatgpt_mac_'+handle;
     let registered=false,links=[],active='',rejectOnce=true,setupComplete=false,alternateLocked=true;
     const coding={id:'s_coding',project:'Atlas',tool:'codex',title:'Review workspace changes',last_activity:Date.now(),status:'waiting'};
-    let showProject=true,includeCoding=false;
+    let failHealth=false,showProject=true,includeCoding=false,projects=[];
     page.setDefaultTimeout(5500);
     page.on('pageerror',e=>{console.error(e);errors.push(e.message);});
     await page.addInitScript(()=>{
@@ -48,7 +48,7 @@ try {
       if(p==='api/session/s_coding')return json({...coding,project:{name:'Atlas'},toolLabel:'Codex'});
       if(p==='api/session/s_coding/story')return json({sessionId:coding.id,status:'waiting',meta:{source:'transcript'},
         events:[{kind:'report',body:'Coding session only',ts:Date.now()}]});
-      if(p==='api/launch-options')return json({executionDevices:devices,projects:[],tools:[]});
+      if(p==='api/launch-options')return json({executionDevices:devices,projects,tools:[]});
       if(p==='api/execution/devices')return json({devices});
       if(p==='api/studio/agents' && req.method()==='GET')return json({...catalog.snapshot(),installed:[]});
       if(p==='api/studio/workflows')return json({workflows:[]});
@@ -62,6 +62,7 @@ try {
         const base={device,registered,links};
         if(action==='directory' && directoryFailures.length)return json({error:'Directory unavailable'},directoryFailures.shift());
         if(action==='directory')return json(base);
+        if(action==='health' && failHealth){failHealth=false;return json({error:'Unavailable'},503);}
         if(action==='setup')health.installed=true;
         if(['health','setup'].includes(action))return json({...base,health});
         if(action==='register'){
@@ -374,6 +375,32 @@ try {
       await q('.sessrow[data-open="'+sid+'"]').click();
       await q('#story-panel [data-story-ev]').first().waitFor();
       assert(page.url().endsWith(sid+'&from=phone'));
+    }
+    if(width===1440){
+      const owner={id:'p_morph',name:'morph'};
+      projects=[{id:'p_else',name:'Unrelated'},owner];
+      await page.goto(home);await card.waitFor();
+      const parent=rail.locator('xpath=ancestor::details[contains(@class,"rail-project")][1]');
+      assert.equal(await parent.locator('[data-project-actions]').getAttribute('data-project-actions'),owner.id);
+      assert.equal(await q('.rail-project-name').filter({hasText:'morph'}).count(),1);
+      await page.clock.install();
+      await q('[data-rail-new="p_morph"]').click();
+      failHealth=true;
+      await q('#nl-chatgpt').click();
+      await w('h3').filter({hasText:'Reconnecting'}).waitFor();
+      await page.clock.fastForward(8200);
+      await w('[data-project]').waitFor();
+      assert.equal(await w('[data-project]').inputValue(),project);
+      await w('[data-device]').selectOption('other');
+      await w('.dc-verified').filter({hasText:'Spare Mac'}).waitFor();
+      assert(await w('[data-next]').isDisabled(),'missing project on the other Mac needs confirmation');
+      await w('[data-exit]').click();
+      projects=[{id:'p_main',name:'Main',merged_projects:[owner]}];
+      await page.goto(home);await card.waitFor();
+      assert.equal(await parent.locator('[data-project-actions]').getAttribute('data-project-actions'),'p_main');
+      projects=[owner,{id:'p_second',name:'morph'}];
+      await page.goto(home);await card.waitFor();
+      assert.equal(await parent.locator('[data-project-actions]').count(),0,'ambiguous names stay separate');
     }
     assert.deepEqual(errors,[]);
     await page.close();

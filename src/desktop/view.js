@@ -1,6 +1,7 @@
 // Translate the accessibility tree into semantic targets. Text from a chat
 // must never turn into a control, a network destination or a local path.
 import { createHash } from 'node:crypto';
+import { formattedReply } from './transcript.js';
 
 export const key = value => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0,32);
 const conversation = /^\/(?:g\/[\w-]+\/)?c\/([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\/?$/i;
@@ -48,7 +49,7 @@ function transcript(nodes,composer) {
     if (!n.turn || n.nav || n.menu || n.footer || n.index>=composer?.index) continue;
     if (isTurn(n)) {
       first ||= n;
-      current={role:isUser(n)?'user':'assistant',parts:[],files:[]};
+      current={role:isUser(n)?'user':'assistant',heading:n,parts:[],files:[]};
       messages.push(current);
       continue;
     }
@@ -56,8 +57,9 @@ function transcript(nodes,composer) {
       if (/^Loading older messages/i.test(n.label)) older=true;
       continue;
     }
-    if (n.role==='AXStaticText' && !n.inControl && !isTurn(n.parent) && n.label) current.parts.push(n.label);
-    if (n.role==='AXLink' && !n.inControl && n.label) current.parts.push(n.label);
+    if(n.role==='AXListMarker' && n.parent)n.parent.ordered=/^\d+[.)]/.test(n.label);
+    if (n.role==='AXStaticText' && !n.inControl && !isTurn(n.parent) && (n.label || n.row.AXValue))current.parts.push(n);
+    if (!n.inControl && n.label && (n.role==='AXLink' || /\bInlineMentionFocusRing-/.test(n.tag)))current.parts.push(n);
     if (!n.control || n.inControl) continue;
     let name=fileControl(n);
     // The Mac app puts the preview, filename and download button next to one
@@ -75,9 +77,12 @@ function transcript(nodes,composer) {
   const turns=[];
   for (const m of messages) {
     if (!m.parts.length && !m.files.length) continue;
-    const text=m.parts.join('\n') || m.files.map(f=>f.name).join('\n');
+    const rich=m.role==='assistant' && formattedReply(m.parts,m.heading);
+    // Keep the legacy user-turn text stable for verified identity anchors.
+    const text=rich?.text || m.parts.map(n=>n.label).filter(Boolean).join('\n') || m.files.map(f=>f.name).join('\n');
+    if(!text)continue;
     const message=turns.length;
-    turns.push({role:m.role,text});
+    turns.push({role:m.role,text,...(rich?.text?{format:rich.format}:{})});
     for (const [position,f] of m.files.entries()) {
       // Two answers may use the same output name, even for different bytes.
       files.push({...f,message,id:key([message,m.role,text,position,f.name])});

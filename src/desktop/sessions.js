@@ -172,7 +172,7 @@ export function desktopSessions({index, run=native, check=setup, download=collec
       }
     }
     if (!view.viewer && !view.composer && !view.stop && !view.chats.length && !view.active && !view.newChat)
-      throw issue('The ChatGPT window is visible but the chat controls are unavailable. Open a chat and refresh.');
+      throw issue('The ChatGPT window is visible but the chat controls are unavailable. Open a chat and refresh.',503);
     if(view.active || view.heading || view.messages.length)index.endBlank();
     else view.blank=index.blank(blankFingerprint(view));
     return view;

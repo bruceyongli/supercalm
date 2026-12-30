@@ -3,8 +3,8 @@
 const issue=message=>Object.assign(new Error(message),{code:'desktop-chatgpt'});
 
 function pageOf(session) {
-  return session.messages.map(({role,text},i)=>({
-    role,text,files:session.files.filter(f=>f.message===i).map(({name,downloadable,preview})=>({name,downloadable,preview})),
+  return session.messages.map(({role,text,format},i)=>({
+    role,text,...(format?{format}:{}),files:session.files.filter(f=>f.message===i).map(({name,downloadable,preview})=>({name,downloadable,preview})),
   }));
 }
 

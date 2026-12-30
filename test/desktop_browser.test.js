@@ -7,13 +7,16 @@ const browser=await chromium.launch();
 try {
   for(const width of [1440,390]) {
     const page=await browser.newPage({viewport:{width,height:900}});
-    let locked=false;
+    let locked=false, displayAsleep=false, unavailable=false, away=false, rejectSend=false;
     const errors=[], calls=[], id=randomUUID(), title='Project <test>';
     const session={id,title,status:'ready',observedAt:Date.now(),url:'https://chatgpt.com/c/'+id,
       revision:'a',config:{model:'6.3 Astra',effort:'Pro'},project:'Lab',canReply:true,
       messages:[{role:'user',text:'What changed?'},{role:'assistant',text:'<img src=x onerror=alert(1)> Summary'}],
       older:true,files:[{name:'Report.html',message:1,id:'download',downloadable:true},{name:'Report.html',message:1,id:'newer',downloadable:true}]};
     const handle='a'.repeat(32);
+    session.messages[1].format=[{tag:'h2',children:['Summary']},
+      {tag:'p',children:[{tag:'strong',children:['Keep this']},' paragraph']},
+      {tag:'script',children:['<img src=x onerror=alert(1)>']}];
     const data={device:'local',active:id,links:[{id,title,handle,seen:Date.now(),project:'Lab'}],projects:[{id:'lab',title:'Lab'}],chats:[],canStart:true};
     page.setDefaultTimeout(5000);
     page.on('pageerror',e=>{console.error(e);errors.push(e.message);});
@@ -32,7 +35,10 @@ try {
         assert.equal(request.headers()['x-aios-desktop'],'1');
         const params=request.postDataJSON();
         calls.push(params);
-        if(params.action==='health')return route.fulfill({json:{...data,health:{installed:true,supported:true,running:true,trusted:true,locked}}});
+        if(params.action==='health')return route.fulfill({json:{...data,health:{installed:true,supported:true,running:true,trusted:true,locked,displayAsleep}}});
+        if(params.action==='read' && unavailable || params.action==='reply' && rejectSend)
+          return route.fulfill({status:503,json:{error:'No reply from the Mac'}});
+        if(params.action==='read' && away)return route.fulfill({json:{...data,away:true}});
         if(params.action!=='directory')assert.equal(params.handle,handle);
         if(params.action==='directory')return route.fulfill({json:data});
 
@@ -74,6 +80,10 @@ try {
     await q('#story-panel [data-story-ev]').first().waitFor();
     assert.equal(await q('#session-title-value').textContent(),title);
     assert.equal(await q('#story-panel img').count(),0);
+    assert.equal(await q('#story-panel script').count(),0);
+    assert.equal(await q('#story-panel .story-body h2').textContent(),'Summary');
+    assert.equal(await q('#story-panel .story-body strong').textContent(),'Keep this');
+    assert.deepEqual(await q('.story-find option').allTextContents(),['All messages','My requests','ChatGPT']);
     assert.equal(await q('#story-panel [data-story-ev]').count(),2);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     assert.equal(await q('[data-mode=terminal]').isVisible(),false);
@@ -88,6 +98,7 @@ try {
     await q('#workspace-files [data-history]').click();
     await q('[data-scan]').click();
     await q('[data-results] article').first().waitFor();
+    assert.equal(await q('[data-results] .story-body strong').textContent(),'Keep this');
     assert.match(await q('[data-summary]').textContent(),/2 file entries/);
     await q('[data-query]').fill('report.html');
     await q('[data-only-files]').check();
@@ -130,6 +141,37 @@ try {
       assert.equal(calls[count].lockCheck,true);
       assert(!calls[count].wake);
       assert.deepEqual(calls.slice(count).map(c=>c.action),['health','read']);
+      await q('#reply').fill('Do not replay this');
+      locked=displayAsleep=true;
+      await tool('[data-refresh]');
+      await q('#composer-notice').filter({hasText:'Display asleep'}).waitFor();
+      locked=displayAsleep=false;
+      await page.clock.fastForward(8100);
+      await q('#send:enabled').waitFor();
+      unavailable=true;
+      await tool('[data-refresh]');
+      await q('#composer-notice').filter({hasText:'Retrying'}).waitFor();
+      await page.setViewportSize({width:320,height:610});
+      assert(await q('#composer-notice').evaluate(el=>el.scrollHeight<=el.clientHeight+1));
+      unavailable=false;
+      await page.clock.fastForward(2200);
+      await q('#send:enabled').waitFor();
+      away=true;
+      await tool('[data-refresh]');
+      await q('#composer-notice [data-reopen]').waitFor();
+      away=false;
+      await page.clock.fastForward(8100);
+      await q('#send:enabled').waitFor();
+      assert.equal(await q('#reply').inputValue(),'Do not replay this');
+      assert(!calls.some(c=>c.action==='open'));
+      rejectSend=true;
+      await q('#send').click();
+      await q('#composer-notice').filter({hasText:'No reply'}).waitFor();
+      const actions=calls.length;
+      await page.clock.fastForward(60000);
+      assert.equal(calls.length,actions);
+      assert.equal(calls.filter(c=>c.action==='reply').length,2,'exactly two explicit sends');
+      assert.equal(await q('#reply').inputValue(),'Do not replay this');
     }
     assert.deepEqual(errors,[]);
     await page.close();

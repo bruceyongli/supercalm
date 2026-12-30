@@ -131,7 +131,7 @@ function recalcHome() {
   const sessions = withDesktopSessions(mergedInto.size ? ordered.map(row => {
     const owner = mergedInto.get(row.project_id);
     return owner ? { ...row, project_id: owner.id, project: owner.name, original_project_id: row.project_id } : row;
-  }) : ordered);
+  }) : ordered, stateCache?.projects);
   home = {
     ...home,
     sessions,
@@ -419,7 +419,7 @@ function mountRail(side) {
     }
     if (menu.id === 'rail-preferences') {
       const active = home.sessions.find(s=>s.id===new URLSearchParams(location.search).get('id'));
-      const pid = desktopDevice(active?.id)?null:active?.project_id || stateCache?.projects?.find(p => p.name === active?.project)?.id;
+      const pid = active?.project_id || (!desktopDevice(active?.id) && stateCache?.projects?.find(p => p.name === active?.project)?.id);
       menu.querySelector('[data-run-options]').hidden = !$('#composer-settings-toggle');
       menu.querySelector('[data-current-project]').href = pid ? 'projects?project=' + encodeURIComponent(pid) : 'projects';
       menu.querySelector('[data-open-group] span').textContent = railGroup === 'project' ? 'Project' : 'Recent';
@@ -944,10 +944,16 @@ export async function openLaunch(opts = {}) {
     }else if(prior?.model!==current.model || prior?.defaultEffort!==current.defaultEffort)picker.set(current);
   }
   drawAgents(tools);
+  let explicitProject=!!opts.projectId;
+  q('#nl-project').addEventListener('change',()=>{explicitProject=true;});
   function desktop(mode){
     if(!m.isConnected || opts.signal?.aborted)return;
     const active=desktopRow(new URLSearchParams(location.search).get('id'));
-    openDesktopSetup({host:m,mode,device:device.value,projectHint:active,signal:opts.signal,onDone({device}){
+    // Ignore a coding project's implicit first option. A project '+' or
+    // explicit selection takes precedence over the chat behind the modal.
+    const selected=explicitProject && projects.find(p=>p.id===q('#nl-project').value);
+    const projectHint=explicitProject?{fromProject:true,project:selected?.name}:active;
+    openDesktopSetup({host:m,mode,device:device.value,projectHint,signal:opts.signal,onDone({device}){
       if(!m.isConnected)return;
       closeLaunch();
       navigate(desktopURL(device));

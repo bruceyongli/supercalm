@@ -1287,10 +1287,10 @@ function eventHtml(ev, previewVideo = false) {
     if (file?.download) return { download: fileHref(destination, true) };
     return fileHref(destination);
   };
-  const linkedBody = ev.kind === 'you' && ev.replyAnswers?.length
+  const linkedBody = feedSource?.renderBody?.(ev) ?? (ev.kind === 'you' && ev.replyAnswers?.length
     ? answerHtml(ev, linkHref)
     : rich ? renderMarkdown(bodyText, { linkHref })
-    : ev.kind === 'you' ? operatorText(bodyText, linkHref) : renderLinkedText(bodyText, { linkHref });
+    : ev.kind === 'you' ? operatorText(bodyText, linkHref) : renderLinkedText(bodyText, { linkHref }));
   const exportLink = !feedSource?.private && ev.kind === 'report' && ev.ts && bodyText
     ? `<div class="story-export"><a download href="api/session/${encodeURIComponent(sid)}/report.zip?ts=${encodeURIComponent(ev.ts)}&amp;key=${encodeURIComponent(ev.reportKey || '')}" aria-label="Download ZIP" title="Download the report and linked local files">${storyIcon('download')}Download ZIP</a></div>` : '';
   const videosHtml = videoPaths ? storyVideoPreviews(videoPaths) : '';
@@ -1637,6 +1637,7 @@ function render(previews) {
     if (feedSource?.filters) {
       const select = panelEl.querySelector('.story-find select');
       select.options.length = 2; // All events and My requests are shared.
+      if(feedSource.allLabel)select.options[0].textContent=feedSource.allLabel;
       for (const [value, label] of feedSource.filters) select.add(new Option(label, value));
     }
     feed.refreshMatches = installStoryFind(panelEl, feed);

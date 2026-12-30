@@ -15,19 +15,35 @@ export function desktopURL(device,chat) {
   const row=directory.get(device)?.links.find(r=>r.id===chat);
   return row?'session?id='+row.sid:'./';
 }
-export function desktopSessions() {
-  return desktopRows().map(row=>({
-    id:row.sid,tool:chatGPTAgent.id,toolLabel:'ChatGPT',execution_node:row.device,
-    title:row.alias || row.title,project:row.project || '',last_activity:row.seen,
-    status:row.parked?'exited':row.liveUntil<=Date.now()?'linked':
-      ({working:'working',ready:'waiting'}[row.state] || 'linked'),
-    parked:!!row.parked,
-  }));
+// This is a presentation link only. Never use a ChatGPT project label to
+// authorize a repository action or move a conversation on the Mac.
+export function desktopSessions(projects=[]) {
+  const byName=new Map();
+  for(const project of projects) {
+    if(!project.id)continue;
+    for(const {name} of [project,...(project.merged_projects||[])]) {
+      if(!name?.trim())continue;
+      const key=name.normalize('NFC').trim();
+      if(!byName.has(key))byName.set(key,project);
+      else if(byName.get(key)?.id!==project.id)byName.set(key,null);
+    }
+  }
+  return desktopRows().map(row=>{
+    const group=byName.get(row.project?.normalize('NFC').trim());
+    return {
+      id:row.sid,tool:chatGPTAgent.id,toolLabel:'ChatGPT',execution_node:row.device,
+      title:row.alias || row.title,project:group?.name || row.project || '',last_activity:row.seen,
+      ...(group?{project_id:group.id}:{}),
+      status:row.parked?'exited':row.liveUntil<=Date.now()?'linked':
+        ({working:'working',ready:'waiting'}[row.state] || 'linked'),
+      parked:!!row.parked,
+    };
+  });
 }
 // Keep the stable ordering of ordinary sessions across SSE updates.
-export function withDesktopSessions(sessions) {
+export function withDesktopSessions(sessions,projects) {
   const merged=sessions.slice();
-  for(const row of desktopSessions()) {
+  for(const row of desktopSessions(projects)) {
     const pos=merged.findIndex(s=>s.last_activity<row.last_activity);
     merged.splice(pos<0?merged.length:pos,0,row);
   }
@@ -75,6 +91,10 @@ function update(data,action,order) {
   refresh();
 }
 
+export function temporaryDesktopError(error) {
+  return error.status===429 || error.status>=500 || error.name==='TimeoutError' || error.desktopNetwork===true;
+}
+
 export async function desktopRequest(device,action,fields={},signal) {
   const seq=revisions.get(device),order=++requestNumber;
   const body=JSON.stringify({requestId:crypto.randomUUID(),...fields,action,device});
@@ -97,6 +117,8 @@ export async function desktopRequest(device,action,fields={},signal) {
   let data;
   try {data=await api(path,opts);}
   catch(error) {
+    // Restrict network retries to a failure from fetch, never rendering errors.
+    if(error instanceof TypeError && !opts.signal.aborted)error.desktopNetwork=true;
     // Only retry the read-only index. The controller may briefly limit
     // simultaneous operator checks. Never replay a Mac action.
     if(action!=='directory' || error.status!==429 || opts.signal.aborted)throw error;
