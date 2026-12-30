@@ -20,6 +20,8 @@ The handoff contains task status, recent decisions, blockers, child assignments,
 
 The owning runtime accepts a request bound to the source pane, agent and generation. Settings, input, storage operations and launches share the existing session locks. Only an explicit request starts a transition. The replacement receives no task while the original is attached. The runtime verifies the checkout, native identities, permissions and empty input prompt before committing the replacement in SQLite. A launch failure leaves the original attached. Stop cancels a pending change.
 
+On first use of a workspace, Codex may ask **Trust this folder?**. With Auto or Full autonomy, SuperCalm verifies the exact staged terminal, working directory, displayed folder and selected option before confirming once. Codex saves this trust decision even if a later check prevents the switch. With Ask autonomy, review the folder in Codex on the execution device before retrying. A handoff never answers a sign-in request, activates a paused goal or approves a plan.
+
 The agent ledger retains the exact native file, its end cursor and the next launch contract. The original manifest stays on disk. Story pages cross these boundaries in order, including when a native file grows on a later return. Old questions remain historical. Claude uses an explicit session UUID. Fresh Codex binding requires a unique marker in developer instructions and a verified rollout. A missing binding never selects a same-directory conversation.
 
 A durable queue distinguishes waiting, startup, retirement and failure. After a service restart, incomplete startup retires the staged pane. A committed change completes retirement of the previous pane. Inputs during startup wait for the result and use the normal delivery receipts. A disconnected sender should retry using the same client message ID.
@@ -32,5 +34,7 @@ A durable queue distinguishes waiting, startup, retirement and failure. After a 
 - The handoff uses bounded evidence. Check the workspace and consult earlier reports for details that fall outside the recent window.
 
 ## Regression coverage
+
+Run `node test/agent_change_startup.test.js` for startup safeguards. With an installed Codex CLI and tmux, `node test/codex_input_native.mjs` verifies first-use trust and exact transcript binding in a disposable workspace with a loopback provider.
 
 Run `node test/session_agents.test.js` for a private tmux rehearsal with fixture CLIs. Run `node test/workspace_flow_browser.test.js` for the shared composer, draft retention, pending changes and cancellation at desktop and mobile widths.

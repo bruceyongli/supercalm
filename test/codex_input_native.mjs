@@ -8,6 +8,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { randomUUID } from 'node:crypto';
+import { waitForAgentStartup } from '../src/agent_change_startup.js';
+import { findCodexLaunchRollout, codexRolloutFiles } from '../src/codex_rollouts.js';
 import { submitAgentComposer } from '../src/agent_submit.js';
 const exec = promisify(execFile);
 const scratch = await mkdtemp(join(tmpdir(), 'aios-codex-input-'));
@@ -41,30 +44,32 @@ try {
   await mkdir(join(scratch, 'home')); await mkdir(join(scratch, 'project'));
   await exec('git', ['init', '-q', join(scratch, 'project')]);
   const codex = (await exec('which', ['codex'])).stdout.trim();
-  await tmux('new-session', '-d', '-s', 'probe', '-x', process.env.AIOS_PROBE_COLS || '92', '-y', process.env.AIOS_PROBE_ROWS || '30',
+  const cwd = await realpath(join(scratch, 'project'));
+  const marker = randomUUID(), startedAt = Date.now();
+  await tmux('new-session', '-d', '-s', 'probe', '-c', cwd, '-x', process.env.AIOS_PROBE_COLS || '92', '-y', process.env.AIOS_PROBE_ROWS || '30',
     '-e', `CODEX_HOME=${join(scratch, 'home')}`, '-e', 'TERM=xterm-256color',
     codex, '--no-daemon', '--no-alt-screen', '-C', join(scratch, 'project'), '-s', 'read-only', '-a', 'never',
     '-m', 'gpt-6.1-sol', '-c', 'model_provider="fixture"', '-c', 'model_providers.fixture.name="Fixture"',
     '-c', 'features.plugins=false',
     '-c', `model_providers.fixture.base_url="http://127.0.0.1:${server.address().port}/v1"`,
     '-c', 'model_providers.fixture.wire_api="responses"', '-c', 'model_providers.fixture.requires_openai_auth=false',
-    '-c', `projects.${JSON.stringify(await realpath(join(scratch, 'project')))}.trust_level="trusted"`,
+    '-c', 'developer_instructions=' + JSON.stringify('SuperCalm handoff ' + marker),
     '-c', 'tui.status_line=["model-with-reasoning","current-dir"]');
   const readScreen = async () => (await tmux('capture-pane', '-p', '-t', 'probe')).stdout;
-  let before;
-  for (let i = 0; i < 900; i++) {
-    before = await readScreen();
-    if (/Trust this folder\?/.test(before) && /1\. Trust and continue/.test(before)) {
-      // This private CLI owns only the freshly initialized empty fixture repo/home above.
-      await tmux('send-keys', '-t', 'probe', 'Enter');
-      await sleep(200);
-      continue;
-    }
-    // The early placeholder precedes folder trust and engine startup. It is NOT readiness.
-    if (/› Ask Codex to do anything/.test(before) && /gpt-/i.test(before)) break;
-    if (i === 899) throw new Error(`CLI not ready: ${before}`);
-    await sleep(100);
-  }
+  const startupKeys = [];
+  await waitForAgentStartup({target:{tmux:'probe',tool:'codex'},cwd,autonomy:'full',guard() {},
+    readScreen:async () => {
+      const frame = (await tmux('capture-pane','-p','-J','-t','probe')).stdout.trimEnd();
+      if (process.env.AIOS_PROBE_DEBUG) console.log(JSON.stringify(frame.slice(-900)));
+      return frame;
+    },
+    async tmux(...args) {
+      if (args[0] === 'send-keys') startupKeys.push(args.at(-1));
+      return (await tmux(...args)).stdout;
+    },
+  });
+  assert.deepEqual(startupKeys,['Enter']);
+  assert.ok(!captures.some(c=>c.input));
   const payload = process.env.AIOS_PROBE_LITERAL === '1' ? text : `\x1b[200~${text}\x1b[201~`;
   await tmux('send-keys', '-t', 'probe', '-l', '--', payload);
   await sleep(600);
@@ -80,7 +85,10 @@ try {
   assert.equal(result.accepted, true, JSON.stringify({ result, pasted, after: await readScreen(), history, captures }));
   assert.equal(requests.length, 1, JSON.stringify({ result, captures, after: await readScreen() }));
   assert.equal(history.filter(r => r.text === text).length, 1);
-  console.log(JSON.stringify({ cli: (await exec(codex, ['--version'])).stdout.trim(),
+  const files = await codexRolloutFiles(join(scratch,'home','sessions'));
+  const bound = await findCodexLaunchRollout(files,{cwd,startedAt,marker});
+  assert.ok(bound, 'Real Codex transcript must bind to the exact handoff token');
+  console.log(JSON.stringify({ startupKeys, handoffBound:!!bound, cli: (await exec(codex, ['--version'])).stdout.trim(),
     viewport: [process.env.AIOS_PROBE_COLS || 92, process.env.AIOS_PROBE_ROWS || 30],
     textLength: text.length, folded: pasted.includes('[Pasted Content'), result,
     exactFullRequests: requests.length, nativeHistoryReceipts: 1, externalModelCalls: 0, liveSessionsTouched: false }));

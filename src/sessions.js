@@ -68,6 +68,7 @@ import { skipCodexUpdate } from './codex_update_prompt.js';
 import { stashClaudeComposer, normalizeClaudeInputScreen, CLAUDE_COMPOSER_FOOTER, claudePaste, claudePasteReady } from './claude_composer.js';
 import { adaptClaudeLaunch } from './claude_launch.js';
 import { validatePi, preparePi, piEditor, piReceipt, claimPiTurn } from './pi_adapter.js';
+import { waitForAgentStartup } from './agent_change_startup.js';
 import { createAgentChanges, agentIntervals, agentManifest, agentInstructions, historyMatches } from './session_agents.js';
 import { exclusiveBinding, nativeBinding } from './device_history.js';
 const isStudioSession = sid => !!store.db.prepare("SELECT 1 FROM events WHERE session_id=? AND type='studio-base' LIMIT 1").get(sid);
@@ -5386,7 +5387,7 @@ const agentChanges=createAgentChanges({
     } finally { if (entry && reg.get(s.id)===entry) entry.relaunching=false; }
   },
   async story(sid) { return (await import('./story_api.js')).storyFor(sid,{rounds:3}); },
-  async stage(s,r,last,cwd,prompt) {
+  async stage(s,r,last,cwd,prompt,guard) {
     assertDiskHeadroom(cwd);
     assertResourceHeadroom(await sampleHostResources());
     const viaProxy=r.tool==='codex' && (EXECUTION_NODE!=='local' || isContinuation(s.id) || !!(last?.codex_via_proxy ?? s.codex_via_proxy));
@@ -5397,13 +5398,8 @@ const agentChanges=createAgentChanges({
       claude_transcript:r.tool==='claude' ? last?.claude_transcript || join(home,'projects',claudeSlug(cwd),nativeId+'.jsonl') : null};
     await startPane({sid:s.id,project:store.getProject(s.project_id),tool:r.tool,task:null,...r.settings,
       resume:!!last,resumeId:nativeId,viaProxy,cwd,paneName:r.pane,local:localResume(s.id),appendLog:true,handoff:prompt});
-    const deadline=now()+15000;
-    while (!agentInputReady(await changeScreen(target))) {
-      if (now()>=deadline || store.getSession(s.id)?.desired_status==='exited')
-        throw Error('New terminal did not become ready. Check CLI setup or sign-in. Original agent kept.');
-      await sleep(250);
-    }
-    await sleep(350);
+    await waitForAgentStartup({target,cwd,autonomy:s.autonomy,guard,tmux,readScreen:()=>changeScreen(target)});
+    guard();
     await this.ready(target);
     return target;
   },

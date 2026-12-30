@@ -71,7 +71,10 @@ export function pendingComposerDraft(screen, { requireFooter = false, maxLines =
     const after = tail.slice(i + 1, i + (maxLines > 24 ? maxLines : 10));
     // The request can itself mention a model or quote its permissions. The bottommost status
     // line is the actual composer footer; an earlier mention must not clip the complete request.
-    const footerAt = after.findLastIndex((line) => footerRx.test(line));
+    // Codex 0.180 puts a separate shortcut strip below the model. Treating
+    // that strip as the footer would append the model and path to every draft.
+    const footerAt = after.findLastIndex(line => footerRx.test(line) &&
+      !(match[1] === '›' && /^\s*← for agents\s*·\s*\? for shortcuts/.test(line)));
     if (footerAt < 0 && requireFooter) continue; // delivery needs proof of the LIVE composer
     // Provenance inspection also consumes saved tails that end exactly on the composer line. It may use
     // that display as an UNSUBMITTED draft (never as delivery readiness), so no-footer is allowed only

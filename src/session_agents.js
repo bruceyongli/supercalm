@@ -172,7 +172,7 @@ export function createAgentChanges(io) {
       same();
       r.started=Date.now();
       save.run(sid,'starting',JSON.stringify(r),null);
-      const target=await io.stage(original,r,last,cwd,prompt);
+      const target=await io.stage(original,r,last,cwd,prompt,same);
       same();
       const blocked=await io.boundary(r.immediate ? {...same(),status:'waiting'} : same(),false);
       if (blocked && r.immediate) await io.interrupt(original, same);
