@@ -1,5 +1,7 @@
 # The agents — what each one does and why
 
+Our long-term objective is [portable session identity](session-identity.md). A session carries the work across agent and device changes. Managed collaborators stay attached to it throughout the project.
+
 Supercalm is built on top of the most powerful coding CLIs — Codex CLI, Claude Code, and
 friends. **We supervise those tools; we never become one.** The CLIs are sprinters: superhuman
 inside a single session. A real project is a marathon of many sessions over weeks, and between

@@ -1,3 +1,4 @@
+import { agentIntervals } from './session_agents.js';
 // Story view API (design handoff, phase 1): GET /api/session/:id/story returns the session's log
 // re-parsed as plain-language story events (src/story.js — the handoff's verified drop-in parser).
 // Locates the session's exact NATIVE transcript (not the tmux pipe log or a same-project guess).
@@ -122,7 +123,7 @@ const DEFAULT_ROUNDS = 1; // instant first paint: one COMPLETED round (request �
 async function findCodexLog(s) {
   // Legacy unbound rows lack the queued-launch contract. Do not repeatedly crawl native storage
   // for them, and never fill that evidence gap with a same-cwd conversation.
-  if (!s?.codex_uuid && (!s?.id || !_freshQueuedLaunch.get(s.id) && !localResume(s.id)?.since)) return null;
+  if (!s?.agent_since && !s?.codex_uuid && (!s?.id || !_freshQueuedLaunch.get(s.id) && !localResume(s.id)?.since)) return null;
   const bound = s?.codex_uuid && rolloutPaths.get(s.codex_uuid);
   if (bound) {
     try { await stat(bound); return bound; } catch { rolloutPaths.delete(s.codex_uuid); }
@@ -196,11 +197,78 @@ function workspaceNote(basis) {
 // The session outlives the CLI thread. At the start of a new thread, page back
 // into the previous reports and verified snapshot under the same Story identity.
 // The cursor selects a page, never a filesystem path or another conversation.
+// A cursor only addresses a generation and a position inside its verified
+// transcript. Its frozen end excludes later turns when the same UUID returns.
 export async function storyFor(sid, options = {}) {
+  const s=getSession(sid);
+  if (!s?.agent_since || nodeForSession(s)) return localStory(sid,options);
+  const intervals=agentIntervals(sid);
+  if (intervals[0]?.until!==s.agent_since) throw invalidPage();
+  const encode=(index,cursor)=>Buffer.from(JSON.stringify({source:'agents',sid,at:s.agent_since,index,cursor})).toString('base64url');
+  let index=0, cursor=null;
+  if (options.cursor) {
+    let c;
+    try { c=JSON.parse(Buffer.from(options.cursor,'base64url')); } catch {}
+    if (c?.source!=='agents' || c.sid!==sid || c.at!==s.agent_since || !Number.isInteger(c.index) ||
+        c.index<0 || c.index>intervals.length || c.cursor!=null && typeof c.cursor!=='string') throw invalidPage();
+    index=c.index; cursor=c.cursor;
+  }
+  const events=[];
+  let meta, next=null;
+  for (;index<=intervals.length;index++) {
+    const old=intervals[index-1], lower=intervals[index];
+    const opts={...options,cursor};
+    const result=old ? await localStory(sid,opts,old) : await currentStoryFor(sid,opts);
+    if (!meta && !old) meta=result.meta;
+    const page=result.events.filter(e=>!lower || e.ts>=lower.until);
+    const earlier=result.meta.cursor && !options.full && (!lower || page.length===result.events.length);
+    if (old) for (const [i,e] of page.entries()) if (e.kind==='ask') page[i]={...e,historical:true};
+    events.unshift(...page);
+    if (earlier) { next=encode(index,result.meta.cursor); break; }
+    if (!lower) break;
+    const label=tool=>tool==='codex'?'Codex':'Claude Code';
+    const text=lower.tool===lower.next.tool ? label(lower.tool)+' · Context refreshed' :
+      label(lower.tool)+' → '+label(lower.next.tool)+(lower.next.mode==='resume'?' · Resumed':' · Fresh context');
+    events.unshift({kind:'sys',agentChange:true,ts:lower.until,text});
+    cursor=null;
+    if (!options.full && (old || page.some(e=>e.kind==='you'))) { next=encode(index+1,null); break; }
+  }
+  const current=getSession(sid);
+  if (current?.agent_since!==s.agent_since) throw invalidPage();
+  const identity='agents|'+sid+'|'+s.agent_since;
+  return {sessionId:sid,events,meta:{...meta,identity,source:meta?.source || 'transcript',
+    cursor:next,trimmed:!!next,count:events.length}};
+}
+
+async function archivedPage(sid,old,options) {
+  const cutoff=old.agent_since || 0;
+  if (!old.file || !old.cursor) return {events:fallbackStory(sid,{after:cutoff,end:old.until-1}),meta:{}};
+  if (options.cursor) {
+    let c,end;
+    try {
+      c=JSON.parse(Buffer.from(options.cursor,'base64url'));
+      end=JSON.parse(Buffer.from(old.cursor,'base64url'));
+    } catch { throw invalidPage(); }
+    if (c.identity!==end.identity || c.offset>end.offset) throw invalidPage();
+  }
+  const result=await readStoryPage({file:old.file,rounds:options.rounds||DEFAULT_ROUNDS,
+    cursor:options.cursor || old.cursor,full:!!options.full});
+  const native=result.events.filter(e=>e.ts<old.until);
+  const first=native.find(e=>e.ts)?.ts || cutoff;
+  const last=options.cursor ? native.at(-1)?.ts || first : old.until-1;
+  const inputs=storyInputsFor(sid,Math.max(cutoff,first-20000)).filter(i=>i.ts<=last);
+  const projection=reconcileStoryInputs(native,inputs,{historical:true,receipts:result.meta.inputReceipts,windowStart:first});
+  const events=projectReports(projection.events,storyReportRows({...old,id:sid},first,last,options.full?100:options.rounds||1));
+  return {events,meta:{file:old.file,cursor:result.meta.cursor}};
+}
+
+async function localStory(sid, options = {}, old=null) {
+
   const session = getSession(sid);
-  const saved = session?.local_resume && !nodeForSession(session) && localResume(sid);
+  const read = opts => old ? archivedPage(sid,old,opts) : currentStoryFor(sid,opts);
+  const saved = !old?.agent_since && session?.local_resume && !nodeForSession(session) && localResume(sid);
   if (!saved?.since) {
-    const result = await currentStoryFor(sid, options);
+    const result = await read(options);
     const note = workspaceNote(saved?.workspace?.basis);
     if (!note || options.cursor || !result.events) return result;
     const events = [...result.events, { kind: 'sys', ts: saved.workspace.since, text: note }].sort((a, b) => a.ts - b.ts);
@@ -213,7 +281,7 @@ export async function storyFor(sid, options = {}) {
       if (decoded.source === 'prior-thread') prior = decoded;
     } catch {}
   }
-  const result = await currentStoryFor(sid, prior ? { ...options, cursor: null } : options);
+  const result = await read(prior ? { ...options, cursor: null } : options);
   if (!result.meta || !prior && result.meta.cursor && !options.full) return result;
   const current = getSession(sid);
   if (!current || current.local_resume !== session.local_resume) throw invalidPage();
@@ -351,7 +419,7 @@ const storyUpdates = createStoryUpdates({ bus, statFile: stat, resolve: async si
   const source = await storySource(sid);
   if (!source) return null;
   const { s, file } = source;
-  return { file, state: [s.status, s.question, s.summary, s.provider_issue, file ? null : s.revision, storyReportRevision(s),
+  return { file, state: [s.agent_since, s.status, s.question, s.summary, s.provider_issue, file ? null : s.revision, storyReportRevision(s),
     ['claude', 'codex', 'pi'].includes(s.tool) ? storyInputRevision(sid) : null] };
 } });
 // Bind downloads to one actual report. The browser cannot supply a file list
@@ -379,6 +447,13 @@ route('GET', '/api/session/:id/story/image', async (req, res, { id: sid }, url) 
     let image = source.file && await readStoryImage({ file: source.file, ref }).catch(error => {
       if (error.code !== 'STORY_IMAGE_MISSING') throw error;
     });
+    if (!image && source.s.agent_since) {
+      for (const h of agentIntervals(sid)) {
+        if (!h.file || h.file===source.file) continue;
+        image=await readStoryImage({file:h.file,ref}).catch(()=>null);
+        if (image) break;
+      }
+    }
     if (!image) {
       const saved = localResume(sid);
       const file = saved?.since && await deviceHistory(db, { ...source.s, ...saved.original });
@@ -431,9 +506,9 @@ route('GET', '/api/session/:id/story', async (req, res, { id: sid }, url) => {
     const r = await storyFor(sid, { rounds, full, cursor, timings });
     if (r.error) return json(res, 404, { error: r.error });
     if (outline) {
-      const { source, file, binding, cursor:next } = r.meta;
+      const { source, file, binding, identity, cursor:next } = r.meta;
       const previews = storyOutline(r.events);
-      return json(res, 200, { sessionId:r.sessionId, events:previews, meta:{ source, file, binding, cursor:next } });
+      return json(res, 200, { sessionId:r.sessionId, events:previews, meta:{ source, file, binding, identity, cursor:next } });
     }
     // Live session status (NOT baked into storyFor's cached meta — status changes far more often than
     // the transcript) so the story view can show a calming "working" animation while the agent runs.

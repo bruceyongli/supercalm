@@ -1,3 +1,4 @@
+import { openAgentChange } from './session-agent.js';
 import { desktopDevice } from './desktop-client.js';
 import { sessionFamilies } from './session-family.js';
 import { compareSessionResources } from './session-resources.js';
@@ -2306,11 +2307,16 @@ function applySessionInfo(s) {
     patch = Object.fromEntries(Object.entries(s).filter(([key]) => !lifecycle.has(key)));
   }
   const merged = mergeSessionPatch(latestSessionInfo, patch);
+  const changedAgent=latestSessionInfo?.id===merged.id && merged.agent_since && latestSessionInfo.agent_since!==merged.agent_since;
   const resumed = ['exited', 'error'].includes(latestSessionInfo?.status) && ['working', 'waiting'].includes(merged.status);
   latestSessionInfo = merged;
   mountWorkspace(merged);
   canvas?.update(merged.status);
-  if (resumed) {
+  if (changedAgent) {
+    if (storyVisible()) void loadStoryView({followUp:true});
+    void loadSettings();
+  }
+  if (resumed || changedAgent) {
     // The previous SSE connection may still be open on the retired pane.
     terminalStream?.close();
     terminalStream = null;
@@ -3159,7 +3165,16 @@ function renderSettings(s, tmeta) {
     const token = requestScope.capture();
     if (!pending.error) settingsRefreshTimer=setTimeout(()=>{if(requestScope.isCurrent(token)) loadSettings();},4000);
   }
+  if (['claude','codex'].includes(s.tool) && !s.agent_profile && !s.execution_history_only) {
+    html+='<button type="button" class="setting agent-option"><span>Agent</span><span>'+escapeHtml(s.toolLabel || s.tool)+'&nbsp; ›</span></button>';
+  }
   box.innerHTML = html;
+  const change=box.querySelector('.agent-option');
+  if (change) change.onclick=()=>{
+    $('#composer-settings-close').click();
+    $('#composer-settings-toggle').focus();
+    void openAgentChange(requestScope.capture(),fetchToolsMeta,()=>loadSettings(true));
+  };
   showRunSettings($('#composer-settings-toggle'), { model: compactModel, permission: s.autonomy, effort: s.effort });
   box.setAttribute('aria-busy','false');
   async function update(patch) {

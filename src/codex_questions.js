@@ -29,7 +29,7 @@ function resolution(prompt, text) {
 
 export function rememberCodexQuestion(sid, prompt) {
   const session = store.getSession(sid);
-  if (!session || prompt.mode !== 'async' || !prompt.id) return null;
+  if (!session || session.agent_since && (session.tool !== 'codex' || !(prompt.ts >= session.agent_since)) || prompt.mode !== 'async' || !prompt.id) return null;
   const previous = storedQuestion(session);
   if (previous?.id === prompt.id || Number(previous?.ts || 0) > prompt.ts) return previous;
   const reply = firstReply(sid, prompt);

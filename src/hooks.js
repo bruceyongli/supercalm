@@ -69,7 +69,7 @@ function handle(tool, b, res) {
     report=captureStoryReport(b);
     // A delayed completion or duplicate is Story evidence, not a reason to
     // interrupt another turn or put a dismissed item back in Needs You.
-    if (report==='unbound' || report==='duplicate' || (report==='saved' && _latestInput.get(sid)?.ts>b.sent_at)) return json(res,200,{ok:true,report});
+    if (report==='wrong-thread' || report==='wrong-owner' || report==='unbound' || report==='duplicate' || (report==='saved' && _latestInput.get(sid)?.ts>b.sent_at)) return json(res,200,{ok:true,report});
   }
   if (sid && storageMaintenanceFor(sid)) {
     // Keep late lifecycle evidence, without treating a maintenance pause as completion.
@@ -80,6 +80,8 @@ function handle(tool, b, res) {
   if (sid && event) {
     const s = store.getSession(sid);
     if (s && s.status !== 'exited') {
+      if (store.db.prepare("SELECT 1 FROM agent_changes WHERE session_id=? AND state='starting'").get(sid))
+        return json(res, 200, { ok: true, ignored: 'agent-transition' });
       if (s.tool !== tool) { json(res, 200, { ok: true, ignored: 'wrong-tool' }); return; }
       const payload = tool === 'claude' ? { ...normalizeClaudeHook({ ...b, event }), tool } : null;
       const bound = tool === 'claude' ? claudeResumeId(s.claude_transcript) : null;
@@ -152,12 +154,12 @@ if (!process.env.AIOS_NO_LISTEN) {
 const latestClaudeBackground = store.db.prepare(`SELECT ts, payload FROM events WHERE session_id = ? AND type = 'hook'
   AND json_valid(payload) AND json_type(payload, '$.background_tasks') = 'array' ORDER BY id DESC LIMIT 1`);
 const recentClaudeHooks = store.db.prepare("SELECT ts, payload FROM events WHERE session_id=? AND type='hook' ORDER BY id DESC LIMIT 32");
-for (const s of store.db.prepare("SELECT id, claude_transcript FROM sessions WHERE tool='claude' AND status != 'exited'").all()) {
+for (const s of store.db.prepare("SELECT id, claude_transcript, agent_since FROM sessions WHERE tool='claude' AND status != 'exited'").all()) {
   const saved = latestClaudeBackground.get(s.id);
   for (const row of [...(saved ? [saved] : []), ...recentClaudeHooks.all(s.id).reverse()]) {
     try {
       const b = JSON.parse(row.payload);
-      if (b.tool !== 'claude' || (s.claude_transcript && b.native_session_id && !s.claude_transcript.endsWith(`/${b.native_session_id}.jsonl`))) continue;
+      if (row.ts < s.agent_since || b.tool !== 'claude' || (s.claude_transcript && b.native_session_id && !s.claude_transcript.endsWith(`/${b.native_session_id}.jsonl`))) continue;
       rememberClaudeHook(s.id, { ...b, sent_at: b.sent_at || row.ts });
     } catch {}
   }

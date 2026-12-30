@@ -58,7 +58,7 @@ import { listWiki, readWiki, searchWiki, rebuildWiki } from './wiki.js';
 import { pickRolloutByUuid, codexRolloutFiles } from './codex_rollouts.js';
 import { assertNativeIdentity } from './execution_bundle.js';
 import { bindCodexLaunchTranscript } from './codex_transcript_binding.js';
-import { findClaudeLog, claudeResumeId } from './claude_transcripts.js';
+import { findClaudeLog, claudeResumeId, claudeSlug } from './claude_transcripts.js';
 import { createClaudeInputReceipt } from './claude_input_receipt.js';
 import { createCodexInputReceipt } from './codex_input_receipt.js';
 import { latestCodexRootTurn } from './codex_turn.js';
@@ -68,7 +68,8 @@ import { skipCodexUpdate } from './codex_update_prompt.js';
 import { stashClaudeComposer, normalizeClaudeInputScreen, CLAUDE_COMPOSER_FOOTER, claudePaste, claudePasteReady } from './claude_composer.js';
 import { adaptClaudeLaunch } from './claude_launch.js';
 import { validatePi, preparePi, piEditor, piReceipt, claimPiTurn } from './pi_adapter.js';
-import { exclusiveBinding } from './device_history.js';
+import { createAgentChanges, agentIntervals, agentManifest, agentInstructions, historyMatches } from './session_agents.js';
+import { exclusiveBinding, nativeBinding } from './device_history.js';
 const isStudioSession = sid => !!store.db.prepare("SELECT 1 FROM events WHERE session_id=? AND type='studio-base' LIMIT 1").get(sid);
 import { observeClaudeActivity, claudeAttentionKey } from './claude_activity.js';
 import { claudeDurableActivityAt } from './claude_activity_store.js';
@@ -434,6 +435,7 @@ async function sessionTranscriptFiles(s) {
     } catch {}
   }
   if (s?.claude_transcript) transcripts.push(s.claude_transcript);
+  if (s?.agent_since && !remoteSession(s)) for (const h of agentIntervals(s.id)) if (h.file) transcripts.push(h.file);
   return [...new Set(transcripts)];
 }
 
@@ -1172,7 +1174,16 @@ export async function sendText(name, text, options = {}) {
   assertExecutionAvailable(owner?.id);
   if (remoteSession(owner)) return executionRequest(owner, '/execution/text', { method: 'POST', body: { text, options } });
   assertStorageSessionAvailable(store.getSessionByTmux(name)?.id);
-  return serializeAgentInput(name, () => sendTextUnlocked(name, text, options));
+  if (owner && agentChanges.active(owner.id)) {
+    await agentChanges.wait(owner.id);
+    const next=store.getSession(owner.id);
+    name=next?.tmux;
+    if (options.tool && next) options={...options,tool:next.tool,claudeTranscript:next.claude_transcript};
+  }
+  return serializeAgentInput(name, () => {
+    if (owner && store.getSession(owner.id)?.tmux!==name) throw Error('Terminal changed during delivery. Retry the message.');
+    return sendTextUnlocked(name, text, options);
+  });
 }
 
 const terminalInputRevisions = new Map();
@@ -1428,6 +1439,7 @@ export async function sendKey(name, key, { operator = false } = {}) {
   assertExecutionAvailable(owner?.id);
   if (remoteSession(owner)) return executionRequest(owner, '/key', { method: 'POST', body: { key } });
   assertStorageSessionAvailable(store.getSessionByTmux(name)?.id);
+  if (owner && operator && agentChanges.active(owner.id)) throw Error('Agent change in progress.');
   markRawInput(name);
   const k = KEYMAP[String(key).toLowerCase()] || key;
   const confirmGoal = operator && k === 'Enter' ? await terminalGoalConfirmation(owner) : null;
@@ -1445,6 +1457,7 @@ export async function sendRaw(name, data) {
   assertExecutionAvailable(owner?.id);
   if (remoteSession(owner)) return executionRequest(owner, '/type', { method: 'POST', body: { data } });
   assertStorageSessionAvailable(store.getSessionByTmux(name)?.id);
+  if (owner && agentChanges.active(owner.id)) throw Error('Agent change in progress.');
   markRawInput(name);
   // The browser may batch the last printable characters with Return.
   const confirmGoal = /^[^\x00-\x1f\x7f]*\r$/.test(data)
@@ -1545,13 +1558,13 @@ async function findCodexSession(cwd) {
 }
 
 // Create a fresh tmux pane and start (or resume) the tool in it. Returns the tmux name.
-async function startPane({ sid, project, tool, task, effort, autonomy, model, fastMode, resume, resumeId, orchestration, viaProxy, cwd, paneName = null, local = null, appendLog = false }) {
+async function startPane({ sid, project, tool, task, effort, autonomy, model, fastMode, resume, resumeId, orchestration, viaProxy, cwd, paneName = null, local = null, appendLog = false, handoff = null }) {
   // Execution devices never copy subscription credentials. Every Codex launch,
   // including native child sessions and resumes, uses the controller gateway.
   const privateNative = local?.privateNative || isContinuation(sid);
   if ((EXECUTION_NODE !== 'local' || privateNative) && tool === 'codex') {
     viaProxy = true;
-    if (!local && !store.getSession(sid)?.codex_via_proxy) store.updateSession(sid, { codex_via_proxy: 1 });
+    if (!handoff && !local && !store.getSession(sid)?.codex_via_proxy) store.updateSession(sid, { codex_via_proxy: 1 });
   }
   // `cwd`, when set, is the session's isolated git worktree — it wins over project.path so concurrent
   // sessions on one repo never share a working tree. project.path is NEVER mutated.
@@ -1584,6 +1597,8 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   // + the deployment controls below.
   const argvOpts = { effort, autonomy, model, fastMode, resume, resumeId, orchestration, viaProxy, pi, studio: isStudioSession(sid),
     nativeCwd: checkout ? dir : null, appendPrompt: CHILD_SESSION_HYGIENE };
+  const transfer = handoff || agentInstructions(session);
+  if (transfer) argvOpts.appendPrompt += transfer;
   if (session?.agent_profile) {
     const { profilePrompt } = await import('./designer_profiles.js');
     argvOpts.appendPrompt += await profilePrompt(store.db, session, sessionStoragePaths(sid,local?.storage ? localRoot(sid) : undefined).root);
@@ -1639,9 +1654,12 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   const nativeArgv = TOOLS[tool].argv(launchTask, argvOpts);
   // Codex resume and interactive launches have no task to prefix. Refresh the
   // live release guidance there as well, including on migrated devices.
-  if (tool === 'codex' && (local?.since || local?.workspace || ((isolated || session?.agent_profile) && (resume || !launchTask)))) {
+  if (tool === 'codex' && (transfer || local?.since || local?.workspace || ((isolated || session?.agent_profile) && (resume || !launchTask)))) {
     nativeArgv.push('-c', 'developer_instructions=' + JSON.stringify(argvOpts.appendPrompt));
   }
+  if (transfer && tool==='codex' && autonomy==='ask' && !argvOpts.studio)
+    nativeArgv.push('-c','approval_policy=on-request','-c','sandbox_mode=workspace-write');
+  if (handoff && tool === 'claude' && !resume) nativeArgv.splice(1, 0, '--session-id', resumeId);
   const argv = tool === 'claude' ? adaptClaudeLaunch(nativeArgv, argvOpts) : nativeArgv;
   const cmd = argv.map(shquote).join(' ');
   // per-tool env. For claude this is resolved per-launch (auto-detect): external proxy if
@@ -1674,7 +1692,7 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   // unterminated command wedges the shell. Write it to a script and source it (short line).
   const launchDir = join(DATA_DIR, 'launch');
   await mkdir(launchDir, { recursive: true });
-  const launchFile = join(launchDir, sid + '.sh');
+  const launchFile = join(launchDir, (handoff ? name : sid) + '.sh');
   await writeFile(launchFile, line + '\n', { mode: 0o700 });
   await exec(TMUX, ['send-keys', '-t', name, '-l', '--', `. ${shquote(launchFile)}`], X);
     await exec(TMUX, ['send-keys', '-t', name, 'Enter'], X);
@@ -2016,7 +2034,7 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
   // A failed reservation never acquired a cwd. Check before operator resume
   // can seed a fresh conversation from project.path, including forced recovery.
   const reserved = store.db.prepare("SELECT 1 FROM events WHERE session_id=? AND type='isolation-required' LIMIT 1").get(sid);
-  const manifest = await readManifest(sid);
+  const manifest = await agentManifest(s);
   if (!s.worktree_path && (reserved || manifest?.worktree_path || s.execution_checkout ||
       s.project_id && helperEnabled(s.project_id, 'isolation'))) refuseIsolation();
   if (s.worktree_path && !s.execution_checkout && project?.path && sameStoragePath(s.worktree_path, project.path)) refuseIsolation();
@@ -2041,7 +2059,7 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
   const local = prepared?.saved || localResume(sid);
   const fresh = !!prepared?.fresh;
   if ((studio || s.tool === 'pi') && (fresh || prepared?.relocate)) throw Object.assign(Error('This session requires the original conversation and workspace.'), { status: 409 });
-  if (local?.original && (local.original.project_id !== s.project_id || local.original.tool !== s.tool
+  if (local?.original && (local.original.project_id !== s.project_id || !s.agent_since && local.original.tool !== s.tool
       || local.workspace && !prepared?.relocate && local.workspace.cwd !== s.worktree_path)) {
     throw Object.assign(Error('Local session identity changed. The saved workspace was retained.'), { status: 409 });
   }
@@ -2055,7 +2073,7 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     await bindCodexLaunchTranscript(sid, { files: await codexRolloutFiles(continuationCodexSessions(sid)) });
     s.codex_uuid = store.getSession(sid)?.codex_uuid;
   }
-  if (!fresh && s.execution_checkout && s.tool === 'codex' && !s.codex_uuid) {
+  if (!fresh && (s.execution_checkout || s.agent_since) && s.tool === 'codex' && !s.codex_uuid) {
     throw Object.assign(new Error('This device session has no proven native conversation yet. The original request is retained; no other conversation was resumed.'), { code: 'codex-transcript-missing' });
   }
   // Missing native history is not permission to --continue somebody else's latest conversation, nor
@@ -2135,7 +2153,7 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     if (cwd && recoveryReason === 'storage-maintenance' && !actualBranch) {
       throw Object.assign(Error('Maintenance resume could not verify the current worktree branch; files and conversation were retained.'), { code: 'worktree-branch-unavailable', status: 503 });
     }
-    const checkedSession = local?.workspace ? { ...s, worktree_path: local.original.worktree_path } : s;
+    const checkedSession = local?.workspace && !s.agent_since ? { ...s, worktree_path: local.original.worktree_path } : s;
     const v = verifyResume(manifest, checkedSession, { branch: actualBranch });
     const maintenance = storageMaintenanceFor(sid);
     const branchPreserved = storageBranchCheckpointAllows({ manifest, verdict: v, pending: maintenance, session: s,
@@ -2170,10 +2188,10 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
     // the entire task. Only reseed when there is exactly one operator input (the launch task) and no
     // native conversation; any real follow-up or transcript keeps normal --continue semantics.
     const nativeConversation = await findClaudeLog(cwd || project?.path || process.env.HOME, s, {
-      claimed: store.otherClaudeTranscripts(sid), allowHeuristic: !requested,
+      claimed: store.otherClaudeTranscripts(sid), allowHeuristic: !requested && !s.agent_since,
     }).catch(() => null);
     resumeId = claudeResumeId(nativeConversation);
-    if ((requested || studio) && !resumeId) throw Error('The original Claude conversation changed during resume. Please retry.');
+    if ((requested || studio || s.agent_since) && !resumeId) throw Error('The original Claude conversation changed during resume. Please retry.');
     resumeTask = originalTaskSeed(store.messagesFor(sid, 20), { hasNativeConversation: !!nativeConversation || !!s.claude_transcript });
     if (resumeTask) {
       continueConversation = false;
@@ -2257,6 +2275,7 @@ async function resumeNow(sid, { force = false, waitForInput = false, preserveSta
 }
 
 export function resume(sid, options = {}) {
+  if (agentChanges.active(sid)) return Promise.reject(Error('Agent change in progress.'));
   try { assertExecutionAvailable(sid); } catch (error) { return Promise.reject(error); }
   if (nodeForSession(sid)) return executionRequest(sid, '/execution/resume', { method: 'POST', body: options, timeout: 60000 });
   try { assertStorageSessionAvailable(sid, options.maintenanceToken); } catch (error) { return Promise.reject(error); }
@@ -2278,7 +2297,7 @@ export function resume(sid, options = {}) {
 }
 
 export function sessionBusyForCleanup(sid) {
-  return pendingLaunches.has(sid) || pendingResumes.has(sid);
+  return pendingLaunches.has(sid) || pendingResumes.has(sid) || agentChanges.active(sid);
 }
 
 function markExited(entry, code, { reason = 'unexpected-exit' } = {}) {
@@ -2651,6 +2670,7 @@ const CODEX_USAGE_LIMIT_RX = /you'?ve hit your usage limit|upgrade to (plus|pro)
 
 async function pollOnce() {
   nativeSettings.tick();
+  agentChanges.tick();
   if (retryStorageRecoveryAt && Date.now() >= retryStorageRecoveryAt) {
     retryStorageRecoveryAt = Date.now() + 15000;
     if (liveStorageStatus()?.available !== false) {
@@ -4540,6 +4560,7 @@ async function confirmDeferredReply(sid, clientMessageId, submission = null) {
 export async function deliverReply(sid, text, options = {}) {
   assertExecutionAvailable(sid);
   if (nodeForSession(sid)) return executionRequest(sid, '/execution/reply', { method: 'POST', body: { text, options }, timeout: 60000 });
+  if (agentChanges.active(sid)) await agentChanges.wait(sid);
   const clientMessageId = options.clientMessageId || null;
   if (!clientMessageId) return deliverReplyNow(sid, text, options); // existing voice/agent callers
   const source = options.source || 'text';
@@ -5054,6 +5075,7 @@ route('POST', '/api/session/:id/stop', async (req, res, { id: sid }) => {
   const s = store.getSession(sid);
   if (!s) return json(res, 404, { error: 'no such session' });
   stopIntents.set(sid, Symbol());
+  agentChanges.cancel(sid,true);
   const pending = pendingLaunches.get(sid);
   if (pending) pending.cancelled = true;
   // Persist intent BEFORE touching the process. If the host dies during the stop sequence, the next
@@ -5114,6 +5136,7 @@ export async function killSession(sid) {
   const s = store.getSession(sid);
   if (!s) return null;
   stopIntents.set(sid, Symbol());
+  agentChanges.cancel(sid,true);
   const pending = pendingLaunches.get(sid);
   if (pending) pending.cancelled = true;
   // Kill is also expected lifecycle intent. Commit it before the process signal for crash consistency.
@@ -5274,6 +5297,172 @@ const nativeSettings = createCodexSettingsQueue({db:store.db,session:store.getSe
     }
     const entry=reg.get(sid); if (entry) entry.nativeSettings=patch;
   }, changed:()=>bus.emit('changed')});
+async function changeScreen(s) {
+  return s.tool==='claude'
+    ? normalizeClaudeInputScreen(await tmux('capture-pane','-p','-J','-e','-t',s.tmux))
+    : (await tmux('capture-pane','-p','-J','-t',s.tmux)).trimEnd();
+}
+async function changeBoundary(s, immediate) {
+  const question=storedQuestion(s);
+  if (question && !question.answered) return 'Answer the pending question first.';
+  const cmd=await paneCmd(s.tmux);
+  if (!cmd || SHELLS.has(cmd)) throw Error('The original agent is unavailable. Resume it before switching.');
+  const screen=await changeScreen(s);
+  const frame=s.tool==='claude' ? claudeTerminalFrame(screen) : null;
+  if (pendingComposerDraft(screen,{requireFooter:true})) return 'Send or clear the terminal draft first.';
+  if (terminalQuestionPrompt(screen) || codexInputOverlay(screen) || trustConfirmKeys(screen) || askMenuTypeDigit(screen))
+    return 'Resolve the open terminal prompt first.';
+  const tail=screen.trimEnd().split('\n').slice(-12).join('\n');
+  if (/\b[1-9]\d* background terminals? running/i.test(tail) ||
+    frame && claudeHasBackgroundWork(claudeBackgroundWork(getClaudeLifecycle(s.id)),frame))
+    return 'Finish native background work before switching.';
+  const working=frame?.processing || /(?:esc|ctrl-c) to interrupt|tab to queue/i.test(tail);
+  if (working && immediate) return null;
+  if (working || s.status==='working' && !immediate) return 'Waiting for this turn to finish.';
+  if (!agentInputReady(screen) || (s.tool==='codex' && settingsFrame(screen).reason==='draft') || (s.tool==='claude' && !frame))
+    return 'Waiting for an empty terminal prompt.';
+  if (s.tool==='codex' && s.codex_uuid) {
+    const home=continuationNativeEnv(s.id,'codex').CODEX_HOME || process.env.CODEX_HOME || join(homedir(),'.codex');
+    try {
+      const turn=latestCodexRootTurn(home,s.codex_uuid);
+      if (turn && !turn.completed_at && /running|active|in.progress/i.test(turn.status)) return 'Waiting for the active Codex turn.';
+    } catch {} // Older CLI versions only expose terminal activity.
+  }
+  return null;
+}
+
+async function verifyAgentChange(s,last) {
+  const project=store.getProject(s.project_id), local=localResume(s.id);
+  const cwd=s.worktree_path || project?.path;
+  if (!s.worktree_path && (s.execution_checkout || store.db.prepare("SELECT 1 FROM events WHERE session_id=? AND type='isolation-required'").get(s.id)))
+    throw Error('This session requires its original isolated checkout.');
+  const manifest=await agentManifest(s);
+  if (!cwd || !existsSync(cwd) || local?.workspace && local.workspace.cwd!==cwd ||
+      manifest?.worktree_path && !s.worktree_path || !local?.workspace && manifest?.cwd && !sameStoragePath(manifest.cwd,cwd))
+    throw Error('The original workspace is unavailable.');
+  if (s.execution_checkout) await assertExecutionSessionCheckout(s,{importedFiles:local?.workspace?.basis==='imported files'});
+  if (s.worktree_path && store.db.prepare('SELECT 1 FROM sessions WHERE id<>? AND worktree_path=? AND execution_dormant=0').get(s.id,cwd))
+    throw Error('Another session owns this checkout.');
+  const branch=s.branch && (await gitOut(cwd,['symbolic-ref','--short','HEAD'])).text;
+  const checked=local?.workspace && !s.agent_since ? {...s,worktree_path:local.original.worktree_path} : s;
+  const verdict=verifyResume(manifest,checked,{branch});
+  if (!verdict.ok || s.branch && branch!==s.branch || verdict.restore.autonomy) throw Error('Workspace, branch or permissions changed. Check the original launch settings.');
+  async function exact(row) {
+    const id=nativeBinding(row);
+    if (!id || !exclusiveBinding(store.db,{...row,id:s.id})) throw Error('Waiting for a verified native conversation. Send a message first.');
+    const file=row.tool==='claude' ? await findClaudeLog(null,{...row,id:s.id}) :
+      pickRolloutByUuid(await codexRolloutFiles(continuationCodexSessions(s.id)),id);
+    if (!file) throw Error('Native history is unavailable. The current agent was kept.');
+    await assertNativeIdentity(file,row.tool,id);
+    return file;
+  }
+  if (last) await exact(last);
+  return {cwd,file:await exact(s)};
+}
+
+const agentChanges=createAgentChanges({
+  check(s) {
+    assertExecutionAvailable(s.id);
+    assertStorageSessionAvailable(s.id);
+    assertSessionNotCleaning(s.id);
+    if (pendingResumes.has(s.id) || pendingLaunches.has(s.id) || nativeSettings.get(s.id))
+      throw Error('Finish the pending launch or settings change first.');
+    if (isStudioSession(s.id)) throw Error('This parallel run requires its original native conversation.');
+  },
+  settings(s,b,last) {
+    const tool=TOOLS[b.tool];
+    if (b.model && b.model!==tool.model && !tool.models.some(m=>m.id===b.model))
+      throw Error('Choose an available model for this agent.');
+    const settings=launchSettings({model:b.model,autonomy:s.autonomy || 'ask',effort:b.effort,fastMode:b.fastMode},b.tool,last);
+    if (b.effort && settings.effort!==b.effort) throw Error('Choose a supported reasoning level.');
+    return settings;
+  },
+  boundary:changeBoundary, verify:verifyAgentChange,
+  async exclusive(s,run) {
+    const entry=reg.get(s.id);
+    if (entry) entry.relaunching=true;
+    try {
+      return await serializeAgentInput('settings:'+s.id,()=>serializeAgentInput(s.tmux,()=>withSessionArchiveLock(s.id,run)));
+    } finally { if (entry && reg.get(s.id)===entry) entry.relaunching=false; }
+  },
+  async story(sid) { return (await import('./story_api.js')).storyFor(sid,{rounds:3}); },
+  async stage(s,r,last,cwd,prompt) {
+    assertDiskHeadroom(cwd);
+    assertResourceHeadroom(await sampleHostResources());
+    const viaProxy=r.tool==='codex' && (EXECUTION_NODE!=='local' || isContinuation(s.id) || !!(last?.codex_via_proxy ?? s.codex_via_proxy));
+    const nativeId=last ? nativeBinding(last) : r.tool==='claude' ? r.marker : null;
+    const home=continuationNativeEnv(s.id,'claude').CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || join(homedir(),'.claude');
+    const target={tool:r.tool,tmux:r.pane,model:r.settings.model,effort:r.settings.effort,fast_mode:Number(r.settings.fastMode),
+      orchestration:r.settings.orchestration,codex_via_proxy:Number(viaProxy),codex_uuid:r.tool==='codex'?nativeId:null,
+      claude_transcript:r.tool==='claude' ? last?.claude_transcript || join(home,'projects',claudeSlug(cwd),nativeId+'.jsonl') : null};
+    await startPane({sid:s.id,project:store.getProject(s.project_id),tool:r.tool,task:null,...r.settings,
+      resume:!!last,resumeId:nativeId,viaProxy,cwd,paneName:r.pane,local:localResume(s.id),appendLog:true,handoff:prompt});
+    const deadline=now()+15000;
+    while (!agentInputReady(await changeScreen(target))) {
+      if (now()>=deadline || store.getSession(s.id)?.desired_status==='exited')
+        throw Error('New terminal did not become ready. Check CLI setup or sign-in. Original agent kept.');
+      await sleep(250);
+    }
+    await sleep(350);
+    await this.ready(target);
+    return target;
+  },
+  async ready(target) {
+    const cmd=await paneCmd(target.tmux);
+    const screen=await changeScreen(target);
+    if (!cmd || SHELLS.has(cmd) || !agentInputReady(screen) || terminalQuestionPrompt(screen) || trustConfirmKeys(screen)
+      || pendingComposerDraft(screen,{requireFooter:true}) || /esc to interrupt|not logged in|please sign in/i.test(screen.split('\n').slice(-14).join('\n'))
+      || (target.tool==='claude' ? !claudeTerminalFrame(screen) : !/^\s*›/m.test(screen)))
+      throw Error('New terminal is not ready for input. Original agent kept.');
+  },
+  async interrupt(s,guard) {
+    const blocked=await changeBoundary(s,true);
+    if (blocked) throw Error(blocked);
+    guard();
+    const screen=await changeScreen(s);
+    if (!/esc to interrupt/i.test(screen.trimEnd().split('\n').slice(-12).join('\n'))) throw Error('No interruptible turn found.');
+    guard();
+    await tmux('send-keys','-t',s.tmux,'Escape');
+    for (let i=0;i<30;i++) {
+      await sleep(250);
+      if (!await changeBoundary({...guard(),status:'waiting'},false)) return;
+    }
+    throw Error('The original agent has not finished stopping.');
+  },
+  publish(s,updated) {
+    const old=reg.get(s.id);
+    if (old) { old.tailRetired=true; stopTerminalTail(old); }
+    reg.delete(s.id);
+    clearClaudeLifecycle(s.id);
+    clearHookState(s.id);
+    const entry=register(updated);
+    if (old) entry.subscribers=old.subscribers;
+    entry.resumedUntil=now()+LAUNCH_GRACE_MS;
+    entry.authGraceUntil=now()+AUTH_GRACE_MS;
+    watchTerminalTail(entry);
+    emitSessionStatus(updated,{previousStatus:s.status,source:'agent-changed'});
+    bus.emit('changed');
+    bus.emit('event',{type:'resume',session:s.id});
+    if (updated.tool==='codex' && !updated.codex_uuid) captureCodexUuid(s.id,new Set());
+  },
+  async retire(name) {
+    if (!await tmuxOk('kill-session','-t','='+name) && await sessionLiveness.probe(name)!=='missing')
+      throw Error('Could not retire the inactive terminal.');
+  }
+});
+route('GET','/api/session/:id/agent-change',(_req,res,{id})=>{
+  if (!store.getSession(id)) return json(res,404,{error:'Session unavailable'});
+  json(res,200,agentChanges.status(id));
+});
+route('POST','/api/session/:id/agent-change',async(req,res,{id})=>{
+  try { json(res,202,agentChanges.request(id,await readJson(req))); }
+  catch(error) { json(res,error.status || 409,{error:error.message}); }
+});
+route('GET','/api/session/:id/agent-history',(_req,res,{id},url)=>{
+  if (!store.getSession(id)) return json(res,404,{error:'Session unavailable'});
+  json(res,200,{messages:historyMatches(id,url.searchParams.get('q'))});
+});
+
 function settingsResponse(s) {
   const observed = ['working','waiting'].includes(s.status) && reg.get(s.id)?.nativeSettings;
   return {...decorate(observed ? {...s,...observed} : s), native_settings:nativeSettings.get(s.id)};
@@ -5282,6 +5471,7 @@ function settingsResponse(s) {
 route('POST', '/api/session/:id/settings', (req,res,{id:sid}) =>
   serializeAgentInput('settings:'+sid,()=>changeSessionSettings(req,res,sid)));
 async function changeSessionSettings(req, res, sid) {
+  if (agentChanges.active(sid)) return json(res,409,{error:'Agent change in progress.'});
   try { assertStorageSessionAvailable(sid); } catch (error) { return json(res, error.status, { error: error.message, code: error.code }); }
   const s = store.getSession(sid);
   if (!s) return json(res, 404, { error: 'no such session' });

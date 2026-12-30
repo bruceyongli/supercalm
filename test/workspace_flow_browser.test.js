@@ -47,7 +47,7 @@ try {
     const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : 900 }, locale: 'zh-CN', hasTouch: width <= 820, serviceWorkers: 'block' });
     page.setDefaultTimeout(7000);
     const saved = {}, writes = [], cleanups = [];
-    let catalogOffline = false;
+    let catalogOffline = false, requested = null;
     const errors = [], launches = [], logs = [], inputs = [], stories = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
@@ -86,6 +86,13 @@ try {
       if (path.endsWith('/story')) { stories.push(session.id); return json({ sessionId: session.id, status: session.status, events, meta: { source: 'transcript' } }); }
       if (path.endsWith('/log')) { logs.push(session.id); return json({ text: terminal }); }
       if (path.endsWith('/agents')) return json({ agents: ['map', 'knowledge', 'usage', 'council'].map(id => ({ id, active: true, name: id === 'map' ? 'Graph' : id[0].toUpperCase() + id.slice(1) })) });
+      if (session && path.endsWith('/agent-change')) {
+        if (req.method()==='POST') {
+          const body=req.postDataJSON();
+          requested=body.cancel ? null : {...body,state:'waiting',detail:'Waiting for this turn to finish.'};
+        }
+        return json({tool:session.tool,since:null,status:'working',last:{claude:{resume:true}},change:requested});
+      }
       if (session && path.endsWith('/settings')) {
         writes.push([session.id, req.postDataJSON()]);
         saved[session.id] = { ...saved[session.id], ...req.postDataJSON() };
@@ -355,6 +362,28 @@ try {
     assert.equal(await settings.locator('[data-set=effort]').inputValue(),'high');
     assert.equal(await settings.locator('[data-set=autonomy]').inputValue(),'ask');
     assert.equal(await settings.locator('#composer-hint').innerText(),'Send with Enter');
+    const preserved=await page.locator('#reply').inputValue();
+    await settings.locator('.agent-option').click();
+    const handoff=page.locator('dialog.agent-change');
+    await handoff.locator('form').waitFor();
+    assert.equal(await handoff.locator('[name=mode]').inputValue(),'resume');
+    await handoff.locator('[data-tool=codex]').click();
+    assert.equal(await handoff.locator('#agent-heading').innerText(),'Refresh context');
+    await handoff.locator('[data-tool=claude]').click();
+    await handoff.locator('[name=effort]').selectOption('medium');
+    assert.equal(requested,null);
+    if (process.env.AIOS_AGENT_SHOTS) await page.screenshot({path:resolve(process.env.AIOS_AGENT_SHOTS,'change-'+width+'.png')});
+    await handoff.locator('[type=submit]').click();
+    await handoff.locator('[data-cancel]').waitFor();
+    assert.equal(requested.effort,'medium');
+    assert.equal(requested.immediate,false);
+    await handoff.locator('[data-cancel]').click();
+    await handoff.locator('form').waitFor();
+    await page.keyboard.press('Escape');
+    await handoff.waitFor({state:'detached'});
+    assert.equal(requested,null);
+    assert.equal(await page.locator('#reply').inputValue(),preserved);
+    await toggle.click();
     if (width <= 820) {
       assert.equal(await settings.locator('#composer-hint').getAttribute('aria-pressed'), 'false');
       assert.match(await settings.locator('#run-help').innerText(), /^Enter adds a line/);

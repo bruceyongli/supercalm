@@ -20,6 +20,8 @@ export function insertKnownRow(table, row, { omit = [], ignore = false } = {}) {
 export function exportExecutionState(sid) {
   const session = getSession(sid);
   if (!session || remoteSession(session)) throw migrationError('Session is not local to this device');
+  if (session.agent_since || db.prepare("SELECT 1 FROM agent_changes WHERE session_id=? AND state!='failed'").get(sid))
+    throw migrationError('Moving this session requires transferring all agent histories. Keep it on this device until multi-history transfer is available.');
   const project = getProject(session.project_id);
   const tables = {};
   for (const name of SESSION_TABLES) {

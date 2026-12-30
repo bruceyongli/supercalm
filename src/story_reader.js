@@ -222,6 +222,7 @@ function decodeCursor(cursor, identity, size) {
   } catch {}
   throw Object.assign(new Error('History changed. Reload the recent conversation.'), { code: 'STORY_CURSOR_INVALID' });
 }
+export function storyEnd(file, st) { return cursorFor(fingerprint(file, st), st.size); }
 function cursorFor(identity, offset) {
   return offset > 0 ? Buffer.from(JSON.stringify({ identity, offset })).toString('base64url') : null;
 }

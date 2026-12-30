@@ -238,7 +238,7 @@ export const listLiveSessions = () => _liveSessions.all();
 export const listExpectedLiveSessions = () => _expectedLiveSessions.all().filter(s => !remoteSession(s) && !s.execution_dormant);
 export const listLocalSessions = () => _allSessions.all().filter(s => !remoteSession(s));
 
-const SESSION_FIELDS = ['execution_node', 'execution_revision', 'execution_checkout', 'execution_dormant', 'execution_transfer', 'execution_history_only', 'local_resume', 'project_id', 'parent_session_id', 'tool', 'tmux', 'title', 'status', 'desired_status', 'runtime_status', 'runtime_boot_id', 'runtime_heartbeat_at', 'status_reason', 'recovery_attempts', 'question', 'summary', 'category', 'stage', 'structured_question', 'provider_issue', 'autonomy', 'effort', 'model', 'fast_mode', 'orchestration', 'codex_via_proxy', 'codex_uuid', 'claude_transcript', 'worktree_path', 'branch', 'parked', 'degraded', 'last_activity', 'ended_at', 'exit_code'];
+const SESSION_FIELDS = ['agent_since', 'execution_node', 'execution_revision', 'execution_checkout', 'execution_dormant', 'execution_transfer', 'execution_history_only', 'local_resume', 'project_id', 'parent_session_id', 'tool', 'tmux', 'title', 'status', 'desired_status', 'runtime_status', 'runtime_boot_id', 'runtime_heartbeat_at', 'status_reason', 'recovery_attempts', 'question', 'summary', 'category', 'stage', 'structured_question', 'provider_issue', 'autonomy', 'effort', 'model', 'fast_mode', 'orchestration', 'codex_via_proxy', 'codex_uuid', 'claude_transcript', 'worktree_path', 'branch', 'parked', 'degraded', 'last_activity', 'ended_at', 'exit_code'];
 export function updateSession(id, patch) {
   const next = { ...patch };
   // One durable write path owns lifecycle semantics. UI actions, agent hooks, polling, and resumes all
@@ -275,7 +275,8 @@ export function touchSessionRuntime(id, bootId = BOOT_ID, timestamp = now()) {
 
 // Transcripts other sessions have bound via hooks (claude_transcript). The story picker treats these
 // as spoken-for so a session that hasn't bound yet can never render a sibling's conversation.
-const _otherTranscripts = db.prepare('SELECT claude_transcript FROM sessions WHERE claude_transcript IS NOT NULL AND id != ?');
+const _otherTranscripts = db.prepare(`SELECT claude_transcript FROM sessions WHERE claude_transcript IS NOT NULL AND id != ?
+  UNION SELECT json_extract(previous,'$.claude_transcript') FROM session_agents WHERE json_extract(previous,'$.claude_transcript') IS NOT NULL`);
 export const otherClaudeTranscripts = (sid) => _otherTranscripts.all(sid || '').map((r) => r.claude_transcript);
 
 // ---- events -----------------------------------------------------------------

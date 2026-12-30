@@ -297,4 +297,20 @@ export const CORE_MIGRATIONS = [
       )`);
     },
   },
+  {
+    id: '0018_session_agents',
+    description: 'Keep the session identity across native agent changes',
+    up(db) {
+      ensureColumn(db, 'sessions', 'agent_since', 'INTEGER');
+      db.exec(`CREATE TABLE IF NOT EXISTS session_agents (
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        until_ts INTEGER NOT NULL, previous TEXT NOT NULL, manifest TEXT NOT NULL,
+        PRIMARY KEY(session_id, until_ts)
+      );
+      CREATE TABLE IF NOT EXISTS agent_changes (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        state TEXT NOT NULL, request TEXT NOT NULL, detail TEXT
+      )`);
+    },
+  },
 ];

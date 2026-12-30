@@ -21,7 +21,7 @@ let showFull = false; // instant load shows recent rounds; user can expand to th
 let rounds = 1; // how many operator rounds are loaded (‹ previous round increments; full ignores it)
 let storySource = null; // 'fallback' | 'transcript' — a switch REPLACES the feed (merging both duplicated the task card)
 let storyIdentity = null; // source + transcript file — a different same-source rollout also REPLACES
-const responseStoryIdentity = meta => `${meta?.source || 'transcript'}|${meta?.file || meta?.binding || ''}`;
+const responseStoryIdentity = meta => meta?.identity || `${meta?.source || 'transcript'}|${meta?.file || meta?.binding || ''}`;
 let trimmed = false;
 let historyCursor = null;
 let historyLoading = false;

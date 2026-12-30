@@ -8,6 +8,7 @@ import { findCodexLaunchRollout, rolloutUuidFromName } from './codex_rollouts.js
 
 const latestLaunch = store.db.prepare("SELECT id, ts, payload FROM events WHERE session_id=? AND type='launch' ORDER BY id DESC LIMIT 1");
 const owners = store.db.prepare(`SELECT id, codex_uuid FROM sessions WHERE codex_uuid IS NOT NULL
+  UNION ALL SELECT session_id, json_extract(previous,'$.codex_uuid') FROM session_agents
   UNION ALL SELECT id, json_extract(local_resume,'$.original.codex_uuid') FROM sessions WHERE local_resume IS NOT NULL`);
 const firstInput = store.db.prepare("SELECT text FROM messages WHERE session_id=? AND direction='in' AND ts>=? ORDER BY id LIMIT 1");
 const flights = new Map();
@@ -33,14 +34,14 @@ async function recover(sid, files, beforeSet) {
   const task = payload.local_resume && privateSessionsDir && !beforeSet
     ? firstInput.get(sid, launch.ts)?.text : payload.task;
   const file = await findCodexLaunchRollout(beforeSet ? files.filter(f => !beforeSet.has(f)) : files, {
-    cwd: payload.dir, startedAt: launch.ts, task, claimed, privateSessionsDir, allowEmptyTask: !!beforeSet,
+    marker: payload.agentMarker, cwd: payload.dir, startedAt: payload.agentStart || launch.ts, task, claimed, privateSessionsDir, allowEmptyTask: !!beforeSet,
   });
   if (!file) return null;
   const uuid = rolloutUuidFromName(file);
   // Recheck after asynchronous filesystem reads: another binder, resume, or session removal can
   // have won in the meantime. Never overwrite an authoritative binding or a newer launch identity.
   const current = store.getSession(sid);
-  if (!current || current.codex_uuid || latestLaunch.get(sid)?.id !== launch.id
+  if (!current || current.tool !== s.tool || current.agent_since !== s.agent_since || current.codex_uuid || latestLaunch.get(sid)?.id !== launch.id
       || current.local_resume !== s.local_resume || owners.all().some(row => row.codex_uuid === uuid)) return null;
   const updated = store.updateSession(sid, { codex_uuid: uuid });
   store.addEvent(sid, 'codex-uuid', { uuid, source: 'launch-evidence', file });

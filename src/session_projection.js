@@ -59,6 +59,7 @@ export function sessionStatusPayload(session, {
     execution_checkout: !!row.execution_checkout,
     execution_history_only: !!row.execution_history_only,
     tool: row.tool,
+    agent_since: row.agent_since || null,
     ...(row.agent_profile && {agent_profile:row.agent_profile, workspace:row.workspace}),
     toolLabel: row.toolLabel,
     toolColor: row.toolColor,
