@@ -109,6 +109,8 @@ try {
   await tab('Host Device Migration');
   await page.locator('.pj-migration').getByText(/No sessions to move/).waitFor();
   assert.equal(await page.isVisible('[data-pj-save]'),false);
+  assert.equal(await page.isVisible('.pj-crumb [data-pj-live]'),false);
+  assert.equal(await page.isVisible('[data-hm-outside]'),false);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
   await tab('Acceptance');
   assert.equal(await page.inputValue('[name=acceptance]'),acceptance);

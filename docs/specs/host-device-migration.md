@@ -16,7 +16,9 @@ has no effect on migration.
 ## 1. Plan the working set
 
 Use the project ID. Similar names, merged navigation and parent projects can describe separate
-repositories. Include every session with this project ID, including parked, exited and nested
+repositories. The panel lists merged project links and desktop chats grouped in the sidebar
+outside this move. Follow each project link to check its own inventory. Desktop chats stay on
+the Mac that owns them. Include every session with this project ID, including parked, exited and nested
 helpers. Investigate children registered to other projects independently. A worker-owned source
 needs a separate device-to-device handoff. The panel never exports a controller shadow as live data.
 

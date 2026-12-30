@@ -3,6 +3,7 @@
 import { api, escapeHtml as esc, fmtAgo } from '../common.js';
 import { getHome, getLaunchOptions, openLaunch, openProjectOrganizer, subscribeHome } from '../shell.js';
 import { projectSettings } from './project-settings.js';
+import { chatGPTAgent } from '../agent-identity.js';
 
 function graphInfo(p) {
   if (p.status === 'error') return 'Index unavailable';
@@ -30,12 +31,35 @@ function projectActivity() {
   return counts;
 }
 
+// The sidebar combines registered sessions, merged projects and browser-only
+// Desktop links. Only the first set belongs to this project's transfer.
+function updateMigrationScope(host, id) {
+  const note = host.querySelector('[data-hm-outside]');
+  if (!note) return;
+  let desktop = 0;
+  const merged = new Map();
+  for (const row of getHome().sessions || []) {
+    if (row.project_id !== id) continue;
+    if (row.original_project_id) merged.set(row.original_project_id, (merged.get(row.original_project_id) || 0) + 1);
+    else if (row.tool === chatGPTAgent.id) desktop++;
+  }
+  const items = [...merged].map(([source,n]) =>
+    `<a href="projects?project=${encodeURIComponent(source)}&amp;tab=host%20device%20migration">${esc(note.projectNames?.get(source) || source)} (${n}) ↗</a>`);
+  if (desktop) items.push(desktop + ' linked desktop chat' + (desktop === 1 ? '' : 's'));
+  const label = items.length ? 'Grouped in the sidebar, outside this move · ' + items.join(' · ') : '';
+  if (note.scopeLabel === label) return;
+  note.scopeLabel = label;
+  note.hidden = !label;
+  note.innerHTML = label;
+}
+
 function updateActivity(host) {
   if (!host.isConnected) return;
   const counts = projectActivity();
   for (const el of host.querySelectorAll('[data-pj-live]')) {
     const { live = 0, total = 0 } = counts.get(el.dataset.pjLive) || {};
     if (el.closest('.pj-crumb')) {
+      updateMigrationScope(host, el.dataset.pjLive);
       el.textContent = total + ' session' + (total === 1 ? '' : 's') + (live ? ' · ' + live + ' live' : '');
     } else {
       el.hidden = !live;
@@ -187,7 +211,8 @@ function updateGraph(root, graph) {
 
 async function detail(host, pid, tab) {
   // Fetch the registry directly. Opening a single project shouldn't run a fleet health check.
-  const project = (await api('api/projects')).find(p => p.id === pid);
+  const projects = await api('api/projects');
+  const project = projects.find(p => p.id === pid);
   if (!host.isConnected) return;
   if (!project) throw new Error('This project is no longer available.');
   await projectSettings(host, project, graphControls({ project_id: pid }));
@@ -207,6 +232,9 @@ async function detail(host, pid, tab) {
     });
   }
   if (!host.isConnected) return;
+  const outside = host.querySelector('[data-hm-outside]');
+  outside.projectNames = new Map(projects.map(p=>[p.id,p.name]));
+  outside.scopeLabel = null;
   updateActivity(host);
   if (tab) [...host.querySelectorAll('[role=tab]')].find(b => b.textContent.toLowerCase() === tab)?.click();
   const index = host.querySelector('[data-pj-index]');

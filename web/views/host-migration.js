@@ -82,7 +82,7 @@ function markup(plan) {
 export function hostMigration(panel, url, placed) {
   const path = url+'/host-migration';
   let plan, timer, loading = false, active = false;
-  panel.innerHTML = '<div role="status" class="hm-message"></div><fieldset></fieldset>';
+  panel.innerHTML = '<div role="status" class="hm-message"></div><small data-hm-outside hidden></small><fieldset></fieldset>';
   const box = panel.querySelector('fieldset'), message = panel.firstElementChild;
   const items = () => [...box.querySelectorAll('[data-item]')];
   const evidence = () => box.querySelector('[data-evidence]')?.value.trim();
