@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { classify } from '../src/detect_classify.js';
 import { waitForAgentStartup } from '../src/agent_change_startup.js';
 import { pendingComposerDraft } from '../src/agent_input_ready.js';
 
@@ -56,4 +57,10 @@ await probe({error:/still pending/,expect:['Enter']});
 await probe({frame:()=>menu.replace('Back to Agent Command Center','Something else'),error:/idle input|startup choice/});
 await probe({frame:()=> 'Sign in with ChatGPT',error:/Sign in/});
 await probe({frame:()=>ready+'\nResume paused goal?\n› 1. Resume goal\n  2. Leave paused\nenter select · esc back',error:/idle input|startup choice/});
-console.log('Agent startup passed for folder trust, pane identity, cancellation, drafts and unrelated prompts.');
+
+const welcome = extra => classify({session:{id:'s_staged',tool:'codex',agent_since:1},
+  snap:`  >_ OpenAI Codex (v0.180.0)\n   ~/project\n    ⢀⣀⣀⣀⣀\n   ⣾⣿⣿⠋ ⢀⣤⣶⣿⣿⣿⠿⠋⠁\n${extra}\n${ready}`,idleMs:6000});
+assert.deepEqual(welcome(''),{status:'waiting',question:null});
+for (const progress of ['⣾ Working','Working (1s · esc to interrupt)','2 background terminals running'])
+  assert.equal(welcome(progress).status,'working');
+console.log('Agent startup passed for folder trust, pane identity, cancellation, drafts, unrelated prompts and idle status.');

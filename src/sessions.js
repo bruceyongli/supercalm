@@ -1658,6 +1658,9 @@ async function startPane({ sid, project, tool, task, effort, autonomy, model, fa
   if (tool === 'codex' && (transfer || local?.since || local?.workspace || ((isolated || session?.agent_profile) && (resume || !launchTask)))) {
     nativeArgv.push('-c', 'developer_instructions=' + JSON.stringify(argvOpts.appendPrompt));
   }
+  // The executor's Codex home can remember /fast from another session.
+  // Pin the requested normal tier on handoff and subsequent resumes too.
+  if (transfer && tool==='codex' && !fastMode) nativeArgv.push('-c','service_tier=default');
   if (transfer && tool==='codex' && autonomy==='ask' && !argvOpts.studio)
     nativeArgv.push('-c','approval_policy=on-request','-c','sandbox_mode=workspace-write');
   if (handoff && tool === 'claude' && !resume) nativeArgv.splice(1, 0, '--session-id', resumeId);

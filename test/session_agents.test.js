@@ -142,6 +142,7 @@ try {
   const returned=store.getSession(sid);
   assert.equal(returned.codex_uuid,native);
   assert.ok(script(returned.tmux).includes(native));
+  assert.match(script(returned.tmux), /service_tier=default/);
   assert.ok(!script(returned.tmux).includes('--last'));
   appendFileSync(original,line('event_msg',{type:'user_message',message:'After return'}));
   await pause(60);
@@ -189,6 +190,7 @@ try {
   assert.deepEqual(pages.filter(e=>e.kind==='you').map(e=>e.body||e.text),
     ['Original request','Child result','After return','Fresh question']);
   assert.equal(pages.filter(e=>e.agentChange).length,3);
+  assert.match(script(refreshed.tmux), /service_tier=default/);
   assert.ok(!script(refreshed.tmux).includes("'resume'"));
   assert.equal(store.getSession('s_child').parent_session_id,sid);
   assert.equal(refreshed.title,source.title);

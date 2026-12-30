@@ -1,7 +1,7 @@
 // Opt-in real installed Codex TUI probe. Private tmux/socket/home, loopback-only mock provider;
 // never opens a production conversation or calls a model. Run directly, not in the portable suite.
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, readFile, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -20,7 +20,7 @@ const server = createServer(async (req, res) => {
   let raw = ''; for await (const chunk of req) raw += chunk;
   if (req.method === 'POST') {
     let body; try { body = JSON.parse(raw); } catch {}
-    captures.push({ path: req.url, input: body?.input });
+    captures.push({ path: req.url, input: body?.input, tier:body?.service_tier });
     const response = { id: 'resp_fixture', object: 'response', status: 'completed',
       output: [{ id: 'msg_fixture', type: 'message', role: 'assistant', status: 'completed',
         content: [{ type: 'output_text', text: 'Fixture received.', annotations: [] }] }],
@@ -45,12 +45,14 @@ try {
   await exec('git', ['init', '-q', join(scratch, 'project')]);
   const codex = (await exec('which', ['codex'])).stdout.trim();
   const cwd = await realpath(join(scratch, 'project'));
+  const config = join(scratch,'home','config.toml');
+  await writeFile(config, 'service_tier = "fast"\n');
   const marker = randomUUID(), startedAt = Date.now();
   await tmux('new-session', '-d', '-s', 'probe', '-c', cwd, '-x', process.env.AIOS_PROBE_COLS || '92', '-y', process.env.AIOS_PROBE_ROWS || '30',
     '-e', `CODEX_HOME=${join(scratch, 'home')}`, '-e', 'TERM=xterm-256color',
     codex, '--no-daemon', '--no-alt-screen', '-C', join(scratch, 'project'), '-s', 'read-only', '-a', 'never',
     '-m', 'gpt-6.1-sol', '-c', 'model_provider="fixture"', '-c', 'model_providers.fixture.name="Fixture"',
-    '-c', 'features.plugins=false',
+    '-c', 'features.plugins=false', '-c', 'service_tier=default',
     '-c', `model_providers.fixture.base_url="http://127.0.0.1:${server.address().port}/v1"`,
     '-c', 'model_providers.fixture.wire_api="responses"', '-c', 'model_providers.fixture.requires_openai_auth=false',
     '-c', 'developer_instructions=' + JSON.stringify('SuperCalm handoff ' + marker),
@@ -70,6 +72,8 @@ try {
   });
   assert.deepEqual(startupKeys,['Enter']);
   assert.ok(!captures.some(c=>c.input));
+  assert.doesNotMatch(await readScreen(), /GPT-.* fast ·/i);
+  assert.match(await readFile(config,'utf8'),/^service_tier = "fast"/m);
   const payload = process.env.AIOS_PROBE_LITERAL === '1' ? text : `\x1b[200~${text}\x1b[201~`;
   await tmux('send-keys', '-t', 'probe', '-l', '--', payload);
   await sleep(600);
@@ -85,6 +89,7 @@ try {
   assert.equal(result.accepted, true, JSON.stringify({ result, pasted, after: await readScreen(), history, captures }));
   assert.equal(requests.length, 1, JSON.stringify({ result, captures, after: await readScreen() }));
   assert.equal(history.filter(r => r.text === text).length, 1);
+  assert.ok(!requests[0].tier || requests[0].tier === 'default',requests[0].tier);
   const files = await codexRolloutFiles(join(scratch,'home','sessions'));
   const bound = await findCodexLaunchRollout(files,{cwd,startedAt,marker});
   assert.ok(bound, 'Real Codex transcript must bind to the exact handoff token');

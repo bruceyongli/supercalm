@@ -1,3 +1,4 @@
+import { agentInputReady } from './agent_input_ready.js';
 import { stripAnsi } from './util.js';
 import { claudeTerminalFrame, claudeBackgroundWork, claudeHasBackgroundWork, getClaudeLifecycle } from './claude_lifecycle.js';
 import { detectProviderIssue, providerIssueMessage, providerIssueFromError } from './provider_status.js';
@@ -397,8 +398,14 @@ export function classify({ session, snap, idleMs, authGraceUntil, claudeActivity
   if (!frame && PROMPT_RX.some((rx) => rx.test(tailStr))) return { status: 'waiting', question:
     codexAsk && !terminalQuestionPrompt(text) ? codexAsk : questionFrom(text, session.tool === 'claude') };
 
+  // The initial Codex logo contains several spinner glyphs on each row.
+  // Ignore only the artwork when checking for activity. A separate spinner,
+  // a running footer and background terminals still take precedence.
+  const welcome = session.tool === 'codex' && /^\s*>_ OpenAI Codex \(v[\d.]+\)/m.test(text)
+    && agentInputReady(text) && /^[ \t]*[\u2800-\u28ff]{4,}/m.test(text);
+  const activity = welcome ? tailLines.filter(line=>!/^([\u2800-\u28ff] *){3,}$/.test(line)).join('\n') : tailStr;
   // 3) active-processing indicators -> working
-  if (frame ? frame.processing : WORKING_RX.some((rx) => rx.test(tailStr))) {
+  if (frame ? frame.processing : WORKING_RX.some((rx) => rx.test(activity))) {
     return { status: 'working', question: null };
   }
 
@@ -423,6 +430,9 @@ export function classify({ session, snap, idleMs, authGraceUntil, claudeActivity
   //     past BG_HOLD_MS of stillness the footer is servers-left-running, not work — fall through.
   if (!frame && BACKGROUND_RX.test(tailStr) && !(idleMs > BG_HOLD_MS)) return { status: 'working', question: null };
 
+  // A fresh handoff has no report or question until the first real turn.
+  if (welcome && session.agent_since && !session.codex_uuid && idleMs > IDLE_WAIT_MS)
+    return { status: 'waiting', question: null };
   // 4) quiet for a while -> waiting
   if (idleMs > IDLE_WAIT_MS && codexAsk && !terminalQuestionPrompt(text)) return { status: 'waiting', question: codexAsk };
   if (idleMs > IDLE_WAIT_MS) return { status: 'waiting', question:
