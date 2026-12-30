@@ -75,12 +75,12 @@ try {
   await page.goto(base + '/projects');
   const row = `[data-pj-row="${created.id}"]`;
   await page.waitForSelector(row, { timeout: 25_000 });
-  // The catalog and the sidebar use this same project deep link. Navigate through all five tabs
+  // The catalog and the sidebar use this same project deep link. Navigate through all six tabs
   // and save on the last one, verifying that earlier fields survive both tab switches and a reload.
   await page.click(`${row} a.pj-btn`);
   await page.waitForSelector('[name=context]');
   assert.equal(new URL(page.url()).searchParams.get('project'), created.id);
-  assert.equal(await page.locator('[role=tab]').count(), 5);
+  assert.equal(await page.locator('[role=tab]').count(), 6);
   const tab = name => page.getByRole('tab', { name, exact: true }).click();
   await page.fill('[name=context]', 'Read the existing project notes first.');
   await page.check('[name=context_inject]');
@@ -106,6 +106,50 @@ try {
   assert.ok((await page.textContent('[data-pj-omitted]')).includes(acceptance));
   await page.fill('[name=acceptance]', acceptance);
   assert.equal(await page.textContent('[data-pj-omitted]'), '');
+  await tab('Host Device Migration');
+  await page.locator('.pj-migration').getByText(/No sessions to move/).waitFor();
+  assert.equal(await page.isVisible('[data-pj-save]'),false);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
+  await tab('Acceptance');
+  assert.equal(await page.inputValue('[name=acceptance]'),acceptance);
+  const scenario = {device:'bb3',targets:[{id:'bb2',label:'bb2',free:9*1024**3,online:true},{id:'bb3',label:'bb3',free:50*1024**3,online:true}],owner:'local',launch:null,
+    blockers:[],pending:2,rows:[{id:'s_lead',title:'Check the private build and compare with baseline',tool:'claude',host:'local',state:'exited'},
+    {id:'s_dev',title:'Offline installation review',tool:'codex',host:'local',parent:'s_lead',state:'exited'}],token:'review'};
+  let written;
+  await page.route('**/api/project/*/host-migration*',r=>{
+    const url=new URL(r.request().url());
+    if(r.request().method()==='POST') {
+      written=r.request().postDataJSON();
+      if(written.action==='move'){
+        scenario.rows.forEach(s=>{s.here=true;s.host='bb3';});
+        scenario.pending=0;
+      } else {
+        scenario.owner='bb3';scenario.placed=true;scenario.launch='bb3';
+        scenario.review={checked_at:Date.now(),evidence:written.evidence};
+      }
+    }
+    return r.fulfill({json:{...scenario,checked:url.searchParams.get('inspect')==='1'?{at:Date.now(),free:50*1024**3,tools:{codex:'1.2.3',claude:'2.3.4'}}:undefined}});
+  });
+  await tab('Host Device Migration');
+  await page.click('[data-action=inspect]');
+  await page.waitForSelector('[data-action=move]');
+  assert(await page.isDisabled('[data-action=move]'));
+  await page.check('[data-item=prepared]');
+  await page.click('[data-action=move]');
+  await page.getByText('Check the destination',{exact:true}).waitFor();
+  assert(written.prepared && !written.rebuild);
+  await page.click('[data-action=inspect]');
+  await page.waitForSelector('[data-action=verify]');
+  for(const key of ['data','runtime','workflow','rollback']) await page.check('[data-item='+key+']');
+  assert(await page.isDisabled('[data-action=verify]'));
+  await page.fill('.pj-migration input[maxlength]','Sample rehearsal');
+  await page.click('[data-action=verify]');
+  await page.getByText('Sample rehearsal',{exact:true}).waitFor();
+  assert.equal(written.device,'bb3');
+  await page.unroute('**/api/project/*/host-migration*');
+  await tab('Directory');
+  assert(await page.isDisabled('[name=launch_device]'));
+  await tab('Acceptance');
   await page.click('[data-pj-save]');
   await page.getByText('Changes saved', { exact: true }).waitFor();
   const read = name => fetch(base + '/api/project/' + created.id + '/' + name).then(response => response.json());

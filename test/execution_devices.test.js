@@ -140,7 +140,16 @@ try {
   store.updateSession(sid,{execution_node:'fixture'});
   assert.equal(store.listExpectedLiveSessions().length,0,'controller cannot recover worker-owned sessions');
   for(const m of result.mapping) store.db.prepare('INSERT INTO execution_message_map VALUES(?,?,?)').run('fixture',m.remote_id,m.local_id);
+  const inventoryUrl = '/api/execution/host-inventory/p_device_fixture';
+  assert.equal((await fetch(base+inventoryUrl)).status,403);
+  assert.equal((await request(inventoryUrl)).sessions[0].dormant,true);
   const active = await request(`/api/execution/import/${op}/activate`,{});
+  const audit = await request(inventoryUrl);
+  assert.equal(audit.ready,true);
+  assert.equal(audit.sessions[0].native,true);
+  assert.equal(audit.sessions[0].checkout,true);
+  assert.equal(audit.sessions[0].dormant,false);
+  assert(!JSON.stringify(audit).includes(uuid));
   for (const path of ['attachment/'+photo,'file?raw=1&path='+encodeURIComponent(join(uploads,photo))]) {
     const response=await fetch(base+'/api/session/'+sid+'/'+path);
     assert.equal(response.status,200);assert.equal(await response.text(),'device upload bytes');

@@ -39,6 +39,7 @@ import { parseExecutionPane } from './execution_pane.js';
 import { registerDesktop } from './desktop/routes.js';
 import { registerLivePreview } from './live_preview_routes.js';
 import { controllerProjectId, rememberControllerProject, registerExecutionRelease, routeSelfRelease } from './execution_release.js';
+import { hostMigrations, inspectWorkerProject } from './host_migration.js';
 import { registerToolRoutes } from './execution_tool_routes.js';
 
 const exec = promisify(execFile), flights = new Map(), syncFlights = new Map();
@@ -449,19 +450,90 @@ route('POST','/api/project/:id/launch-home',handle(async(req,{id})=>{
   bus.emit('changed');
   return {projectId:id,launchNode:node.id,head:home.head,path:home.path};
 }));
+function placeProject(id, device) {
+  // Check again after device I/O, in the same synchronous turn as the write.
+  if (store.db.prepare("SELECT 1 FROM sessions WHERE project_id=? AND COALESCE(execution_node,'local')!=? LIMIT 1").get(id,device))
+    throw migrationError('Move every project session before changing its default execution device');
+  store.db.prepare('UPDATE projects SET execution_node=?, launch_node=CASE WHEN launch_node=? THEN launch_node END WHERE id=?').run(device,device,id);
+}
 route('POST', '/api/project/:id/execution-device', handle(async (req, { id }) => {
   const body = await readJson(req), node = executionNode(body.device), project = store.getProject(id);
   if (!project) throw migrationError('No such project', 'project-missing', 404);
-  if (store.db.prepare('SELECT 1 FROM sessions WHERE project_id=? AND COALESCE(execution_node,\'local\')!=? LIMIT 1').get(id, node.id)) throw migrationError('Move every project session before changing its default execution device');
   const snapshot = await nodeRequest(node, '/api/execution/state', { timeout: 10000 });
   const destination = snapshot.projects.find(p => p.id === id && p.execution_node === node.id);
   if (!destination) throw migrationError('The project has no local checkout on that device');
-  // Retain the original path/release contract as provenance; new launches resolve
-  // the same project ID on its owner rather than rereading Spark on the controller.
-  store.db.prepare('UPDATE projects SET execution_node=?, launch_node=CASE WHEN launch_node=? THEN launch_node END WHERE id=?').run(node.id,node.id,id);
+  placeProject(id,node.id);
   bus.emit('changed');
   return { project: store.getProject(id), destination: destination.path };
 }));
+
+function reserveMove(sid, device, options) {
+  assertExecutionAvailable(sid);
+  const op = 'x_' + randomBytes(12).toString('hex'), at = Date.now();
+  store.db.prepare('INSERT INTO execution_operations VALUES(?,?,?,?,?,?,?,?,?)')
+    .run(op, sid, device, 'move', 'queued', JSON.stringify(options), null, at, at);
+  return op;
+}
+
+const hostPath = '/api/project/:id/host-migration';
+const auditPath = '/api/execution/host-inventory/';
+if (EXECUTION_NODE !== 'local') {
+  route('GET',auditPath+':id',workerOnly(async (_req,{id})=>{
+    let rollouts;
+    const verifyNative = async s => {
+      const root = continuationCodexSessions(s.id);
+      const codex = s.tool === 'codex';
+      const path = codex ? pickRolloutByUuid(root ? await codexRolloutFiles(root) :
+        (rollouts ??= await codexRolloutFiles()),s.codex_uuid) : s.claude_transcript;
+      const uuid = codex ? s.codex_uuid : claudeResumeId(path);
+      if (!uuid || !path) throw migrationError('Missing native identity');
+      await assertNativeIdentity(path,s.tool,uuid);
+    };
+    return { ...await inspectWorkerProject(store,EXECUTION_NODE,id,verifyNative), free:currentDiskCapacity().available_bytes };
+  }));
+} else {
+  const migration = hostMigrations({
+    store, devices:executionDeviceList, place:placeProject,
+    async probe(device,id,checkLaunch) {
+      const node = executionNode(device);
+      const [inventory, tools, home] = await Promise.all([
+        nodeRequest(node,auditPath+encodeURIComponent(id)),
+        nodeRequest(node,'/api/execution/tools',{timeout:20000}),
+        checkLaunch ? nodeRequest(node,'/api/execution/launch-home/'+encodeURIComponent(id)).catch(()=>null) : null,
+      ]);
+      if (tools.device !== device) throw migrationError('Tool inventory is from another device.');
+      return { ...inventory, tools:tools.installed, launchHead:home?.projectId===id ? home.head : null };
+    },
+    async source(session,project) {
+      await executionSource(session,project);
+      await nativeSource(session);
+    },
+    async move(row,device,rebuildDependencies) {
+      assertExecutionAvailable(row.id);
+      let op;
+      if (row.retry) {
+        const previous = operation(row.operation);
+        if (previous.phase !== 'failed' || previous.kind !== 'move' || previous.node !== device ||
+            previous.session_id !== row.id || JSON.parse(previous.detail).preserveHistory)
+          throw migrationError('Review the original handoff policy separately.');
+        op = row.operation;
+        updateOperation(op,'queued');
+      } else op = reserveMove(row.id,device,{rebuildDependencies});
+      await runOperation(op);
+      return publicOperation(operation(op));
+    },
+  });
+  route('GET',hostPath,handle((_req,{id},url)=>{
+    const device = url.searchParams.get('device');
+    return url.searchParams.get('inspect') === '1' ? migration.inspect(id,device) : migration.read(id,device);
+  }));
+  route('POST',hostPath,handle(async(req,{id})=>{
+    await authorizeDeviceSetup(req);
+    const result = await migration.act(id,await readJson(req));
+    bus.emit('changed');
+    return result;
+  }));
+}
 route('POST', '/api/session/:id/move', handle(async (req, { id: sid }) => {
   assertExecutionAvailable(sid);
   const body = await readJson(req), node = executionNode(body.device);
@@ -470,9 +542,8 @@ route('POST', '/api/session/:id/move', handle(async (req, { id: sid }) => {
   if (!['codex','claude'].includes(store.getSession(sid)?.tool) && body.preserveHistory !== true) throw migrationError('Only Codex and Claude conversations can resume on this device; older tools may be explicitly preserved as history');
   await assertStoppedForMove(store.getSession(sid), { history: body.preserveHistory === true });
   await nodeRequest(node, '/api/execution/health');
-  const op = 'x_' + randomBytes(12).toString('hex'), at = Date.now();
-  store.db.prepare('INSERT INTO execution_operations VALUES(?,?,?,?,?,?,?,?,?)').run(op, sid, node.id, 'move', 'queued', JSON.stringify({ preserveHistory: body.preserveHistory === true,
-    rebuildDependencies: body.rebuildDependencies === true, retainHistoricalArtifacts: body.retainHistoricalArtifacts === true, coldBuildPaths }), null, at, at);
+  const op = reserveMove(sid,node.id,{ preserveHistory: body.preserveHistory === true,
+    rebuildDependencies: body.rebuildDependencies === true, retainHistoricalArtifacts: body.retainHistoricalArtifacts === true, coldBuildPaths });
   setImmediate(() => runOperation(op));
   return { operation: publicOperation(operation(op)) };
 }));

@@ -1,6 +1,8 @@
 # Local execution devices
 
-Operator contract (2026-11-01): one Supercalm UI controls coding sessions on bb1 and bb2.
+One SuperCalm controller routes sessions across paired execution devices.
+For project moves, use [Host Device Migration](host-device-migration.md) in project settings.
+Read the [Morph case study](morph-migration.md) before moving stateful services.
 Execution working sets are on the executing Mac's SSD: complete Git object database,
 worktree, dependencies, native conversation and SQLite. Spark is for cold archives/backups,
 not a build/checkout/history mount. Existing originals are not removed by device migration.
@@ -35,6 +37,20 @@ Retry launch reuses the same session, request and handoff; a previously captured
 Reports, live native histories and the worker database remain on that Mac; Spark backups and
 historical previews are independent of the launch path. For unconfigured projects, a first committed
 import transfers Git, not the source index, dirty files or a duplicate working-tree archive.
+
+## Project handoff
+
+The project panel uses the same durable operations as the individual session API.
+Its checks distinguish project ownership, a registered launch home, each session owner,
+the application store and the production authority. A successful transfer changes only
+that session's owner. Complete a separate destination review before selecting the new
+project owner. The original project path remains a routing identity. Use the worker's
+local paths for work and the reviewed release context for publishing.
+
+See [scope, evidence, restart and recovery](host-device-migration.md). The older
+operator driver `bin/move-execution-project.mjs` selects the project owner immediately
+after its own journal completes. It has separate flags for stopping active sessions
+and preserving missing histories. Never run it alongside the project panel.
 
 ## Paused-session handoff
 

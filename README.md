@@ -91,6 +91,14 @@ in the controller's private configuration to the exact permitted user. Public Fu
 callbacks cannot start setup. The controller-terminal `bin/deploy --pair-device ID SSH_HOST`
 and the optional **Already have a pairing code?** field remain available as a fallback.
 
+### Move a project
+
+Open **Projects → project settings → Host Device Migration** after **Acceptance**.
+Choose a paired device and run the read-only checks. Open flagged sessions to resolve
+blockers. A move preserves source files and leaves transferred sessions stopped.
+Verify the application and record the handoff before changing the project default.
+See the [host migration guide](docs/specs/host-device-migration.md) for scope and recovery.
+
 ### ChatGPT Desktop
 
 Choose **Connect ChatGPT Desktop** on first use, or **New session → Add agent → General**

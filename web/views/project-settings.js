@@ -2,7 +2,9 @@ import { api, escapeHtml as esc, fmtAgo } from '../common.js';
 import { groupedModelOptions } from '../model-select.js';
 import { documentLimit, launchLimit, launchDocument, projectDocument, projectGuidance } from '../project-guidance.js';
 
-const sections = ['Context', 'Directory', 'Development', 'Release', 'Acceptance'];
+import { hostMigration } from './host-migration.js';
+
+const sections = ['Context', 'Directory', 'Development', 'Release', 'Acceptance', 'Host Device Migration'];
 const guideKeys = ['context', 'practices', 'test', 'branch', 'acceptance', 'evidence'];
 const helperKeys = ['context_inject', 'context_model', 'isolation', 'wiki_mcp', 'auto_publish'];
 const releaseKeys = ['live_url', 'expect', 'source_dir', 'source_branch'];
@@ -48,7 +50,7 @@ function settingsMarkup(project, graph, options) {
           <label class="pj-field">Directory for launcher<input name="alternate_path" value="${esc(path)}"></label>
           <label class="pj-field">Run on<select name="launch_device" disabled><option value="">${esc(project.launch_node || project.execution_node || 'Default device')}</option></select></label>
         </div>
-        <div class="pj-setting"><small>${project.launch_node || project.execution_node ? 'Device set by project placement.' : 'Device preference applies to new sessions in this browser.'}</small>
+        <div class="pj-setting"><small data-placement>${project.launch_node || project.execution_node ? 'Device set by project placement.' : 'Device preference applies to new sessions in this browser.'}</small>
           <button data-pj-add>Use another directory</button></div>
         ${toggle('isolation', 'Multi-session isolation', 'Give each new session its own worktree and branch. Turning this off also disables autonomous deploy.')}
         <div class="pj-warn" data-pj-gap hidden></div>
@@ -91,6 +93,7 @@ function settingsMarkup(project, graph, options) {
         ${list('evidence', 'Evidence to request', ['Tests and screenshots', 'Test log', 'Before and after', 'Manual review'])}
         <div class="pj-related"><b>Task evidence</b><div data-pj-tasks>Loading open tasks…</div></div>
       </section>
+      <section hidden class="pj-migration"></section>
     </fieldset>
     <div class="pj-note" data-pj-excluded hidden>To share these defaults with agents, turn on “Include in new sessions” under Context.</div>
     <details class="pj-launch-preview"><summary>Launch preview</summary>
@@ -159,6 +162,14 @@ export async function projectSettings(host, project, graph) {
   let helpers = options.helpers;
   let disabledDoc = context?.enabled === 0;
 
+  const migration = hostMigration($('.pj-migration'), url, owner => {
+    project.execution_node = owner;
+    device.replaceChildren(new Option(owner, ''));
+    device.disabled = true;
+    $('[data-placement]').textContent = 'Device set by project placement.';
+    window.dispatchEvent(new Event('execution-devices-changed'));
+    refresh();
+  });
   tabs.forEach((tab, i) => {
     panels[i].id = tab.getAttribute('aria-controls');
     panels[i].setAttribute('role', 'tabpanel');
@@ -169,6 +180,9 @@ export async function projectSettings(host, project, graph) {
         other.setAttribute('aria-selected', i === j ? 'true' : 'false');
         panels[j].hidden = i !== j;
       });
+      const moving = panels[i].classList.contains('pj-migration');
+      host.classList.toggle('pj-migrating', moving);
+      migration(moving);
       showExclusion();
     };
     tab.onkeydown = e => {
@@ -261,6 +275,7 @@ export async function projectSettings(host, project, graph) {
   }
 
   $('.pj-form').oninput = e => {
+    if (e.target.closest('.pj-migration')) return;
     if (e.target.name === 'isolation' && !e.target.checked) field('auto_publish').checked = false;
     if (e.target.name === 'auto_publish' && e.target.checked) field('isolation').checked = true;
     refresh();

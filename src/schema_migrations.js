@@ -286,4 +286,15 @@ export const CORE_MIGRATIONS = [
       )`);
     },
   },
+  {
+    id: '0017_host_migration_reviews',
+    description: 'Keep project handoff evidence separate from production acceptance',
+    up(db) {
+      db.exec(`CREATE TABLE IF NOT EXISTS host_migration_reviews (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        device TEXT NOT NULL, scope TEXT NOT NULL, checked_at INTEGER NOT NULL,
+        evidence TEXT NOT NULL, PRIMARY KEY(project_id, device, scope)
+      )`);
+    },
+  },
 ];
