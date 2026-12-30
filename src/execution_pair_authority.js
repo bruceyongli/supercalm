@@ -31,11 +31,14 @@ async function clientProcess(socket) {
   if(!ps)throw denied();
   return {uid:+ps[1],exe:ps[2]};
 }
-async function networkIdentity() {
+function tailscaleJSON(args) {
   const bin=['/opt/homebrew/bin/tailscale','/usr/local/bin/tailscale','/Applications/Tailscale.app/Contents/MacOS/Tailscale'].find(existsSync);
   if(!bin)throw denied();
-  const read=args=>exec(bin,args,{timeout:3000,maxBuffer:2048*1024}).then(r=>JSON.parse(r.stdout));
-  const [state,serve]=await Promise.all([read(['status','--json']),read(['serve','status','--json'])]);
+  return exec(bin,args,{timeout:3000,maxBuffer:2048*1024}).then(r=>JSON.parse(r.stdout));
+}
+export const tailscaleStatus=()=>tailscaleJSON(['status','--json','--peers=false']);
+async function networkIdentity() {
+  const [state,serve]=await Promise.all([tailscaleJSON(['status','--json']),tailscaleJSON(['serve','status','--json'])]);
   return {state,serve};
 }
 export const authorizeDeviceSetup = (req, deps) => authorizeOperator(req, 'x-aios-pairing', deps);
@@ -75,7 +78,7 @@ async function authorizeOperator(req,header,{peer=clientProcess,network=networkI
     const self=!!(isIP(ip) && state.Self?.TailscaleIPs?.includes(ip));
     if((login && owner.includes('@') && login===owner) || (!login && self)){
       if(header!=='x-aios-screen')return;
-      if(isIP(ip))return {publisher:self,ip};
+      if(isIP(ip))return {publisher:self,ip,network:state};
     }
   } catch { /* do not expose identities, socket tables or local paths */ }
   throw denied();

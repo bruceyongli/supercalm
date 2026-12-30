@@ -57,6 +57,7 @@ const send=(action,user,fields={})=>fetch(base+'api/screen/share',{method:'POST'
 let browser;
 try{
   assert.equal((await send('status','')).status,403);
+  assert.equal((await send('mac','',{device:'local'})).status,403);
   assert.equal((await send('publish','viewer',{offer})).status,403);
   const early=send('view','early',{wait:true});
   await new Promise(resolve=>setTimeout(resolve,80));
@@ -77,6 +78,41 @@ try{
   assert.equal((await send('answer','viewer',{ticket,answer})).status,403);
   if(lan.length){
     browser=await chromium.launch();
+    const remote=await browser.newPage({viewport:{width:390,height:840}});
+    await remote.route('**/*',async route=>{
+      const req=route.request(),path=new URL(req.url()).pathname;
+      if(path==='/aios/api/screen/share'){
+        const {action,device}=req.postDataJSON();
+        assert.equal(action,'mac');
+        assert.equal(req.headers()['x-aios-screen'],'1');
+        return route.fulfill({json:{device,devices:['local','studio','offline','invalid'],
+          here:device==='studio',sharing:device==='offline'?'offline':'listening',
+          host:device==='invalid'?'else.other.ts.net':device+'.example.ts.net'}});
+      }
+      if(/^\/aios\/(?:screen-share|screen-protocol|direct-protocol)\.js$/.test(path))
+        return route.fulfill({contentType:'text/javascript',body:await readFile('web/'+path.split('/').pop())});
+      return route.fulfill({contentType:'text/html',body:`<div id="card"></div><script type="module">
+        import {mountMacAccess} from './screen-share.js';
+        mountMacAccess(document.querySelector('#card'),new AbortController().signal);
+      </script>`});
+    });
+    await remote.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>window.copied=text}}));
+    await remote.goto('https://controller.example.ts.net/aios/settings');
+    const open=remote.locator('[data-open-mac]'),select=remote.locator('select');
+    await open.waitFor();
+    assert.equal(await open.getAttribute('href'),'vnc://local.example.ts.net');
+    await remote.locator('[data-copy-host]').click();
+    assert.equal(await remote.evaluate(()=>window.copied),'local.example.ts.net');
+    await select.selectOption('studio');
+    await remote.locator('[data-hint]').filter({hasText:'This Mac is set up'}).waitFor();
+    assert(await open.isHidden());
+    await select.selectOption('offline');
+    await remote.locator('[data-service]').filter({hasText:'Offline'}).waitFor();
+    assert.equal(await open.getAttribute('href'),null);
+    await select.selectOption('invalid');
+    await remote.locator('[data-service]').filter({hasText:'Unavailable'}).waitFor();
+    assert(await open.isHidden());
+    await remote.close();
     const host=await browser.newPage({extraHTTPHeaders:{'x-fixture':'host'}});
     const viewer=await browser.newPage({extraHTTPHeaders:{'x-fixture':'viewer'}});
     const errors=[];
@@ -132,7 +168,7 @@ try{
     await viewer.bringToFront();
     await viewer.locator('video').waitFor({state:'hidden',timeout:18000});
     assert.equal(await viewer.locator('[role=status]').innerText(),'Screen sharing ended.');
-    assert.match(await viewer.locator('[data-guide]').innerText(),/View screen/);
+    assert.match(await viewer.locator('[data-guide]').innerText(),/Requires someone/);
     assert.equal(await viewer.evaluate(()=>peer.connectionState),'closed');
     await viewer.evaluate(()=>life.abort());
     assert(await viewer.locator('video').isHidden());

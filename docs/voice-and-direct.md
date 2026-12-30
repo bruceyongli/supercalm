@@ -11,9 +11,19 @@ Open SuperCalm through its private Tailscale HTTPS URL. Settings → Remote acce
 - The shared allowlist in web/direct-protocol.js covers the workspace feed, Story, terminal, message submission and receipts, and speech requests. The controller accepts no arbitrary fetch destinations, redirects or credentials. HTTP compression is decoded by the controller browser. Loss of an acknowledgement after submission is handled by the application receipt logic. The transport never retries a committed write over HTTPS.
 - The browser integration test in test/direct_peer_browser.test.js blocks client HTTP after connection, checks event delivery and binary transfer, drops an acknowledgement and closes the peer to verify recovery.
 
+## Remote desktop
+
+When you are away from a Mac, use the private Tailscale URL. Click the device beside a session title or choose the target under **Settings → Remote access → Remote desktop**. Supercalm checks Apple's Screen Sharing service on that Mac and matches its Tailscale identity with the controller's tailnet. It only offers an app link for a verified, listening Mac viewed from another device.
+
+- **On another Mac**, choose **Open Screen Sharing**. Sign in as a registered user in Apple's client. Finder → Go → Connect to Server also accepts the displayed `vnc://` address.
+- **On a phone, tablet or PC**, copy the hostname into a viewer that supports Apple Screen Sharing with Mac account authentication. Use TCP port 5900 if prompted. A viewer that supports only a legacy VNC password cannot sign in with a Mac account.
+- **On the target Mac**, one-time setup is in System Settings → General → Sharing → Screen Sharing. Restrict access to the accounts you use. You can close Supercalm once the service is enabled. The Mac needs to be powered on and reachable. A sleeping Mac or a FileVault startup screen can prevent a connection.
+
+The native viewer connects over Tailscale, subject to the tailnet access policy. The Mac authenticates the user and determines available controls. Supercalm never receives the password or screen. It does not change the Mac firewall, sharing permissions or listener interfaces. Screen Sharing may also listen on other networks. Never forward its port to the public internet.
+
 ## Private screen
 
-Use the private Tailscale URL on both devices. Select the device beside a session title or open **Settings → Remote access**. On the unlocked controller Mac, choose **Share this screen** in Chrome and approve a window or display in the system picker. Keep this panel open. Select **View screen** on your other device within ten minutes. If you start with the viewer, it waits up to two minutes for the Mac. An interrupted connection attempt releases its place after 25 seconds. Enabling macOS Screen Sharing alone does not create a Supercalm invitation. Stop from the sharing browser or leave the panel. A new share requires fresh local consent.
+Use the private Tailscale URL on both devices. Select the device beside a session title or open **Settings → Remote access**. On the unlocked controller Mac, choose **Share this screen** in Chrome and approve a window or display in the system picker. Keep this panel open. Select **Join shared screen** on your other device within ten minutes. If you start with the viewer, it waits up to two minutes for the Mac. An interrupted connection attempt releases its place after 25 seconds. Enabling macOS Screen Sharing alone does not create a Supercalm invitation. Stop from the sharing browser or leave the panel. A new share requires fresh local consent.
 
 Tailscale authenticates the operator and identifies the controller for the one-time WebRTC handshake. The controller holds one pending offer in memory, binds the answer to the claiming viewer and drops it after use or expiry. The peers exchange UDP network candidates, including controller LAN addresses for local connections. The same STUN service described above helps discover a route across networks. No screen video travels over the workspace API or through a relay. If direct UDP fails, sharing stops.
 

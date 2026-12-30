@@ -1,6 +1,7 @@
 import {networkInterfaces} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {authorizeScreen} from './execution_pair_authority.js';
+import {macDestination} from './mac_screen.js';
 import {screenDescription} from '../web/screen-protocol.js';
 
 function localAddresses(){
@@ -10,7 +11,7 @@ function localAddresses(){
 
 // A single short-lived rendezvous. Nothing is persisted. Neither media nor
 // browser capture permission ever passes through this controller.
-export function registerScreen({route,json,readBody,authorize=authorizeScreen,lan=localAddresses,ttl=600000}){
+export function registerScreen({route,json,readBody,authorize=authorizeScreen,lan=localAddresses,ttl=600000,destination=macDestination}){
   let pending,checking=0;
   const waiters=new Set();
   route('POST','/api/screen/share',async(req,res)=>{
@@ -25,6 +26,10 @@ export function registerScreen({route,json,readBody,authorize=authorizeScreen,la
     try {
       const body=JSON.parse((await readBody(req,32768)).toString('utf8'));
       if(res.destroyed)return;
+      if(body.action==='mac'){
+        try {return json(res,200,await destination(user,body.device));}
+        catch {return fail(503,'Cannot verify this Mac. Check the device and its Tailscale connection.');}
+      }
       if(body.action==='status')return json(res,200,{publisher:user.publisher,
         state:pending?.ticket?'joining':pending?'available':'idle'});
       if(body.action==='publish'){

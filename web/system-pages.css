@@ -346,3 +346,15 @@ dialog.device-screen #st-screen video {max-height:53dvh}
 button#s-badge {background:transparent; min-height:30px; padding:3px 5px; border:1px solid transparent; border-radius:7px; cursor:pointer}
 button#s-badge:is(:hover,:focus-visible) {background:var(--control);border-color:var(--stroke)}
 button#s-badge small span {text-decoration:underline dotted #687783;text-underline-offset:4px}
+.sys [data-mac-access] [data-on] {color:var(--mint)}
+.sys .mac-address {display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:14px 0}
+.sys .mac-address code {flex:1 1 165px; min-width:0; overflow-wrap:anywhere; color:var(--text); user-select:all; font-size:13px}
+.sys .mac-address a.dk-new {display:inline-flex; align-items:center; justify-content:center}
+.sys [data-mac-access] details {font-size:13px; color:var(--soft)}
+.sys [data-mac-access] summary {color:var(--text)}
+.sys [data-mac-access] details p {margin:8px 0; line-height:1.55}
+.sys [data-mac-access] + #st-screen {margin-top:12px}
+@container system (max-width:480px) {
+  .sys .mac-address a.dk-new {width:100%}
+  .sys [data-mac-access] .ob-row {gap:8px}
+}

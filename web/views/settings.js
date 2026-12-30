@@ -19,8 +19,10 @@ function settingsNavigation(page) {
     if(screen)return;
     const ctrl=screen=new AbortController();
     const card=page.querySelector('#st-screen');
-    import('../screen-share.js').then(({mountScreenShare})=>{
-      if(!ctrl.signal.aborted)mountScreenShare(card,ctrl.signal);
+    import('../screen-share.js').then(({mountScreenShare,mountMacAccess})=>{
+      if(ctrl.signal.aborted)return;
+      mountMacAccess(page.querySelector('[data-mac-access]'),ctrl.signal);
+      mountScreenShare(card,ctrl.signal);
     }).catch(()=>{if(!ctrl.signal.aborted)card.textContent='Screen sharing unavailable. Reload Settings.';});
   }
   const search = page.querySelector('[data-st-search]');
@@ -520,8 +522,9 @@ export function init(el) {
         <h2>Voice</h2>
         <div id="st-voicecard">loading…</div>
       </section>
-      <section class="st-sec" data-panel="Remote access" id="st-remote" data-st-remote data-search="网络 远程 屏幕共享 webrtc screen sharing direct connection tailscale phone url network expose">
+      <section class="st-sec" data-panel="Remote access" id="st-remote" data-st-remote data-search="网络 远程 屏幕共享 webrtc screen sharing remote desktop vnc unattended direct connection tailscale phone url network expose">
         <h2>Remote access</h2>
+        <div class="ob-card" data-mac-access>Mac remote desktop</div>
         <div class="ob-card">
           <div class="ob-row"><b>Workspace connection</b><span class="ob-ver" id="st-transport" role="status"></span>
             <button class="dk-reply-btn" id="st-reconnect" type="button">Retry direct</button></div>

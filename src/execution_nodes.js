@@ -37,6 +37,7 @@ import { artifactReference, canReference, linkedOutputs, normalizeSessionFileReq
 import { buildDependencyRebuildPolicy } from './execution_dependency_policy.js';
 import { parseExecutionPane } from './execution_pane.js';
 import { registerDesktop } from './desktop/routes.js';
+import { workerScreenInfo } from './mac_screen.js';
 import { registerLivePreview } from './live_preview_routes.js';
 import { controllerProjectId, rememberControllerProject, registerExecutionRelease, routeSelfRelease } from './execution_release.js';
 import { hostMigrations, inspectWorkerProject } from './host_migration.js';
@@ -438,6 +439,7 @@ route('POST', '/api/execution/devices/pair', handle(async req => {
   return result;
 }));
 route('GET','/api/execution/launch-home/:id',workerOnly((_req,{id},url)=>inspectLaunchHome(id,url.searchParams.get('commit'),url.searchParams.get('branch'))));
+route('GET','/api/execution/mac-screen',workerOnly(workerScreenInfo));
 route('POST','/api/project/:id/launch-home',handle(async(req,{id})=>{
   if (EXECUTION_NODE !== 'local') throw migrationError('Set launch placement on the controller');
   const project = store.getProject(id), {device,commit} = await readJson(req);

@@ -149,7 +149,11 @@ try {
   assert.equal(story.events?.filter(e=>e.agentChange).length,2,JSON.stringify(story).slice(0,900));
   for (const message of ['Original request','Child result','After return'])
     assert.equal(story.events.filter(e=>e.kind==='you' && (e.body||e.text)===message).length,1,JSON.stringify(story.events));
-  store.updateSession(sid,{status:'waiting'});
+  // The resumed pane is now monitored. Its first poll can still mark it
+  // working while a new handoff is starting. Let the real detector observe
+  // this turn and settle the prompt before asking for a fresh context.
+  store.updateSession(sid,{status:'working'});
+  await until(r=>r.status==='waiting');
   await post(change('codex'));
   await done();
   const refreshed=store.getSession(sid);
