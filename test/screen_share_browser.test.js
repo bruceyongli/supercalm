@@ -110,6 +110,8 @@ try{
     assert.equal(await host.evaluate(()=>picks),1);
     assert.equal(await viewer.evaluate(()=>peer.getReceivers().length),1);
     assert.equal(await viewer.evaluate(()=>peer.getReceivers()[0].track.kind),'video');
+    assert.match(await viewer.locator('[data-guide]').innerText(),/Disconnect/);
+    assert.match(await host.locator('[data-guide]').innerText(),/Leaving it stops/);
     assert.equal(await viewer.evaluate(()=>{
       const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
       ctx.drawImage(document.querySelector('video'),0,0);
@@ -119,6 +121,11 @@ try{
     await host.locator('[data-stop]').click();
     assert.equal(await host.evaluate(()=>stream.getTracks()[0].readyState),'ended');
     assert.equal(await host.evaluate(()=>peer.connectionState),'closed');
+    await viewer.bringToFront();
+    await viewer.locator('video').waitFor({state:'hidden',timeout:18000});
+    assert.equal(await viewer.locator('[role=status]').innerText(),'Screen sharing ended.');
+    assert.match(await viewer.locator('[data-guide]').innerText(),/View screen/);
+    assert.equal(await viewer.evaluate(()=>peer.connectionState),'closed');
     await viewer.evaluate(()=>life.abort());
     assert(await viewer.locator('video').isHidden());
     assert.deepEqual(errors,[]);

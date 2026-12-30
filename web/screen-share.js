@@ -24,9 +24,11 @@ export function mountScreenShare(card,lifetime){
     <video aria-label="Shared screen" playsinline autoplay muted controls hidden></video>`;
   const q=s=>card.querySelector(s);
   const status=q('[role=status]'),share=q('[data-share]'),view=q('[data-view]'),stop=q('[data-stop]'),video=q('video');
-  let active,local=false;
+  const guide=q('[data-guide]');
+  let active,local=false,instructions=guide.textContent;
   function idle(message) {
     status.textContent=message;
+    guide.textContent=instructions;
     share.hidden=!local;
     view.hidden=false;
     stop.hidden=true;
@@ -78,7 +80,7 @@ export function mountScreenShare(card,lifetime){
       let ready=false;
       pc.onconnectionstatechange=async()=>{
         if(cancel.aborted)return;
-        if(['closed','disconnected','failed'].includes(pc.connectionState))return end('Screen disconnected.');
+        if(['closed','disconnected','failed'].includes(pc.connectionState))return ready?end():connectTimeout();
         if(pc.connectionState!=='connected' || ready)return;
         ready=true;
         try {
@@ -98,9 +100,14 @@ export function mountScreenShare(card,lifetime){
           if(cancel.aborted)return;
           clearTimeout(deadline);
           deadline=setTimeout(()=>end('30 minutes elapsed. Start a new share to continue.'),1800000);
-          monitor=setInterval(()=>checkScreenPath(pc).catch(connectTimeout),3000);
+          // After a peer stops, the selected pair can disappear before
+          // connectionstatechange. Both events end an established share.
+          monitor=setInterval(()=>checkScreenPath(pc).catch(()=>end()),3000);
           card.dataset.live='';
           status.textContent=publishing?'Sharing with one viewer':'Live · View only';
+          guide.textContent=publishing?
+            'Keep this panel open. Leaving it stops sharing.':
+            'Disconnect to end screen sharing on both devices.';
         }catch {connectTimeout();}
       };
       if(publishing) {
@@ -127,7 +134,7 @@ export function mountScreenShare(card,lifetime){
     if(lifetime.aborted)return;
     local=publisher && window.top===window && !!navigator.mediaDevices?.getDisplayMedia;
     const mac=location.hostname.split('.')[0];
-    q('[data-guide]').textContent=local?
+    instructions=local?
       'Choose a window or display here. On your other device, open Remote access and select View screen within two minutes. Keep this panel open.':
       'On '+mac+', open this panel in Chrome and choose Share this screen. Then select View screen here within two minutes.';
     view.classList.toggle('dk-new',!local);
