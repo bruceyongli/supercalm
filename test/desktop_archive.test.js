@@ -118,6 +118,32 @@ try {
   assert.equal((await call('directory',{savedHandle:handle})).status,403);
   assert.equal(requests,calls,'no Mac request to restore history or saved files');
   allowed=remote=true;
+  // A pre-fix archive can contain a complete set of rows followed by loose
+  // column/header copies. Restore offline and then merge a clean live window.
+  const row=(tag,...values)=>({tag:'tr',children:values.map(value=>({tag,children:[value]}))});
+  const head=row('th','Mode','Description'),body=row('td','Quiet','No sound');
+  const clean={role:'assistant',text:'Mode\tDescription\nQuiet\tNo sound',format:[{tag:'table',children:[head,body]}]};
+  const mirrors=[head.children[0],body.children[0],head.children[1],body.children[1],...head.children];
+  const legacy={...clean,text:clean.text+'\nModeQuietDescriptionNo soundModeDescription',
+    format:[{tag:'table',children:[head,body,...mirrors]}]};
+  const db=new DatabaseSync(path);
+  const old=JSON.parse(db.prepare('SELECT snapshot FROM chats').get().snapshot);
+  Object.assign(old.turns.at(-1),legacy);
+  db.prepare('UPDATE chats SET snapshot=?').run(JSON.stringify(old));
+  db.close();
+  remote=false;
+  const repaired=(await open()).savedSession;
+  assert.deepEqual(repaired.messages.at(-1),clean);
+  assert.notEqual(repaired.archiveVersion,cached.archiveVersion);
+  assert.equal((await open()).savedSession.archiveVersion,repaired.archiveVersion);
+  assert.equal(requests,calls);
+  remote=true;
+  session={...session,revision:'fixed',messages:[user('New request'),clean]};
+  const restored=(await read()).session;
+  assert.equal(restored.messages.length,7);
+  assert.deepEqual(restored.files.map(f=>f.slot),slots);
+  session={...session,revision:'older-peer',messages:[user('New request'),legacy]};
+  assert.deepEqual((await read()).session.messages,restored.messages);
   await call('unlink');
   assert.equal((await open()).savedSession,undefined);
   assert.equal((await call('file',{savedFile:slots[0]})).status,404);

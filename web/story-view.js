@@ -1019,6 +1019,7 @@ function decorateMarkdown(row, text) {
     scroll.append(table);
     if (table.rows[0]?.cells.length !== 2 || table.rows.length > 21 || table.querySelector('a,code')) continue;
     const rows = Array.from(table.rows).slice(1);
+    if (rows.some(row => row.cells.length !== 2)) continue;
     const values = markdownChartValues(rows.map(r => r.cells[1].textContent));
     if (!values) continue;
     const suffix = rows[0].cells[1].textContent.trim().match(/[%a-z]+$/i)?.[0] || '';

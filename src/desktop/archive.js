@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { directory, issue } from './access.js';
 import { chatUrl } from './view.js';
+import { repairReplyTables } from './transcript.js';
 
 const equal=(a,b)=>a.role===b.role && a.text===b.text;
 function incoming(session) {
@@ -114,6 +115,22 @@ export function desktopArchive(file=join(directory,'history.db')) {
   const chunk=db.prepare('SELECT bytes FROM chunks WHERE content=? AND part=?');
   const valid=handle=>typeof handle==='string' && /^[a-f0-9]{32}$/.test(handle);
   const links=device=>rows.all(device).map(r=>JSON.parse(r.link));
+  // Upgrade an opened snapshot before matching it to a live window. A text
+  // mismatch here would append the same replies again and strand their files.
+  const repair=db.prepare('UPDATE chats SET snapshot=?,version=? WHERE device=? AND handle=? AND version=?');
+  function readChat(device,handle) {
+    const row=get.get(device,handle);
+    if(!row)return;
+    const snapshot=JSON.parse(row.snapshot);
+    let changed=false;
+    for(const turn of snapshot.turns)if(repairReplyTables(turn))changed=true;
+    if(changed) {
+      const version=randomUUID();
+      repair.run(JSON.stringify(snapshot),version,row.device,row.handle,row.version);
+      row.version=version;
+    }
+    return {...row,snapshot};
+  }
   function display(device,handle,s,version,live) {
     const saved=new Set(available.all(device,handle).map(f=>f.slot));
     const files=[],messages=s.turns.map(({role,text,format,files:group},message)=>{
@@ -131,10 +148,10 @@ export function desktopArchive(file=join(directory,'history.db')) {
   return {
     close:()=>db.close(),
     directory(device,handle) {
-      const row=valid(handle) && get.get(device,handle);
+      const row=valid(handle) && readChat(device,handle);
       const list=links(device);
       return {device,links:list,registered:list.length>0,
-        ...(row?{savedSession:display(device,handle,JSON.parse(row.snapshot),row.version)}:{})};
+        ...(row?{savedSession:display(device,handle,row.snapshot,row.version)}:{})};
     },
     project({device,handle,id,project},index) {
       const row=valid(handle) && projectLink.get(device,handle);
@@ -182,9 +199,11 @@ export function desktopArchive(file=join(directory,'history.db')) {
       if(!link)return result;
       const {handle}=link;
       if(revoked.has(device+':'+handle))throw issue('This session was removed.',404);
-      const row=get.get(device,handle);
+      const row=readChat(device,handle);
       const {id,title,project,observedAt,revision,status,config}=session;
-      const prior=row && JSON.parse(row.snapshot);
+      // A paired Mac may still be serving the previous decoder during rollout.
+      session.messages.forEach(repairReplyTables);
+      const prior=row?.snapshot;
       if(prior && prior.id!==id && !prior.id.startsWith('draft-'))throw issue('Session identity changed.');
       const same=prior?.revision===revision && prior?.id===id;
       const snapshot=same?{...prior}:{id,title,project,observedAt,revision,status,config,

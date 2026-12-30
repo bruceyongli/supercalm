@@ -455,6 +455,12 @@ body.session-page .cmd-item.sel { background: #32363c; }
 .desktop-session #composer-notice button { margin:0; }
 .desktop-session .dc-files { color:var(--dim); line-height:1.55; overflow-wrap:anywhere; }
 .desktop-session .dc-history .story-body { padding-top:10px; }
+.desktop-session .story-body.md table :is(th,td) {
+  font-family:inherit; word-break:normal; overflow-wrap:break-word;
+  min-width:7em; max-width:36em;
+}
+.desktop-session .story-table:not(:has(.story-chart)) :is(th,td):last-child { text-align:left; }
+.desktop-session .story-body.md table :is(th,td) > :last-child { margin-bottom:0; }
 .desktop-session .dc-history .story-body strong { font-size:inherit; color:var(--ink); }
 .desktop-session .dc-history .story-body pre { white-space:pre; }
 .desktop-session #s-settings, .desktop-session [data-options] { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }

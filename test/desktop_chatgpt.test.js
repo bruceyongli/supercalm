@@ -111,15 +111,29 @@ function shot() {
   const quote=add(thread,'Group',{AXRoleDescription:'blockquote'});text(group(quote,'Paragraph-abc'),'Check the result at 390 px before release.');
   const code=group(group(thread,'chatgpt-code-scrollport'),'font-mono whitespace-pre','AXCodeStyleGroup');
   text(code,'.toolbar {\n  display: flex;\n  gap: 12px;\n}');
-  const tbl=add(thread,'Table');for(const [a,b] of [['Screen','Status'],['Mobile','Ready'],['Desktop','Review']]){
-  const tr=add(tbl,'Row');text(add(tr,'Cell'),a);text(add(tr,'Cell'),b);}
+  const tbl=add(thread,'Table');
+  const matrix=[['Screen','Status'],['Mobile','Ready'],['Desktop','Review'],['Mobile','Ready']];
+  const cell=(parent,value,i)=>text(add(parent,'Cell',i?{}:{AXRoleDescription:'column header'}),value);
+  matrix.forEach((values,i)=>{
+    const tr=add(tbl,'Row');
+    values.forEach(value=>cell(tr,value,i));
+  });
+  // WebKit and Electron can expose the same cells again by column and by header.
+  for(const index of [0,1]){
+    const column=add(tbl,'Column');
+    matrix.forEach((values,i)=>cell(column,values[index],i));
+  }
+  const headers=add(tbl,'Group');
+  matrix[0].forEach(value=>cell(headers,value,0));
   const hidden=group(thread,'sr-only');
   text(hidden,'Hidden UI');
   const [question,answer]=decode({rows}).messages;
   assert.equal(question.text,'Can you summarize the design review?');
   assert(answer.text.includes('Keep the main navigation visible'));
   assert(answer.text.includes('  gap: 12px;'));
-  assert(answer.text.includes('Mobile\tReady'));
+  assert(answer.text.endsWith(matrix.map(row=>row.join('\t')).join('\n')));
+  assert.deepEqual(answer.format.at(-1).children.map(r=>[r.tag,r.children.length]),matrix.map(()=>['tr',2]));
+  assert.deepEqual(answer.format.at(-1).children[0].children.map(c=>c.tag),['th','th']);
   assert(!answer.text.includes('Hidden UI'));
   assert.deepEqual(answer.format.map(n=>n.tag),['h2','p','ul','blockquote','pre','table']);
   assert.equal(answer.format[1].children[1].tag,'strong');

@@ -16,8 +16,12 @@ try {
       messages:[{role:'user',text:'What changed?'},{role:'assistant',text:'<img src=x onerror=alert(1)> Summary'}],
       older:true,files:[{name:'Report.html',message:1,id:'download',downloadable:true},{name:'Report.html',message:1,id:'newer',downloadable:true}]};
     const handle='a'.repeat(32);
+    const row=(tag,...values)=>({tag:'tr',children:values.map(value=>({tag,children:[value]}))});
     session.messages[1].format=[{tag:'h2',children:['Summary']},
       {tag:'p',children:[{tag:'strong',children:['Keep this']},' paragraph']},
+      {tag:'table',children:[row('th','Finish','Visual effect'),row('td','Frosted','A light translucent background'),
+        row('td','Smoked','A darker background with less glare')]},
+      {tag:'table',children:[row('th','Plan','Cost'),row('td','Pending'),row('td','Standard','10')]},
       {tag:'script',children:['<img src=x onerror=alert(1)>']}];
     const data={device:'local',active:id,links:[{id,title,handle,seen:Date.now(),project:'Lab'}],projects:[{id:'lab',title:'Lab'}],chats:[],canStart:true};
     page.setDefaultTimeout(5000);
@@ -130,6 +134,16 @@ try {
     assert.equal(await q('#story-panel script').count(),0);
     assert.equal(await q('#story-panel .story-body h2').textContent(),'Summary');
     assert.equal(await q('#story-panel .story-body strong').textContent(),'Keep this');
+    const table=q('#story-panel .story-table table').first();
+    assert.equal(await table.locator('thead th').count(),2);
+    assert.equal(await table.locator('tbody tr').count(),2);
+    assert(await table.evaluate(el=>{
+      const [label,description]=el.rows[1].cells;
+      return label.offsetWidth>=80 && label.offsetHeight===description.offsetHeight &&
+        getComputedStyle(description).textAlign==='left' && el.offsetWidth===el.parentElement.clientWidth &&
+        !getComputedStyle(description).fontFamily.includes('monospace');
+    }),'two readable columns fill the table on both phone and desktop');
+    assert.equal(await q('#story-panel .story-table table').last().locator('tr').count(),3,'a partial row cannot break chart detection');
     assert.deepEqual(await q('.story-find option').allTextContents(),['All messages','My requests','ChatGPT']);
     assert.equal(await q('#story-panel [data-story-ev]').count(),2);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
@@ -164,6 +178,7 @@ try {
     await q('[data-scan]').click();
     await q('[data-results] article').first().waitFor();
     assert.equal(await q('[data-results] .story-body strong').textContent(),'Keep this');
+    assert.equal(await q('[data-results] table').first().locator('tbody td').count(),4);
     assert.match(await q('[data-summary]').textContent(),/2 file entries/);
     await q('[data-query]').fill('report.html');
     await q('[data-only-files]').check();
