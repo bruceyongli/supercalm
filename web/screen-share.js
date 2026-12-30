@@ -25,6 +25,7 @@ export function mountScreenShare(card,lifetime){
   const q=s=>card.querySelector(s);
   const status=q('[role=status]'),share=q('[data-share]'),view=q('[data-view]'),stop=q('[data-stop]'),video=q('video');
   const guide=q('[data-guide]');
+  const mac=location.hostname.split('.')[0];
   let active,local=false,instructions=guide.textContent;
   function idle(message) {
     status.textContent=message;
@@ -55,11 +56,12 @@ export function mountScreenShare(card,lifetime){
     stop.hidden=false;
     stop.textContent=publishing?'Stop sharing':'Disconnect';
     const end=message=>{if(!cancel.aborted)finish(message);};
-    let stream,pc,deadline,monitor;
+    let stream,pc,deadline,monitor,ticket;
     cancel.addEventListener('abort',()=>{
       clearTimeout(deadline);
       clearInterval(monitor);
       pc?.close();
+      if(ticket)void signal({action:'leave',ticket}).catch(()=>{});
       stream?.getTracks().forEach(track=>track.stop());
     },{once:true});
     try {
@@ -72,10 +74,25 @@ export function mountScreenShare(card,lifetime){
         track.onended=()=>end();
         track.contentHint='detail';
       }
+      let offer;
+      if(!publishing){
+        status.textContent='Waiting for '+mac+'…';
+        guide.textContent='In Supercalm on '+mac+', click Share this screen and approve the picker. macOS Screen Sharing alone cannot start this connection. Keep both panels open.';
+        stop.textContent='Cancel';
+        for(let n=0;n<6;n++){
+          const result=await signal({action:'view',wait:true},cancel);
+          if(result.waiting)continue;
+          ({offer,ticket}=result);
+          break;
+        }
+        cancel.throwIfAborted();
+        if(!offer)return end('No invitation received in two minutes. Check the Mac and try again.');
+        stop.textContent='Disconnect';
+      }
       status.textContent='Connecting…';
       pc=newPeer();
       const connectTimeout=()=>end('No direct UDP connection. Check both networks and try again.');
-      deadline=setTimeout(connectTimeout,publishing?140000:25000);
+      deadline=setTimeout(connectTimeout,publishing?620000:25000);
       const sender=publishing && pc.addTransceiver('video',{direction:'sendonly'}).sender;
       let ready=false;
       pc.onconnectionstatechange=async()=>{
@@ -114,6 +131,7 @@ export function mountScreenShare(card,lifetime){
         const offer=await gatherDescription(pc);
         cancel.throwIfAborted();
         status.textContent='Waiting for one viewer…';
+        guide.textContent='Keep this panel open. On your other device choose View screen within ten minutes.';
         const {answer}=await signal({action:'publish',offer},cancel);
         cancel.throwIfAborted();
         status.textContent='Verifying direct connection…';
@@ -121,23 +139,56 @@ export function mountScreenShare(card,lifetime){
         deadline=setTimeout(connectTimeout,20000);
         await pc.setRemoteDescription(screenDescription(answer,'answer'));
       } else {
-        const {offer,ticket}=await signal({action:'view'},cancel);
         await pc.setRemoteDescription(screenDescription(offer,'offer'));
         const answer=await gatherDescription(pc);
         await signal({action:'answer',answer,ticket},cancel);
+        ticket=null;
       }
     } catch(error) {
       end(error.name==='NotAllowedError'?'Sharing cancelled or screen recording permission denied.':error.message || 'Screen connection failed.');
     }
   }
-  signal({action:'status'},lifetime).then(({publisher})=>{
+  signal({action:'status'},lifetime).then(({publisher,state})=>{
     if(lifetime.aborted)return;
     local=publisher && window.top===window && !!navigator.mediaDevices?.getDisplayMedia;
-    const mac=location.hostname.split('.')[0];
     instructions=local?
-      'Choose a window or display here. On your other device, open Remote access and select View screen within two minutes. Keep this panel open.':
-      'On '+mac+', open this panel in Chrome and choose Share this screen. Then select View screen here within two minutes.';
+      'Approve a window or display here and keep this panel open. Select View screen on the other device within ten minutes.':
+      'Choose View screen here. On '+mac+', open Supercalm in Chrome and approve Share this screen. Leave both panels open.';
     view.classList.toggle('dk-new',!local);
-    idle(local?'Ready to share':'View only');
+    idle(state==='available'?'Invitation ready':state==='joining'?'Viewer connecting…':local?'Ready to share':'View only');
   }).catch(error=>{if(!lifetime.aborted)status.textContent=error.message;});
+}
+
+// Keep the current session mounted, including private drafts and its scroll position.
+export function openDevicePanel(shell,device,lifetime,desktop){
+  if(lifetime.aborted || shell.querySelector('.device-screen'))return;
+  const dialog=document.createElement('dialog');
+  dialog.className='device-screen sys';
+  dialog.setAttribute('aria-label','Device connection');
+  dialog.innerHTML=`<div class="sys-line"><strong></strong><button type="button" data-close>Close</button></div>
+    <div class="ob-row" data-chat hidden><span role="status" class="ob-ver"></span>
+      <button type="button" data-connect>Reconnect ChatGPT</button></div>
+    <div class="ob-card" id="st-screen"></div>`;
+  const ctrl=new AbortController(),q=s=>dialog.querySelector(s);
+  const close=()=>{ctrl.abort();dialog.remove();lifetime.removeEventListener('abort',close);};
+  q('strong').textContent=device+' · Device';
+  q('[data-close]').onclick=()=>dialog.close();
+  dialog.onclose=close;
+  lifetime.addEventListener('abort',close,{once:true});
+  shell.append(dialog);
+  if(desktop){
+    q('[data-chat]').hidden=false;
+    q('[role=status]').textContent='ChatGPT · '+desktop.state();
+    q('[data-connect]').onclick=async e=>{
+      e.currentTarget.disabled=true;
+      q('[role=status]').textContent='Connecting…';
+      await desktop.connect();
+      q('[role=status]').textContent='ChatGPT · '+desktop.state();
+      q('[data-connect]').disabled=false;
+    };
+  }
+  const mac=location.hostname.split('.')[0];
+  if(device==='local' || device.toLowerCase()===mac.toLowerCase())mountScreenShare(q('#st-screen'),ctrl.signal);
+  else q('#st-screen').textContent='Private screen sharing is available on the controller ('+mac+') only.';
+  dialog.showModal();
 }

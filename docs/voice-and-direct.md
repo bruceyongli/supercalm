@@ -13,7 +13,7 @@ Open SuperCalm through its private Tailscale HTTPS URL. Settings → Remote acce
 
 ## Private screen
 
-Open **Settings → Remote access** through the private Tailscale URL on both devices. On the unlocked controller Mac, choose **Share this screen** in Chrome and approve a window or display in the system picker. Keep this panel open. Within two minutes, select **View screen** on your other device. Stop from the sharing browser or leave the panel. A new share requires fresh local consent.
+Use the private Tailscale URL on both devices. Select the device beside a session title or open **Settings → Remote access**. On the unlocked controller Mac, choose **Share this screen** in Chrome and approve a window or display in the system picker. Keep this panel open. Select **View screen** on your other device within ten minutes. If you start with the viewer, it waits up to two minutes for the Mac. An interrupted connection attempt releases its place after 25 seconds. Enabling macOS Screen Sharing alone does not create a Supercalm invitation. Stop from the sharing browser or leave the panel. A new share requires fresh local consent.
 
 Tailscale authenticates the operator and identifies the controller for the one-time WebRTC handshake. The controller holds one pending offer in memory, binds the answer to the claiming viewer and drops it after use or expiry. The peers exchange UDP network candidates, including controller LAN addresses for local connections. The same STUN service described above helps discover a route across networks. No screen video travels over the workspace API or through a relay. If direct UDP fails, sharing stops.
 

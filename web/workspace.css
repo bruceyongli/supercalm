@@ -485,3 +485,5 @@ body.session-page .cmd-item.sel { background: #32363c; }
 .desktop-session .dc-folder label,.desktop-session .dc-folder [data-pager] { display:flex; align-items:center; gap:6px; margin:8px 0; color:var(--dim); font-size:12px; }
 .desktop-session .dc-folder [data-pager] { justify-content:space-between; }
 .desktop-session .dc-folder input[type=checkbox] { width:16px; height:16px; margin:0; }
+#attachments .dc-attachment-note {flex-basis:100%;color:var(--muted);font:12px/1.4 var(--ui)}
+#attachments .attachment-chip button {padding:0 6px; border:none; background:transparent; font-size:16px; color:var(--muted)}

@@ -1,10 +1,9 @@
-// Project folders are shared sources. No file moves, uploads, shell commands
-// or access to ChatGPT's private application data.
+// Reads use a verified project index. Writes only create fresh upload folders.
 import { constants } from 'node:fs';
-import { lstat, open, opendir, realpath } from 'node:fs/promises';
+import { lstat, open, opendir, realpath, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { issue } from './access.js';
+import { issue, directory } from './access.js';
 import { key } from './view.js';
 
 const safe=name=>typeof name==='string' && /^[^. /\\:\x00-\x1f][^/\\:\x00-\x1f]*$/u.test(name) &&
@@ -15,6 +14,41 @@ const owned=s=>s.uid===process.getuid() && !s.isSymbolicLink();
 async function checkFolder(path) {
   const s=await lstat(path);
   if(!s.isDirectory() || !owned(s) || await realpath(path)!==path)throw issue('Use a regular project folder on this Mac.');
+}
+export function uploadBytes({name,data}) {
+  if(!safe(name) || /[\u2028\u2029\u202a-\u202e]/u.test(name) || typeof data!=='string' ||
+      !data.length || data.length>13981016)throw issue('Choose a regular file up to 10 MB.',400);
+  const bytes=Buffer.from(data,'base64');
+  if(bytes.length>10*1024**2 || bytes.toString('base64')!==data)throw issue('Invalid attachment.',400);
+  return bytes;
+}
+
+// Only the execution Mac chooses the destination. Never follow a caller path,
+// replace a project file, or write a project supplied by the browser.
+export async function uploadFile(body,links,base=join(homedir(),'Documents','ChatGPT'),local=directory) {
+  const link=links?.find(l=>l.id===body.id && l.handle===body.handle && l.handle && l.seen && !l.parked);
+  if(!link)throw issue('Reconnect this conversation before attaching files.',403);
+  const bytes=uploadBytes(body);
+  let root=local;
+  try {
+    if(safe(link.project)){
+      const project=join(base,link.project.normalize('NFC'));
+      try {await checkFolder(project);root=project;}
+      catch(e){if(e.code!=='ENOENT')throw e;}
+    }
+    await checkFolder(root);
+    const uploads=join(root,'Supercalm uploads');
+    await mkdir(uploads,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
+    await checkFolder(uploads);
+    const folder=await mkdtemp(join(uploads,'file-'));
+    await checkFolder(folder);
+    const path=join(folder,body.name);
+    await writeFile(path,bytes,{flag:'wx',mode:0o600});
+    return {upload:{path,name:body.name,size:bytes.length}};
+  } catch(e) {
+    if(e.code==='desktop-chatgpt')throw e;
+    throw issue('Cannot save this attachment. Check folder access and free space on the Mac.');
+  }
 }
 function entry(project,path,s) {
   if(!owned(s) || !s.isFile() || s.nlink!==1)return;

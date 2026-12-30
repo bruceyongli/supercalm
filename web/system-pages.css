@@ -337,3 +337,12 @@ body:not(.session-page) #shell > #view.dk-view {
   --st-text:var(--text);--st-dim:var(--soft);--st-rule:var(--stroke);--st-active:var(--mint);
   --st-green:var(--mint);--st-surface:var(--surface);font-family:var(--sys-ui)
 }
+dialog.sys.device-screen {padding:18px; width:min(760px,94vw); max-height:90dvh; background:var(--paper); border:1px solid var(--stroke); border-radius:15px; margin:auto; color-scheme:dark}
+dialog.device-screen::backdrop {background:#000a}
+dialog.device-screen .sys-line {margin-bottom:10px}
+dialog.device-screen .ob-row[hidden],dialog.device-screen button[hidden] {display:none}
+dialog.device-screen #st-screen {margin:0}
+dialog.device-screen #st-screen video {max-height:53dvh}
+button#s-badge {background:transparent; min-height:30px; padding:3px 5px; border:1px solid transparent; border-radius:7px; cursor:pointer}
+button#s-badge:is(:hover,:focus-visible) {background:var(--control);border-color:var(--stroke)}
+button#s-badge small span {text-decoration:underline dotted #687783;text-underline-offset:4px}

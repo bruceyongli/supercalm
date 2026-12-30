@@ -89,7 +89,14 @@ try {
         if(params.action==='configure'){
           session.config.model=params.value;session.revision='b';
         }
+        if(params.action==='upload'){
+          assert.equal(params.name,'Notes.txt');
+          assert.equal(Buffer.from(params.data,'base64').toString(),'example');
+          return route.fulfill({json:{device:'local',upload:{path:'/project/Notes.txt'}}});
+        }
         if(params.action==='reply'){
+          assert.equal(params.text,'Keep me\nFiles on this Mac:\n/project/Notes.txt');
+          session.files.push({name:'Notes.txt',message:session.messages.length,id:'up',slot:'upload',local:true,saved:true});
           assert.equal(params.revision,'b');assert.equal(params.id,id);
           session.messages.push({role:'user',text:params.text});session.revision='c';
           session.canReply=false;session.canStop=true;session.status='working';
@@ -198,11 +205,25 @@ try {
     const downloaded=page.waitForEvent('download');await q('[data-files] [data-file=newer]').click();
     assert.equal((await downloaded).suggestedFilename(),'Report.html');
     await q('[data-mode=story]').click();
+    await q('#s-badge').click();
+    await q('.device-screen [data-connect]').click();
+    await q('.device-screen [data-chat]').filter({hasText:'Ready'}).waitFor();
+    await q('.device-screen [data-close]').click();
+    await q('#attach-desktop').click();
+    const picker=page.waitForEvent('filechooser');
+    await q('[data-choose-files]').click();
+    await (await picker).setFiles({name:'Notes.txt',mimeType:'text/plain',buffer:Buffer.from('example')});
+    await q('#attachments .attachment-chip').waitFor();
+    assert(!calls.some(p=>p.action==='upload'));
+    await q('#send:enabled').waitFor();
     await q('#reply').fill('Keep me');
     await tool('[data-refresh]');
     await q('#send:enabled').waitFor();
     assert.equal(await q('#reply').inputValue(),'Keep me');
     await q('#send').click();await q('[data-cancel]:visible').waitFor();
+    assert.equal(calls.filter(p=>p.action==='upload').length,1);
+    await q('#story-panel [data-saved-file=upload]').waitFor();
+    assert(await q('#attachments').isHidden());
     assert.match(await q('[data-health]').textContent(),/Generating/);
     await q('[data-cancel]').click();await q('[data-cancel]').waitFor({state:'hidden'});
     assert.match(await q('[data-health]').textContent(),/Ready/);

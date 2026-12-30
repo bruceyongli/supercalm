@@ -11,6 +11,7 @@ import {navigate} from './navigation.js';
 import {glyph} from './workspace-ui.js';
 import {mountProjectFolder} from './desktop-folder.js';
 import {renderDesktopText} from './desktop-format.js';
+import {desktopAttachments} from './desktop-attachments.js';
 
 export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,closeActions}) {
   const q=s=>shell.querySelector(s);
@@ -33,7 +34,8 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     current.status==='ready'?'Ready':'Status unavailable';
   const time=value=>new Date(value).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 
-  for(const node of shell.querySelectorAll('#term,[data-mode=terminal],#workspace-split,#term-keys,#term-draft,.session-tools,#session-voice,.session-cleanup-row,[data-session-resources],[data-session-tools],[data-session-project],[data-choose-files]'))node.hidden=true;
+  const attachments=desktopAttachments(shell,signal,call,controls);
+  for(const node of shell.querySelectorAll('#term,[data-mode=terminal],#workspace-split,#term-keys,#term-draft,.session-tools,#session-voice,.session-cleanup-row,[data-session-resources],[data-session-tools],[data-session-project]'))node.hidden=true;
   q('#s-badge').innerHTML=`<small><i role="img" aria-label="ChatGPT">${chatgptMark}</i><span>${esc(device)}</span></small>`;
   panel.dataset.agent='ChatGPT';
   const fileTab=q('[data-mode=files]');
@@ -88,7 +90,9 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   }
   function controls() {
     const paused=!!link?.parked;
-    send.disabled=!idle() || !current.canReply || !input.value.trim() || !!menu;
+    send.disabled=!idle() || !current.canReply || (!input.value.trim() && !attachments.count) || !!menu;
+    q('#file-input').disabled=q('[data-choose-files]').disabled=busy || paused;
+    for(const b of q('#attachments').querySelectorAll('button'))b.disabled=busy;
     input.disabled=!link || paused;
     park.hidden=!link || paused;
     resume.hidden=!paused;
@@ -182,7 +186,7 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   function fileButton(f) {
     const same=current.files.filter(item=>item.name===f.name);
     const name=esc(f.name)+(same.length>1?' · '+(same.indexOf(f)+1)+' of '+same.length:'');
-    if(f.saved)return `<button type="button" data-file="${esc(f.id)}" data-saved-file="${esc(f.slot)}">${glyph('download')}${name} · Saved</button>`;
+    if(f.saved)return `<button type="button" data-file="${esc(f.id)}" data-saved-file="${esc(f.slot)}">${glyph('download')}${name} · ${f.local?'Attached':'Saved'}</button>`;
     return f.downloadable?`<button type="button" data-file="${esc(f.id)}">${glyph('download')}${name}${f.slot?' · On Mac':''}</button>`:`<span>${glyph('file')}${name}${f.slot?' · Listed only':''}</span>`;
   }
   function show(data,{fromArchive=false,redraw=false,toLatest=false}={}) {
@@ -398,19 +402,31 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     sendInput(){
       if(send.disabled || !idle() || menu || !current.canReply)return;
       const draft=input.value,quote=composer.quote.get();
-      const text=composer.quote.format(draft);
+      const message=composer.quote.format(draft);
       void perform(async()=>{
-        const result=await command('reply',{text});
-        show(result);
+        const text=await attachments.prepare(message);
+        const before=current;
+        try {
+          show(await command('reply',{text}));
+        } catch(e) {
+          if(!alive() || !/Delivery unconfirmed/.test(e.message))throw e;
+          // A slow Mac may have delivered the turn after the bridge timed
+          // out. Reconcile against the saved transcript. Never replay Send.
+          await read();
+          const tail=current.messages.slice(before.messages.length);
+          if(away || !before.archiveVersion || current.id!==before.id ||
+             current.turnBase!==before.turnBase || tail[0]?.role!=='user' ||
+             tail[0].text.trim()!==text.trim())throw e;
+        }
+        attachments.reset();
         if(input.value===draft && composer.quote.get()===quote) {
-          composer.pushHistory(text);
+          if(message.trim())composer.pushHistory(message);
           composer.quote.set(null);
           composer.setComposer('');
         }
       });
     },
   });
-  for(const b of shell.querySelectorAll('.attach-btn'))b.setAttribute('aria-label','Insert a task template');
   for(const b of shell.querySelectorAll('[data-refresh]'))b.onclick=()=>perform(()=>refresh({wake:true}));
   for(const b of shell.querySelectorAll('[data-setup]'))b.onclick=()=>openDesktopSetup({device,signal,
     onDone:()=>perform(()=>refresh()),onClose:()=>perform(()=>refresh())});
@@ -562,6 +578,11 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   },{signal});
   void perform(()=>refresh({wake:!document.hidden}));
   return {
+    state,
+    connect:()=>perform(async()=>{
+      await refresh({wake:true});
+      if(away && !stale && !locked && !link?.parked)show(await call('open'));
+    }),
     closeSettings:()=>composer.setComposerSettingsOpen(false),
     async rename(title) {
       if(busy || !link || menu)throw Error('Wait for the current action to finish.');

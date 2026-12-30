@@ -33,7 +33,7 @@ export const SESSION_MARKUP = `<div class="session-shell" id="session-shell">
         </button>
         <div class="brand"><a href=".">←</a></div>
         <span class="title" id="s-title"></span>
-        <span id="s-badge"></span>
+        <button type="button" id="s-badge" aria-haspopup="dialog" title="Device connection and private screen"></button>
         <div id="terminal-find" role="search" hidden>
           <input type="search" aria-label="Find in Terminal" placeholder="Find in Terminal">
           <output></output>
@@ -361,6 +361,12 @@ const TITLE_ICON_CANCEL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="
 let titleEditing = false;
 let titleBusy = false;
 bindSessionDetails();
+$('#s-badge').onclick=async()=>{
+  const device=desktopMac || $('#s-badge').dataset.device;
+  if(!device)return;
+  const {openDevicePanel}=await import('./screen-share.js');
+  openDevicePanel(shell,device,_sig,desktopMac?desktop:null);
+};
 if (desktopMac) {
   // Share the normal header, actions, title editing, Story, files and composer.
   // A Mac conversation has no local process, terminal, worktree or CLI event stream.
@@ -2314,6 +2320,7 @@ function applySessionInfo(s) {
   const provider = merged.toolLabel || merged.tool || 'Agent';
   const device = merged.execution_node && merged.execution_node !== 'local' ? merged.execution_node : 'Local';
   $('#story-panel').dataset.agent = provider;
+  $('#s-badge').dataset.device=merged.execution_node || 'local';
   $('#s-badge').innerHTML = `<small title="${escapeHtml(provider)} · Execution device · ${escapeHtml(device)}">${glyph('device')}<span>${escapeHtml(device)}</span></small>`;
   renderHeaderTitle(merged);
   peerReview.hidden = !(merged.project_id || merged.project?.id) || !['claude', 'codex'].includes(merged.tool);

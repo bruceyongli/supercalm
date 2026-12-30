@@ -220,6 +220,7 @@ const run=async req=>{
   else if(label==='Send'){
     assert(state.draft);
     state.turns.push(['user',state.draft]);
+    if(state.slide)state.turns.shift();
     state.draft='';state.working=true;state.fresh=false;
   } else if(label==='Stop generating')state.working=false;
   else assert.equal(label,'Download file');
@@ -385,6 +386,20 @@ await assert.rejects(call('reply',request),/Already attempted/);
 assert.equal(events.filter(n=>n==='Send').length,1);
 const stopped=await call('stop',{revision:sent.session.revision});
 assert.equal(stopped.session.status,'ready');
+// The Mac keeps the last three prompts visible as it streams the fourth.
+state.turns.push(['user','Third']);
+const three=await call('read');
+state.slide=true;
+const fourth=await call('reply',{revision:three.session.revision,text:'Fourth'});
+assert.equal(fourth.session.messages.at(-1).text,'Fourth');
+assert.equal(fourth.session.status,'working');
+assert.equal(events.filter(n=>n==='Send').length,2);
+await call('stop',{revision:fourth.session.revision});
+state.slide=false;
+state.turns=[['user','Third'],['user','Fourth'],['user','Fifth']];
+assert.equal((await call('read')).session.canReply,true);
+state.turns=[['user','Unrelated'],['user','Fifth'],['user','Sixth']];
+assert.equal((await call('read')).away,true);
 const projectId=(await call('list')).projects[0].id;
 const previous=await call('new',{project:projectId});
 const draft=await call('new',{project:projectId});
@@ -408,7 +423,7 @@ await call('unlink',{id:old.id,handle:old.handle});
 await assert.rejects(call('open',{id:old.id,handle:old.handle}),/changed/);
 assert.equal((await call('unlink',{handle})).links.length,1);
 await assert.rejects(call('open',{handle}),/changed/);
-assert.equal(events.filter(n=>n==='Send').length,2);
+assert.equal(events.filter(n=>n==='Send').length,3);
 assert(!events.includes('Delete') && !events.includes('Share'));
 db.close();
 

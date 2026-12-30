@@ -58,9 +58,16 @@ let browser;
 try{
   assert.equal((await send('status','')).status,403);
   assert.equal((await send('publish','viewer',{offer})).status,403);
+  const early=send('view','early',{wait:true});
+  await new Promise(resolve=>setTimeout(resolve,80));
   const waiting=new Promise(r=>published=r);
   const publication=send('publish','host',{offer});
   await waiting;
+  const initial=await (await early).json();
+  assert(initial.ticket);
+  assert.equal((await send('leave','other',{ticket:initial.ticket})).status,400);
+  assert.equal((await send('status','viewer').then(r=>r.json())).state,'joining');
+  assert.equal((await send('leave','early',{ticket:initial.ticket})).status,200);
   const {ticket}=await (await send('view','viewer')).json();
   assert(ticket);
   assert.equal((await send('view','second')).status,409);
@@ -96,9 +103,10 @@ try{
     assert(!await viewer.locator('[data-share]').isVisible());
     assert.equal(await host.evaluate(()=>picks),0);
     const ready=new Promise(r=>published=r);
+    await viewer.locator('[data-view]').click();
+    await viewer.locator('[role=status]').filter({hasText:'Waiting for'}).waitFor();
     await host.locator('[data-share]').click();
     await Promise.race([ready,new Promise((_,reject)=>setTimeout(()=>reject(Error('Missing local offer')),8000).unref())]);
-    await viewer.locator('[data-view]').click();
     try {
       await viewer.waitForFunction(()=>document.querySelector('video').videoWidth===640,null,{timeout:15000});
       await host.locator('[data-live]').waitFor();

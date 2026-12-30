@@ -89,6 +89,9 @@ export function desktopArchive(file=join(directory,'history.db')) {
     CREATE TABLE IF NOT EXISTS chunks(
       content TEXT NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL,
       PRIMARY KEY(content,part)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS local_uploads(
+      content TEXT PRIMARY KEY REFERENCES attachments(content) ON DELETE CASCADE,
+      path TEXT NOT NULL);
     CREATE TRIGGER IF NOT EXISTS clean_attachment AFTER DELETE ON attachments
       BEGIN DELETE FROM chunks WHERE content=old.content; END;
     DELETE FROM chunks WHERE content NOT IN (SELECT content FROM attachments);`);
@@ -109,6 +112,8 @@ export function desktopArchive(file=join(directory,'history.db')) {
   const folder=db.prepare('SELECT catalog FROM project_folders WHERE device=? AND project=?');
   const saveFolder=db.prepare('INSERT OR REPLACE INTO project_folders VALUES(?,?,?)');
   const available=db.prepare('SELECT slot FROM attachments WHERE device=? AND handle=?');
+  const uploads=db.prepare(`SELECT path,name,slot FROM attachments JOIN local_uploads USING(content)
+    WHERE device=? AND handle=?`);
   const find=db.prepare(`SELECT a.* FROM attachments a JOIN chats c USING(device,handle)
     WHERE device=? AND handle=? AND chat=? AND slot=?`);
   const add=db.prepare('INSERT INTO chunks VALUES(?,?,?)');
@@ -133,10 +138,17 @@ export function desktopArchive(file=join(directory,'history.db')) {
   }
   function display(device,handle,s,version,live) {
     const saved=new Set(available.all(device,handle).map(f=>f.slot));
+    const local=new Map(uploads.all(device,handle).map(f=>[f.path,f]));
     const files=[],messages=s.turns.map(({role,text,format,files:group},message)=>{
       const active=message>=s.start && message<s.start+s.length;
       for(const f of group)files.push({...f,message,saved:saved.has(f.slot),
         downloadable:active && !!f.downloadable});
+      // Only resolve a path already uploaded to this exact managed session.
+      // A transcript string is never permission to open a file on the Mac.
+      if(role==='user' && local.size)for(const path of new Set(text.split('\n'))){
+        const item=local.get(path.trim());
+        if(item)files.push({...item,id:item.slot,message,saved:true,preview:true,local:true});
+      }
       return {role,text,format};
     });
     const {id,title,project,observedAt,revision,config}=s;
@@ -258,6 +270,7 @@ export function desktopArchive(file=join(directory,'history.db')) {
         db.exec('BEGIN IMMEDIATE');
         try {
           db.prepare('INSERT INTO attachments VALUES(?,?,?,?,?,?)').run(device,handle,target.slot,name,size,content);
+          if(target.localPath)db.prepare('INSERT INTO local_uploads VALUES(?,?)').run(content,target.localPath);
           db.prepare('UPDATE chats SET version=? WHERE device=? AND handle=?').run(randomUUID(),device,handle);
           db.exec('COMMIT');
         } catch(error){ db.exec('ROLLBACK');throw error; }

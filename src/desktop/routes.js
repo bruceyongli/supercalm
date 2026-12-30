@@ -7,6 +7,8 @@ import { executionNode, nodeResponse } from '../execution_transport.js';
 import { EXECUTION_NODE } from '../execution_identity.js';
 import { fileDisposition } from '../util.js';
 import { issue } from './access.js';
+import { uploadBytes } from './project-folder.js';
+import { randomUUID } from 'node:crypto';
 import { chatGPT } from './sessions.js';
 
 const path = '/api/desktop/chatgpt';
@@ -53,7 +55,11 @@ export function registerDesktop({route, json, readBody, workerAuthorized, author
         finally { checking--; }
       } else if (!await workerAuthorized(req)) throw issue('Controller authentication required.',403);
       let body;
-      try { body = JSON.parse((await readBody(req,100000)).toString('utf8')); } catch {}
+      try {
+        const raw=await readBody(req,14100000);
+        body=JSON.parse(raw.toString('utf8'));
+        if(raw.length>100000 && body?.action!=='upload')body=null;
+      } catch {}
       if (!body || typeof body.device!=='string' || !/^[a-z][\w-]{0,39}$/.test(body.device)) throw issue('Choose a device.',400);
       if (res.destroyed) return;
       const {device,action}=body;
@@ -63,6 +69,12 @@ export function registerDesktop({route, json, readBody, workerAuthorized, author
       if(node==='local')archive??=desktopArchive();
       const store=node==='local'?archive:null;
       res.setHeader?.('cache-control','private, no-store');
+      let upload;
+      if(action==='upload' && store){
+        const link=store.directory(device).links.find(l=>l.id===body.id && l.handle===body.handle && !l.parked);
+        if(!link)throw issue('Reconnect this conversation before attaching files.',403);
+        upload=uploadBytes(body);
+      }
       if(action==='directory' && store && (body.savedHandle || body.savedOnly)){
         const saved=store.directory(device,body.savedHandle);
         if(saved.savedSession || body.savedOnly)return json(res,200,saved);
@@ -96,7 +108,15 @@ export function registerDesktop({route, json, readBody, workerAuthorized, author
         return pipeline(stream,res);
       };
       if(body.ifRevision && store && !store.current(body))delete body.ifRevision;
-      const send=result=>{
+      const send=async result=>{
+        if(upload){
+          const item=result.upload;
+          if(item?.size!==upload.length || item.name!==body.name || typeof item.path!=='string' ||
+            !item.path.startsWith('/') || !item.path.endsWith('/'+item.name) || /[\x00-\x1f]/.test(item.path))
+            throw issue('Cannot verify the attachment on this Mac.');
+          await store.saveFile(body,{slot:randomUUID(),name:item.name,localPath:item.path},item.name,item.size,[upload]);
+          return json(res,200,{device,upload:item});
+        }
         if(store && result.projectIndex && action==='projectFiles'){
           store.project(body,result.projectIndex);
           return json(res,200,{device,projectIndex:projectPage(result.projectIndex,body)});
@@ -116,13 +136,13 @@ export function registerDesktop({route, json, readBody, workerAuthorized, author
           return await download(name,size,response.body);
         }
         const result=await response.json();
-        if (response.ok && result.device===body.device) return send(result);
+        if (response.ok && result.device===body.device) return await send(result);
         if (!response.ok && result.code==='desktop-chatgpt') throw issue(result.error,response.status);
         throw issue('Check the desktop integration and version on this device.',503);
       }
       const result=await local(body);
       if(result.bytes)return await download(result.name,result.bytes.length,[result.bytes]);
-      return send(result);
+      return await send(result);
     } catch (e) {
       if (res.headersSent) return res.destroy();
       const known = e.code==='desktop-chatgpt';

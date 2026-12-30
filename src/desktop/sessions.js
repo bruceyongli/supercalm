@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { withFileLease } from '../archive_lock.js';
 import { issue, native, setup, directory, collectDownload, copiedChatLink } from './access.js';
-import { projectFolder } from './project-folder.js';
+import { projectFolder, uploadFile } from './project-folder.js';
 import { chatId, chatUrl, decode, key } from './view.js';
 import { watchDesktopWork } from './activity.js';
 
@@ -111,7 +111,7 @@ const invalid = () => issue('Choose a conversation or paste its https://chatgpt.
 const changed = () => issue('This conversation changed. Refresh to check it before continuing.');
 const unconfirmed = () => issue('Delivery unconfirmed. Check the conversation and draft on the Mac before sending again.');
 const writable = new Set(['open','new','reply','stop','options','configure','file','dismiss','older','latest','recheck']);
-const actions = new Set([...writable,'health','setup','list','link','unlink','read','directory','register','import','rename','park','resume']);
+const actions = new Set([...writable,'health','setup','list','link','unlink','read','directory','register','import','rename','park','resume','upload']);
 const metadata = ({id,title,project})=>({id,title,...(project?{project}:{})});
 const configOf = v => Object.fromEntries(Object.entries(v.settings).filter(([,c])=>c).map(([k,c])=>[k,c.label]));
 function revision(v) {
@@ -141,8 +141,21 @@ function identity(v) {
 function sameView(a,b) {
   if (a.pid!==b.pid || !a.header || a.header!==b.header || !a.turns.length) return false;
   if (b.turns.some((_,start)=>a.turns.every((hash,i)=>b.turns[start+i]===hash))) return true;
-  // Permit a sliding window only if a substantial contiguous history survives.
-  return a.turns.length===12 && a.turns.slice(1).every((hash,i)=>hash===b.turns[i]);
+  // Electron often keeps only three user turns. Require an exact one-turn
+  // shift with distinct anchors and the same process and title control.
+  const retained=a.turns.slice(1);
+  return b.turns.length===a.turns.length && new Set(retained).size>=2 &&
+    retained.every((hash,i)=>hash===b.turns[i]);
+}
+function appendedTurn(before,after,text) {
+  const turns=v=>v.messages.filter(m=>m.role==='user').map(m=>m.text);
+  const old=turns(before),now=turns(after);
+  if(!now.length || now.at(-1).trim()!==text.trim())return false;
+  if(!old.length)return now.length===1;
+  // The old tail must now precede the submitted text. An unchanged
+  // transcript with a previous identical message is not a receipt.
+  const n=Math.min(old.length,now.length-1);
+  return n>0 && key(old)!==key(now) && old.slice(-n).every((s,i)=>s===now[now.length-n-1+i]);
 }
 function sameHeader(v,next) {
   return !next.conflict && next.desktop && next.title===v.title && next.shot.pid===v.shot.pid &&
@@ -345,10 +358,16 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     try {
       await use(ready,ready.send);
       const sent=await until(next=>{
-        if ((!next.active && !(starting && next.desktop && next.heading)) || next.value || (!starting && next.active!==id)) return false;
-        const turns=next.messages.filter(m=>m.role==='user');
-        return turns.length>v.messages.filter(m=>m.role==='user').length && turns.at(-1).text.trim()===text.trim();
-      },unconfirmed());
+        if(next.conflict || next.value || !appendedTurn(v,next,text))return false;
+        if(starting)return next.active || next.desktop && next.heading;
+        if(next.active)return next.active===id;
+        // During this single send we also know the exact new text. A
+        // two-turn window can retain just one previous anchor.
+        if(!sameHeader(v,next))return false;
+        next.active=id;
+        next.project=v.project;
+        return true;
+      },unconfirmed(),12);
       if (starting && !sent.active) {
         const linked=await verify(sent);
         if(existing.has(linked.active))throw unconfirmed();
@@ -423,6 +442,10 @@ export function desktopSessions({index, run=native, check=setup, download=collec
     if (!['list','new','open'].includes(action) && (!managed || managed.parked)) {
       if (action==='read') return {away:true,links:links()};
       throw changed();
+    }
+    if(action==='upload'){
+      index.claim(body.requestId);
+      return uploadFile(body,links());
     }
     if (writable.has(action)) index.claim(body.requestId);
     let v=await inspect();

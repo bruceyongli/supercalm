@@ -3,7 +3,7 @@ import { realpath, mkdtemp, mkdir, writeFile, symlink, link, rm, readFile } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { projectFolder } from '../src/desktop/project-folder.js';
+import { projectFolder, uploadFile } from '../src/desktop/project-folder.js';
 import { desktopArchive } from '../src/desktop/archive.js';
 import { registerDesktop } from '../src/desktop/routes.js';
 
@@ -49,6 +49,7 @@ try {
     json:(res,code,result)=>{res.code=code;res.value=result;},
     forward:async(n,p,{body:b})=>{
       forwarded++;
+      if(b.action==='upload')return Response.json({device,...await uploadFile(b,links,base,dir)});
       if(b.action==='projectFile'){
         assert.equal(b.entry.path,entry.path);
         throw Error('avoid download');
@@ -78,6 +79,25 @@ try {
   store.record({device,action:'read'},{links:[second],session:{id:second.id,project,revision:'b',messages:[],files:[]}});
   const peer={...body,id:second.id,handle:second.handle};
   assert.equal(store.project(peer).files.length,2);
+  const file={action:'upload',name:'notes.md',data:Buffer.from('new content').toString('base64')};
+  assert.equal((await call({...file,name:'../notes.md'})).code,400);
+  assert.equal((await call({...file,handle:'wrong'})).code,403);
+  await symlink(dir,join(root,'Supercalm uploads'));
+  await assert.rejects(uploadFile({...body,...file},links,base,dir),/regular project folder/);
+  await rm(join(root,'Supercalm uploads'));
+  const {path}=(await call({...file,project:'elsewhere'})).value.upload;
+  assert(path.startsWith(join(root,'Supercalm uploads')+'/file-'));
+  assert.equal(await readFile(path,'utf8'),'new content');
+  const local=await uploadFile({...body,...file},[{...links[0],project:null}],base,dir);
+  assert(local.upload.path.startsWith(join(dir,'Supercalm uploads')+'/file-'));
+  assert.notEqual((await call(file)).value.upload.path,path);
+  const messages=[{role:'user',text:'Read this\nFiles on this Mac:\n'+path},{role:'assistant',text:path}];
+  store.record({...body,action:'read'},{links,session:{id,project,revision:'u',messages,files:[]}});
+  const restored=store.directory(device,handle).savedSession.files;
+  assert.equal(restored.length,1);
+  assert(restored[0].local && restored[0].saved && restored[0].message===0);
+  assert.equal(Buffer.concat([...store.file(body,restored[0].slot).bytes]).toString(),'new content');
+  assert.equal(store.file(peer,restored[0].slot),undefined);
   await writeFile(join(root,'nested','notes.md'),'changed');
   await assert.rejects(request({action,entry}),/changed/);
   assert.equal(await readFile(join(root,'notes.md'),'utf8'),'root');
