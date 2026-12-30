@@ -5,6 +5,10 @@ A few things will make contributions land smoothly.
 
 ## Ground rules
 
+- **Write all project documentation in English.** This includes guides, specifications, runbooks,
+  migration reports and handovers. Label translations of historical examples. Preserve original
+  transcripts, test inputs and machine-readable identifiers in their source records.
+
 - **Vanilla Node, no framework.** `node:http` + a tiny router in `src/server.js`; `node:sqlite`
   (built in) in `src/store.js`. ESM (`"type": "module"`). Keep runtime dependencies sparse — the only
   allowed runtime package is `web-push`; Agent View's wire constants/validation are repository-native.

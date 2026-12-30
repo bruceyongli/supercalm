@@ -460,9 +460,9 @@ the small `/voice/conversation/progress` channel keeps text independent of bulky
 interrupt/end cancels the generation; a brief broken download only detaches its reader. Keep replay
 memory/TTL bounded and clear stale journals. Progressing streams reset the client idle timeout;
 partial failures pause the conversation instead of pretending the report finished and starting STT.
-Natural report acknowledgements and owner-review promises (EN/ZH, including "OK, 非常棒，我待会儿会
-测试一下") are conversation controls, not missing coding instructions. Recognize the whole utterance;
-mixed requests/questions still require reasoning. Defer advances this pass without sending feedback,
+Treat English and Mandarin acknowledgements and promises to review as conversation controls.
+For example, “OK, great, I’ll test it later” defers the item. Recognize the whole utterance.
+Mixed requests and questions still require reasoning. Defer advances this pass without sending feedback,
 dismissing Needs You, or stopping a session. A staged draft's bare approval still confirms that draft.
 Once a next/send control was acknowledged, failure to speak its receipt must not block continuation.
 Exact assistant speaker changes are local controls (`web/voice-controls.js`): never ask the coding agent
@@ -483,7 +483,7 @@ clear its unconfirmed draft, and never let late feedback land on the next projec
     cap, and only after it has STARTED, so the loop never wedges and never ends mid-speech.
 - **Server TTS** (`tts.js`): prepared speech uses Omni `tts_only:true` with complete text.
   The native renderer is `inclusionAI/Ming-3.0-tts-0.5B`, BF16, gb10-cuda, `ming-pcm16`.
-  The first phrase selects 灵小柔 or US_Emma. Omit engine and voice and use Omni's 420ms buffer.
+  The first phrase selects the Mandarin voice (Ling Xiaorou) or US_Emma. Omit engine and voice and use Omni's 420ms buffer.
   Busy/503/connection failures keep the operator's question and show an explicit retry; never silently
   swap models, speakers or playback engines. Cloud/device speech remains an explicit user choice.
 - **Live microphone** (`omni_input.js`, `web/omni-input.js`): same-origin `/api/voice/input/sessions`
@@ -497,9 +497,9 @@ clear its unconfirmed draft, and never let late feedback land on the next projec
   `input_mode:asr-only` and zero LLM/TTS/audio counts; reject an incompatible gateway before uploading.
   ALL final replies enter the existing `/turn`/`converse` harness, just like typed replies. Fetch relevant
   source excerpts AFTER hearing the question. Do not start speculative conversation then cancel it.
-  Readiness for recognition requires ASR only, not LLM/TTS. Natural bilingual approvals such as
-  "OK，没有问题" acknowledge a report or approve only the current server-scoped draft; mixed questions
-  or corrections never silently send/advance. Failed/unclear reasoning preserves the unsent draft.
+  Recognition readiness requires ASR only. In English or Mandarin, a phrase meaning “OK, no problem”
+  acknowledges a report or approves only the current server-scoped draft. Questions and corrections
+  must never silently send a prompt or advance the queue. Failed/unclear reasoning preserves the unsent draft.
   Preserve final text even if a commit acknowledgement is lost. No final text: retain PCM in the current
   tab only for deliberate retry; never replay a partial answer. Stop/dismiss/hidden page cancels capture,
   player and connection. Resume after visibility loss requires a user action, never background recording.

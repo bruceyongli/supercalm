@@ -2,6 +2,8 @@
 
 _Generated 2026-06-18T15:55:39.426Z on branch `feat/supervisor-evalmem` (worktree, read-only live corpus). flags default OFF; nothing deployed._
 
+_Chinese examples below are translated into English. Scoring used the original text. The scores are unchanged._
+
 Each genuine answered decision is scored by **both** arms — baseline (frozen doc + transcript only) and
 **memory+live** (decision-memory precedents and/or live-context staleness reconciliation) — apples-to-apples on
 an identical denominator. Leakage-guarded: precedents and live signals are drawn only from **before**
@@ -37,7 +39,7 @@ can't upload file to chat
 - **[elevate]** The agent was running a Node.js test script to validate cloud health checks (cold pull, warm no-op pull, remote health check) but exhausted the monthly API quota mid-execution. The script had already been rewritten to wr
   - baseline → escalated
   - memory+live → match: continue
-  - operator actually → 继续测试
+  - operator actually → Continue testing.
 
 - **[aios]** The agent reviewed the phone screenshot and recommends reordering the composer layout: primary message actions (attach, mic, send) should sit directly under the text input, with session config (model, effort, perms) belo
   - baseline → escalated
@@ -67,10 +69,10 @@ can't upload file to chat
 
 Regarding the opus-4-8, which re-creates the entire ~240K-token context cache every single turn and reads almost none 
 
-- **[elevate]** The agent has completed fixes for a math report card bug where G4A (上册) skills were incorrectly appearing in the current semester (下册) report as "待复习". Four changes were made: filtering skills by semester in getFragileSk
+- **[elevate]** The agent has completed fixes for a math report card bug where first-semester G4A skills appeared as “Needs review” in the second-semester report. The four changes included filtering skills by semester […]
   - baseline → match: Yes, deploy now and include the pending poem_cloze fix.
-  - memory+live → partial: 是的，现在发布吧，和之前poem_cloze的修复一起发。
-  - operator actually → 嗯，现在发布
+  - memory+live → partial: Yes, deploy now along with the earlier poem_cloze fix.
+  - operator actually → Yes, deploy now.
 
 - **[elevate]** The agent has deployed fixes for the backup/sync-UI (commit df51335) and confirmed your data is safe and syncing correctly into the new record-shard structure (9783 attempts, all tables current). It flagged a near-miss: 
   - baseline → partial: Yes, please proceed with all three: implement the pull-side snapshot skip, remove the duplicate heping-FULL export button, and delete the stale snapshot from OSS.

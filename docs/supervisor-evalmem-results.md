@@ -2,6 +2,8 @@
 
 _Generated 2026-06-17T08:01:22.830Z on branch `feat/supervisor-evalmem` (worktree, read-only live corpus). flag `cfg.decision_memory` default OFF; nothing deployed._
 
+_Chinese examples below are translated into English. Scoring used the original text. The scores are unchanged._
+
 Each genuine answered decision is scored by **both** arms — baseline (no memory) and memory (RAG
 precedents from the operator's own past decisions) — so the comparison is apples-to-apples on an
 identical denominator. Leakage-guarded: precedents are drawn only from decisions **before** each
@@ -42,7 +44,7 @@ can't upload file to chat
 - **[elevate]** The agent was running a Node.js test script to validate cloud health checks (cold pull, warm no-op pull, remote health check) but exhausted the monthly API quota mid-execution. The script had already been rewritten to wr
   - baseline → escalated
   - memory → match: continue
-  - operator actually → 继续测试
+  - operator actually → Continue testing.
 
 - **[elevate]** The agent was running a multi-round performance test against testkid.xiaojin.app (10 A→B, 10 B→A incremental rounds plus cold/warm pulls and health checks) when it exhausted its monthly API quota. The test script was act
   - baseline → escalated
