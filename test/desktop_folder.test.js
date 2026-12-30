@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, symlink, link, rm, readFile } from 'node:fs/promises';
+import { realpath, mkdtemp, mkdir, writeFile, symlink, link, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -7,7 +7,8 @@ import { projectFolder } from '../src/desktop/project-folder.js';
 import { desktopArchive } from '../src/desktop/archive.js';
 import { registerDesktop } from '../src/desktop/routes.js';
 
-const dir=await mkdtemp(join(tmpdir(),'project-index-'));
+// macOS may expose the test runner's TMPDIR through a symlink.
+const dir=await realpath(await mkdtemp(join(tmpdir(),'project-index-')));
 const base=join(dir,'ChatGPT'),root=join(base,'morph');
 const device='mac',id=randomUUID(),handle='a'.repeat(32),project='morph';
 const body={device,id,handle,project,action:'projectFiles'};
@@ -18,6 +19,9 @@ try {
   await assert.rejects(request(),e=>e.status===404);
   await mkdir(root,{recursive:true});
   assert.equal((await request()).projectIndex.files.length,0);
+  const alias=join(dir,'alias');
+  await symlink(base,alias);
+  await assert.rejects(projectFolder(body,links,alias),/regular project folder/);
   await mkdir(join(root,'nested'));
   await writeFile(join(root,'nested','notes.md'),'nested');
   await writeFile(join(root,'notes.md'),'root');
