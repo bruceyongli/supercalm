@@ -49,7 +49,7 @@ function transcript(nodes,composer) {
     if (!n.turn || n.nav || n.menu || n.footer || n.index>=composer?.index) continue;
     if (isTurn(n)) {
       first ||= n;
-      current={role:isUser(n)?'user':'assistant',heading:n,parts:[],files:[]};
+      current={role:isUser(n)?'user':'assistant',heading:n,parts:[],files:[],buttons:[]};
       messages.push(current);
       continue;
     }
@@ -57,6 +57,8 @@ function transcript(nodes,composer) {
       if (/^Loading older messages/i.test(n.label)) older=true;
       continue;
     }
+    if(current.role==='assistant' && n.role==='AXButton' && !n.inControl && n.label && n.activity?.kind==='tool')
+      current.buttons.push(n);
     if(n.role==='AXListMarker' && n.parent)n.parent.ordered=/^\d+[.)]/.test(n.label);
     if (n.role==='AXStaticText' && !n.inControl && !isTurn(n.parent) && (n.label || n.row.AXValue))current.parts.push(n);
     if (!n.inControl && n.label && (n.role==='AXLink' || /\bInlineMentionFocusRing-/.test(n.tag)))current.parts.push(n);
@@ -76,8 +78,8 @@ function transcript(nodes,composer) {
   }
   const turns=[];
   for (const m of messages) {
-    if (!m.parts.length && !m.files.length) continue;
-    const rich=m.role==='assistant' && formattedReply(m.parts,m.heading);
+    if (!m.parts.length && !m.files.length && !m.buttons.length) continue;
+    const rich=m.role==='assistant' && formattedReply(m.parts,m.heading,m.buttons);
     // Keep the legacy user-turn text stable for verified identity anchors.
     const text=rich?.text || m.parts.map(n=>n.label).filter(Boolean).join('\n') || m.files.map(f=>f.name).join('\n');
     if(!text)continue;
@@ -106,6 +108,9 @@ export function decode(shot) {
     const n={index,row,role,tag,nav,turn,menu,control,footer,label:name,enabled:row.AXEnabled!==false,
       inControl:p?.control || p?.inControl,selected:selected(row),parent:p,parts:[],
       project:p?.project || (role==='AXList' && /^Chats in (.+)$/.exec(name)?.[1])};
+    if(turn && role==='AXGroup' && /(?:^| )(chatgpt-dil-tool-group|group\/browser-card)(?: |$)/.test(tag))
+      n.activity={kind:tag.includes('group/browser-card')?'browser':'tool'};
+    else n.activity=p?.activity;
     if (role==='AXStaticText' && name) {
       for(let owner=p;owner;owner=owner.parent)if(owner.control){owner.parts.push(name);break;}
     }

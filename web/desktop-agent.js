@@ -159,6 +159,13 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     empty(node){node.textContent=link?'Send a message to start this conversation.':'Opening session…';},
     cancel(){if(idle() && current.canStop)void perform(async()=>show(await command('stop',{turn:current.turn})));},
     decorate(node,event) {
+      for(const card of node.querySelectorAll('.dc-browser')){
+        const open=document.createElement('button');
+        open.type='button';
+        open.textContent='Mac screen options';
+        open.onclick=()=>q('#s-badge').click();
+        card.querySelector('.dc-browser-title').append(open);
+      }
       if(!event.files?.length)return;
       const group=document.createElement('div');
       group.className='dc-turn-files';
@@ -448,7 +455,10 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
       gaps?gaps+' gaps between pages':'',reason?'Partial history · '+reason:''].filter(Boolean).join(' · ');
     results.innerHTML=messages.map((m,i)=>{
       if(filesOnly && !m.files.length)return '';
-      if(term && ![m.text,...m.files.map(f=>f.name)].some(t=>t.toLowerCase().includes(term)))return '';
+      if(term){
+        const activity=m.format?.flatMap(n=>n.tag==='tool' || n.tag==='browser'?n.children:[]) || [];
+        if(![m.text,...activity,...m.files.map(f=>f.name)].some(t=>typeof t==='string' && t.toLowerCase().includes(term)))return '';
+      }
       matches++;
       const files=m.files.map(f=>`<div>${f.preview?'Upload':'Output'} · ${f.saved?fileButton(f):esc(f.name)}</div>`).join('');
       return `<article><strong>${i+1} · ${m.role==='user'?'You':'ChatGPT'}</strong>${files}

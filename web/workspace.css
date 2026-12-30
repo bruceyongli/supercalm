@@ -519,3 +519,17 @@ dialog.agent-change #agent-heading { margin:3px 0 0; font:600 20px/1.25 var(--ui
 .agent-change .ac-primary { color:#102a24; background:#9bd5c5; font-weight:600; }
 .agent-change [data-cancel] { margin-top:18px; }
 .agent-change button:disabled { opacity:.6; cursor:wait; }
+
+.desktop-session .dc-tool,.desktop-session .dc-browser {
+  font-size:13px; line-height:1.5; overflow-wrap:anywhere; color:var(--muted,#a5b3c2);
+}
+.desktop-session .dc-tool { display:flex; gap:9px; align-items:baseline; margin:6px 0; }
+.desktop-session .dc-tool::before { content:""; flex:none; width:6px; height:6px; border:1px solid currentColor; border-radius:50%; }
+.desktop-session .dc-browser {
+  border:1px solid #809bac42; border-radius:14px; padding:10px 14px 13px; margin:12px 0;
+  background:#809bac0d; max-width:480px;
+}
+.desktop-session .dc-browser-title { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:6px; color:var(--story-mint,#68ddc6); font-weight:600; }
+.desktop-session .dc-browser-title + div { font-size:14px; color:var(--text,#e4ebf3); margin:6px 0 3px; }
+.desktop-session .dc-browser button { background:transparent; border:1px solid #809bac55; border-radius:9px; color:#a4d7ff; font:inherit; font-weight:500; cursor:pointer; padding:6px 10px; }
+.desktop-session .dc-browser button:hover { background:#24364a; }

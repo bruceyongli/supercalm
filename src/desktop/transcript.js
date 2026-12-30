@@ -20,6 +20,7 @@ function element(n, child) {
 function plain(item) {
   if(typeof item==='string')return item;
   const {tag,children}=item;
+  if(tag==='tool'||tag==='browser')return children.map(plain).join('\n')+'\n';
   if(tag==='tr')return children.map(plain).join('\t')+'\n';
   if(tag==='ul'||tag==='ol')return children.map((c,i)=>(tag==='ol'?(i+1)+'. ':'• ')+plain(c).trimEnd()).join('\n')+'\n';
   return children.map(plain).join('')+(/^(?:p|pre|blockquote|table|h[1-6])$/.test(tag)?'\n':'');
@@ -55,7 +56,18 @@ export function repairReplyTables(message) {
 
 // Only send structural names and visible text. Never forward raw HTML, class
 // attributes, document URLs or the rest of the accessibility tree.
-export function formattedReply(parts, heading) {
+export function formattedReply(parts, heading, buttons=[]) {
+  const original=structure(parts,heading);
+  if(!buttons.length && !parts.some(n=>n.activity))return original;
+  // The old plain text identifies archived turns and their download slots.
+  // Only the presentation tree adds button captions and groups tool output.
+  const display=structure([...parts,...buttons].sort((a,b)=>a.index-b.index),heading,true);
+  if(!display?.text)return original;
+  display.text=original?.text || parts.map(n=>n.label).filter(Boolean).join('\n') || display.text;
+  return display;
+}
+
+function structure(parts,heading,activity=false) {
   const root=[], groups=new Map();
   for(const n of parts) {
     const path=[];
@@ -65,6 +77,19 @@ export function formattedReply(parts, heading) {
       path.push(p);
     }
     if(skip)continue;
+    if(activity && n.activity) {
+      const {kind}=n.activity;
+      const text=n.label.replace(/[\u2066-\u2069]/g,'').trim();
+      if(!text || n.role==='AXButton' && /^(copy|share|download|more actions|expand|collapse|stop|close)$/i.test(text))continue;
+      let group=groups.get(n.activity);
+      if(!group){
+        group={tag:kind,children:[]};
+        groups.set(n.activity,group);
+        root.push(group);
+      }
+      if(group.children.at(-1)!==text)group.children.push(text);
+      continue;
+    }
     let list=root;
     for(let j=path.length-1;j>=0;j--){
       const parent=path[j], tag=element(parent,path[j-1] || n);

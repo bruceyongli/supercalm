@@ -49,9 +49,16 @@ export function mergeWindow(saved,session,older=false) {
     const growing=i===end-1 && d+i===old.length-1 && !earlier &&
       old[d+i].role==='assistant' && page[i].role==='assistant' &&
       (saved.status==='working' || page[i].text.startsWith(old[d+i].text));
-    if(i!==end && !growing)continue;
+    // A browser caption and the following explanation can both change
+    // between polls. Anchor the live assistant sequence on the same user.
+    const changingTools=i<end && !earlier && saved.status==='working' && end+d===old.length &&
+      page.slice(from,i).some(t=>t.role==='user') &&
+      old.slice(d+i).every((t,j)=>t.role==='assistant' && page[i+j].role==='assistant' &&
+        (equal(t,page[i+j]) || i+j===end-1 ||
+          [t,page[i+j]].some(m=>m.format?.some(n=>n.tag==='browser'||n.tag==='tool'))));
+    if(i!==end && !growing && !changingTools)continue;
     if(i-from>best || i-from===best && !earlier) {
-      offset=d;best=i-from;replace=growing;
+      offset=d;best=i-from;replace=growing || changingTools;
     }
   }
   if(!best && old.length && !earlier && page[0].role==='assistant' &&

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { registerDesktop } from '../src/desktop/routes.js';
-import { desktopArchive } from '../src/desktop/archive.js';
+import { desktopArchive, mergeWindow } from '../src/desktop/archive.js';
 
 const folder=await mkdtemp(join(tmpdir(),'desktop-archive-'));
 const path=join(folder,'history.db');
@@ -17,6 +17,14 @@ const link={id,handle,seen:123,title:'Report',project:'Writing'};
 const user=text=>({role:'user',text});
 const assistant=text=>({role:'assistant',text,format:[{tag:'strong',children:[text]}]});
 const files=[0,1].map((i)=>({message:1,id:'file-'+i,name:'Report.html',downloadable:true}));
+{
+  const action=text=>({role:'assistant',text,format:[{tag:'browser',children:[text]}]});
+  const page=messages=>({messages,files:[]});
+  const first=mergeWindow(null,page([user('Check'),action('Inspecting'),assistant('Part')]));
+  const next=[user('Check'),action('Testing'),assistant('Complete'),assistant('Result')];
+  const merged=mergeWindow({...first,status:'working'},page(next));
+  assert.deepEqual(merged.turns,mergeWindow(null,page(next)).turns);
+}
 const turns=[user('Latest task'),assistant('Part')];
 let session={id,title:link.title,project:link.project,revision:'a',messages:turns,status:'working',
   observedAt:123,config:{model:'Example'},files,canStop:true,hasDraft:true,draft:'DO NOT SAVE'};

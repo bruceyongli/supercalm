@@ -8,6 +8,13 @@ export function renderDesktopText(format) {
     if(typeof item==='string')return escapeHtml(item);
     if(!item || depth>110 || !Array.isArray(item.children))return '';
     const tag=item.tag;
+    if(tag==='tool' || tag==='browser'){
+      const lines=item.children.filter(s=>typeof s==='string' && s.trim()).map(escapeHtml);
+      if(!lines.length)return '';
+      if(tag==='tool')return lines.map(s=>'<div class="dc-tool">'+s+'</div>').join('');
+      return '<div class="dc-browser"><div class="dc-browser-title">Computer use</div>'+
+        lines.map(s=>'<div>'+s+'</div>').join('')+'</div>';
+    }
     const parts=item.children.map(child=>render(child,depth+1));
     if(tag==='table'){
       const first=item.children[0];

@@ -19,6 +19,8 @@ try {
     const row=(tag,...values)=>({tag:'tr',children:values.map(value=>({tag,children:[value]}))});
     session.messages[1].format=[{tag:'h2',children:['Summary']},
       {tag:'p',children:[{tag:'strong',children:['Keep this']},' paragraph']},
+      {tag:'tool',children:['Ran 18 commands','Inspecting Image Tools and Report Files']},
+      {tag:'browser',children:['Checking the timeline and inspector layout','Using the in-app browser']},
       {tag:'table',children:[row('th','Finish','Visual effect'),row('td','Frosted','A light translucent background'),
         row('td','Smoked','A darker background with less glare')]},
       {tag:'table',children:[row('th','Plan','Cost'),row('td','Pending'),row('td','Standard','10')]},
@@ -142,6 +144,12 @@ try {
       }),['20px','20px','rgb(104, 221, 198)','none',6,'rgb(18, 52, 86)']);
     }
     assert.equal(await q('#story-panel script').count(),0);
+    assert.deepEqual(await q('#story-panel .dc-tool').allTextContents(),['Ran 18 commands','Inspecting Image Tools and Report Files']);
+    const card=q('#story-panel .dc-browser');
+    assert.match(await card.textContent(),/Using the in-app browser/);
+    assert(await card.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await card.locator('button').click();
+    await q('.device-screen [data-close]').click();
     assert.equal(await q('#story-panel .story-body h2').textContent(),'Summary');
     assert.equal(await q('#story-panel .story-body strong').textContent(),'Keep this');
     const table=q('#story-panel .story-table table').first();
@@ -190,6 +198,8 @@ try {
     assert.equal(await q('[data-results] .story-body strong').textContent(),'Keep this');
     assert.equal(await q('[data-results] table').first().locator('tbody td').count(),4);
     assert.match(await q('[data-summary]').textContent(),/2 file entries/);
+    await q('[data-query]').fill('18 commands');
+    assert.equal(await q('[data-results] .dc-tool').count(),2);
     await q('[data-query]').fill('report.html');
     await q('[data-only-files]').check();
     assert.match(await q('[data-summary]').textContent(),/1 matching message · Scanned 2 messages/);

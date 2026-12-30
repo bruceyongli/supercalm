@@ -465,3 +465,31 @@ assert.equal(await routeCase('local',true,'mac'),200);
 assert.equal(await routeCase('mac',true,'mac'),200);
 assert.equal(localCount,1);assert.equal(workerCount,1);
 console.log('ChatGPT desktop · identity, transcript, model, power, draft, replay, status, project, downloads and operator boundary passed');
+
+// Only named ChatGPT activity containers expose buttons. Preserve the old
+// archive text even when the same reply now has a richer presentation.
+{
+  const rows=[];
+  const add=(parent,AXRole,AXTitle='',AXDOMClassList='')=>rows.push({parent,AXRole,AXTitle,AXDOMClassList})-1;
+  const thread=add(-1,'AXGroup','','thread-scroll-container');
+  add(thread,'AXHeading','You said:','sr-only');
+  add(thread,'AXStaticText','Ran 18 commands');
+  add(thread,'AXHeading','ChatGPT said:','sr-only');
+  add(add(thread,'AXGroup','','markdown-prose-text'),'AXStaticText','Summary');
+  const tool=add(thread,'AXGroup','','relative chatgpt-dil-tool-group');
+  add(add(tool,'AXButton','\u2068Ran\u2069 18 commands'),'AXStaticText','Ran 18 commands');
+  add(thread,'AXButton','Share');
+  const browser=add(thread,'AXGroup','','group/browser-card card-abc');
+  add(browser,'AXStaticText','Checking layout');
+  add(browser,'AXStaticText','Using the in-app browser');
+  add(add(browser,'AXGroup','','sr-only'),'AXStaticText','In progress');
+  add(browser,'AXImage','Browser screenshot');
+  add(thread,'AXHeading','ChatGPT said:','sr-only');
+  add(add(thread,'AXGroup','','chatgpt-dil-tool-group'),'AXButton','Ran 2 commands');
+  const {messages}=decode({rows});
+  assert.deepEqual(messages[0],{role:'user',text:'Ran 18 commands'});
+  assert.equal(messages[1].text,'Summary\nChecking layout\nUsing the in-app browser');
+  assert.deepEqual(messages[1].format,[{tag:'p',children:['Summary']},{tag:'tool',children:['Ran 18 commands']},
+    {tag:'browser',children:['Checking layout','Using the in-app browser']}]);
+  assert.equal(messages[2].text,'Ran 2 commands');
+}
