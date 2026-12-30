@@ -5,14 +5,12 @@ import {desktopRequest,desktopRow,privateDrafts,temporaryDesktopError} from './d
 import {openDesktopSetup} from './desktop-setup.js';
 import {history as collectHistory,historyPageLimit} from './desktop-history.js';
 import {mountComposer,showRunSettings} from './session-composer.js';
-import {initStoryView,destroyStoryView,setStoryActive} from './story-view.js';
+import {chatgptMark,initStoryView,destroyStoryView,setStoryActive} from './story-view.js';
 import {openLaunch,isPinned,togglePin} from './shell.js';
 import {navigate} from './navigation.js';
 import {glyph} from './workspace-ui.js';
 import {mountProjectFolder} from './desktop-folder.js';
 import {renderDesktopText} from './desktop-format.js';
-
-const appIcon=new URL('./chatgpt-desktop.png',import.meta.url).href;
 
 export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,closeActions}) {
   const q=s=>shell.querySelector(s);
@@ -26,6 +24,9 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   let retry=0, power='',wakePending=false, attemptedWake=false;
   let savedOnly=false;
   const idle=()=>!savedOnly && !busy && !away && !stale && !locked && !link?.parked && !!current;
+  const scrollable=s=>s?.url && s.status==='ready' && !s.canStop && !s.hasDraft;
+  const hasEarlier=s=>!!(s?.messages.length && !s.historyComplete && (s.older || s.canProbeEarlier && s.header));
+  const canLoadEarlier=()=>!!(idle() && !menu && scrollable(current) && hasEarlier(current));
   const label=()=>link?.alias || link?.title || 'ChatGPT';
   const state=()=>link?.parked?'Parked':locked?power || 'Mac locked':retry?'Reconnecting':away?'Not open on Mac':
     stale?'Check connection':savedOnly?'Saved · Connecting…':!current?'Connecting…':current.status==='working'?'Generating':
@@ -33,7 +34,7 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   const time=value=>new Date(value).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 
   for(const node of shell.querySelectorAll('#term,[data-mode=terminal],#workspace-split,#term-keys,#term-draft,.session-tools,#session-voice,.session-cleanup-row,[data-session-resources],[data-session-tools],[data-session-project],[data-choose-files]'))node.hidden=true;
-  q('#s-badge').innerHTML=`<small><img src="${esc(appIcon)}" width="20" height="20" alt="ChatGPT"><span>${esc(device)}</span></small>`;
+  q('#s-badge').innerHTML=`<small><i role="img" aria-label="ChatGPT">${chatgptMark}</i><span>${esc(device)}</span></small>`;
   panel.dataset.agent='ChatGPT';
   const fileTab=q('[data-mode=files]');
   fileTab.hidden=false;
@@ -99,11 +100,15 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     for(const b of shell.querySelectorAll('[data-file],[data-setting],[data-older],[data-latest],[data-history],[data-choice],[data-locate]')) {
       b.disabled=!idle() || !!current.canStop || (!!menu && !b.dataset.choice);
       if(b.hasAttribute('data-history'))b.disabled=!catalog && !canScan;
+      if(b.hasAttribute('data-latest'))b.disabled=!idle() || !!menu || !scrollable(current);
       if(b.dataset.savedFile)b.disabled=false;
       if(b.hasAttribute('data-locate'))b.disabled=!canScan;
     }
     for(const b of shell.querySelectorAll('[data-dismiss]'))b.disabled=busy;
-    q('[data-older]').hidden=!current?.older;
+    q('[data-older]').hidden=!hasEarlier(current);
+    q('[data-older]').disabled=!canLoadEarlier();
+    const earlier=panel.querySelector('[data-story-prev]');
+    if(earlier)earlier.disabled=!canLoadEarlier();
     q('[data-source]').hidden=!current?.url;
     tools.querySelector('[data-latest]').hidden=!current?.latest;
     const status=state();
@@ -141,7 +146,8 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     if(cancel)cancel.disabled=!idle() || !current.canStop;
   }
   const source={
-    private:true,authorIcon:appIcon,allLabel:'All messages',filters:[['report','ChatGPT']],
+    private:true,icon:'chatgpt',allLabel:'All messages',filters:[['report','ChatGPT']],
+    canLoadEarlier,loadEarlier,jumpToLatest,
     renderBody:ev=>renderDesktopText(ev.format),
     empty(node){node.textContent=link?'Send a message to start this conversation.':'Opening session…';},
     cancel(){if(idle() && current.canStop)void perform(async()=>show(await command('stop',{turn:current.turn})));},
@@ -169,6 +175,8 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   q('#story-find').onclick=()=>window.dispatchEvent(new CustomEvent('aios:story-find',{detail:{sessionId:id}}));
   pane('story');
   publish([]);
+  for(const button of shell.querySelectorAll('[data-story-prev],[data-older]'))
+    button.title='Scroll ChatGPT on the Mac to load earlier messages. Verification may copy the private chat link.';
   title();
 
   function fileButton(f) {
@@ -177,7 +185,7 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     if(f.saved)return `<button type="button" data-file="${esc(f.id)}" data-saved-file="${esc(f.slot)}">${glyph('download')}${name} · Saved</button>`;
     return f.downloadable?`<button type="button" data-file="${esc(f.id)}">${glyph('download')}${name}${f.slot?' · On Mac':''}</button>`:`<span>${glyph('file')}${name}${f.slot?' · Listed only':''}</span>`;
   }
-  function show(data,fromArchive=false,redraw=false) {
+  function show(data,{fromArchive=false,redraw=false,toLatest=false}={}) {
     const row=desktopRow(id);
     if(!row || row.id!==data.session?.id)throw Error('This session changed. Refresh to check it.');
     link=row;selected=row.id;
@@ -187,8 +195,8 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     power='';retry=0;
     error='';
     title();
-    const version=[current.revision,current.archiveVersion,savedOnly].join('/');
-    if(redraw || previous!==version) {
+    const version=[current.revision,current.archiveVersion,savedOnly,hasEarlier(current)].join('/');
+    if(redraw || toLatest || previous!==version) {
       const first=!previous;
       previous=version;
       const byTurn=current.messages.map(()=>[]);
@@ -198,10 +206,10 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
           fileCount:current.files.length,saved:true};
       }
       const rows=current.messages.map((m,i)=>({
-        kind:m.role==='user'?'you':'report',body:m.text,format:m.format,messageId:'turn-'+i,
+        kind:m.role==='user'?'you':'report',body:m.text,format:m.format,messageId:'turn-'+((current.turnBase ?? 0)+i),
         _author:m.role==='user'?null:'ChatGPT',files:byTurn[i],
       }));
-      publish(rows,current.status==='working'?{verb:'ChatGPT is responding…'}:null,first);
+      publish(rows,current.status==='working'?{verb:'ChatGPT is responding…'}:null,first || toLatest,hasEarlier(current));
       if(!rows.length)panel.querySelectorAll('.story-empty').forEach(source.empty);
       files.querySelector('[data-count]').textContent=current.files.length+' loaded'+
         (current.archiveVersion?' · '+current.files.filter(f=>f.saved).length+' saved':'');
@@ -221,6 +229,44 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     return data;
   }
   const command=(action,fields)=>call(action,{revision:current.revision,...fields});
+  async function earlierPage() {
+    const {id,header}=current;
+    // The Mac may have returned to the bottom since our last visit. Walk
+    // only through already saved windows, then display one new page.
+    let page=current;
+    for(let n=1;n<=historyPageLimit;n++){
+      const result=await command('older',{revision:page.revision,header,...(!page.older?{probe:true}:{})});
+      const next=result.session;
+      if(next?.id!==id || header && next.header!==header)throw Error('The conversation changed. Refresh to check it.');
+      if(!scrollable(next) || next.turnBase!==page.turnBase || document.hidden || panel.hidden)return result;
+      // A short thread can expose a bottom button even though all of its
+      // messages were already saved. Leave the composer usable in that case.
+      if(next.historyComplete && next.latest && !current.latest)
+        return command('latest',{revision:next.revision});
+      if(!hasEarlier(next) || !(next.windowStart<page.windowStart) || n===historyPageLimit)return result;
+      page=next;
+    }
+  }
+  async function loadEarlier() {
+    if(!canLoadEarlier())return;
+    let failed=false;
+    await perform(async()=>{
+      try {show(await earlierPage());}
+      catch(e) {
+        if(!alive())return;
+        // The window may have moved despite a timeout. Recheck ownership
+        // and controls once, without replaying any native action.
+        failed=true;
+        await read();
+        if(!away)error=e.message;
+      }
+    });
+    return !failed;
+  }
+  function jumpToLatest() {
+    if(idle() && !menu && current.latest && scrollable(current))
+      void perform(async()=>show(await command('latest'),{toLatest:true}));
+  }
   function applyLink() {
     link=desktopRow(id);
     if(!link)throw Error('Session unavailable. Check the Mac or import this conversation from Sessions.');
@@ -288,7 +334,7 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
       const index=await desktopRequest(device,'directory',initial?{savedHandle:id.slice(-32)}:{},signal);
       if(!alive())return;
       applyLink();
-      if(initial && index.savedSession)show({session:index.savedSession},true);
+      if(initial && index.savedSession)show({session:index.savedSession},{fromArchive:true});
     }
     if(link.parked)return;
     const {health:h}=await call('health',fields);
@@ -467,16 +513,16 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
       return;
     }
     if(busy && !b.hasAttribute('data-history'))return;
-    if(b.hasAttribute('data-older'))void perform(async()=>show(await command('older')));
+    if(b.hasAttribute('data-older'))void loadEarlier();
     if(b.hasAttribute('data-history')){renderHistory();dialog.showModal();}
-    if(b.hasAttribute('data-latest'))void perform(async()=>show(await command('latest')));
+    if(b.hasAttribute('data-latest'))jumpToLatest();
     if(b.hasAttribute('data-dismiss'))dismiss();
     if(b.dataset.file)void perform(async()=>{
       const file=current.files.find(f=>f.id===b.dataset.file && f.downloadable);
       const result=await command('file',{file:b.dataset.file});
       if(result?.saved && file) {
         file.saved=true;
-        show({session:current},false,true);
+        show({session:current},{redraw:true});
       }
     });
     if(b.dataset.setting)void perform(async()=>{

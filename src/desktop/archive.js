@@ -31,8 +31,11 @@ function combine(old,turn) {
 // identical turns and duplicate attachment names must retain their positions.
 export function mergeWindow(saved,session,older=false) {
   const page=incoming(session), old=saved?.turns || [];
-  if(!page.length)return {turns:old,start:0,length:0};
-  if(!old.length)return {turns:page,start:0,length:page.length};
+  // Use signed positions relative to the first archived window. Existing
+  // snapshots start at zero, and prepending never renumbers a visible turn.
+  const base=saved?.turnBase ?? 0;
+  if(!page.length)return {turns:old,start:0,length:0,turnBase:base};
+  if(!old.length)return {turns:page,start:0,length:page.length,turnBase:base};
   const earlier=older || session.latest;
   let offset=earlier?-page.length:old.length,best=0,replace=false;
   for(let d=1-page.length;d<old.length;d++) {
@@ -62,7 +65,7 @@ export function mergeWindow(saved,session,older=false) {
     else turns.push(combine(prior,t));
   }
   turns.push(...old.slice(offset+page.length));
-  return {turns,start:Math.max(0,offset),length:page.length};
+  return {turns,start:Math.max(0,offset),length:page.length,turnBase:base+Math.min(0,offset)};
 }
 
 export function desktopArchive(file=join(directory,'history.db')) {
@@ -122,7 +125,8 @@ export function desktopArchive(file=join(directory,'history.db')) {
     const {id,title,project,observedAt,revision,config}=s;
     return {...(live || {id,title,project,observedAt,revision,config,status:'saved',
       url:id.startsWith('draft-')?null:chatUrl(id),canReply:false,canStop:false}),
-      messages,files,archiveVersion:version};
+      messages,files,archiveVersion:version,turnBase:s.turnBase ?? 0,windowStart:s.start,
+      historyComplete:!!s.historyComplete};
   }
   return {
     close:()=>db.close(),
@@ -183,10 +187,19 @@ export function desktopArchive(file=join(directory,'history.db')) {
       const prior=row && JSON.parse(row.snapshot);
       if(prior && prior.id!==id && !prior.id.startsWith('draft-'))throw issue('Session identity changed.');
       const same=prior?.revision===revision && prior?.id===id;
-      const version=same?row.version:randomUUID();
-      const snapshot=same?prior:{id,title,project,observedAt,revision,status,config,
+      const snapshot=same?{...prior}:{id,title,project,observedAt,revision,status,config,
         ...mergeWindow(prior,session,action==='older')};
-      if(!same)put.run(device,handle,id,JSON.stringify(link),version,revision,JSON.stringify(snapshot));
+      // Only a verified stationary probe at the saved beginning establishes
+      // the boundary. A passive read with no loading indicator proves nothing.
+      const sameFirst=prior && (prior.turnBase ?? 0)===(snapshot.turnBase ?? 0);
+      const reachedStart=action==='older' && body.probe && body.revision===prior?.revision &&
+        session.canProbeEarlier && !session.older && sameFirst && !prior.start && !snapshot.start &&
+        snapshot.length>0 && snapshot.length===prior.length &&
+        session.messages.every((turn,i)=>equal(turn,prior.turns[i]));
+      snapshot.historyComplete=!!(reachedStart || sameFirst && prior.historyComplete && !(session.older && !snapshot.start));
+      const changed=!same || snapshot.historyComplete!==!!prior.historyComplete;
+      const version=changed?randomUUID():row.version;
+      if(changed)put.run(device,handle,id,JSON.stringify(link),version,revision,JSON.stringify(snapshot));
       else if(row.link!==JSON.stringify(link))update.run(JSON.stringify(link),id,device,handle);
       // A scanner needs the exact Mac viewport for overlap and navigation.
       if(body.historyPage)return result;

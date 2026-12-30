@@ -52,6 +52,7 @@ try {
   assert.equal((await open()).savedSession,undefined);
   const first=(await read()).session;
   assert.equal(first.messages.length,2);
+  assert.equal(first.turnBase,0);
   const next={ifRevision:'a',archiveVersion:first.archiveVersion};
   assert((await read(next)).unchanged);
   assert(!(await read({...next,archiveVersion:'stale'})).unchanged);
@@ -73,8 +74,18 @@ try {
   const tail=session;
   session={...session,revision:'c',latest:true,files:[],messages:[user('Same'),user('Same'),assistant('Older'),turns[0]]};
   assert.equal((await (await call('older',{historyPage:true})).json()).session.messages.length,4);
+  session.canProbeEarlier=true;
+  const older=(await read()).session;
+  assert.equal(older.turnBase,-3);
+  assert.equal(older.windowStart,0);
+  assert.equal(older.historyComplete,false,'a missing loading row is not a history boundary');
+  const boundary=(await (await call('older',{probe:true,revision:'c'})).json()).session;
+  assert.equal(boundary.historyComplete,true);
+  assert.notEqual(boundary.archiveVersion,older.archiveVersion,'even a stationary page updates the cache');
   session={...tail,revision:'d'};
   const merged=(await read()).session;
+  assert.equal(merged.turnBase+merged.windowStart,first.turnBase);
+  assert.equal(merged.historyComplete,true);
   assert.deepEqual(merged.messages.map(m=>m.text),['Same','Same','Older','Latest task','Part two']);
   assert(merged.files.every(f=>f.message===4 && f.saved));
   assert.deepEqual(merged.files.map(f=>f.slot),slots);
@@ -84,6 +95,8 @@ try {
   store.close();boot();remote=false;
   const calls=requests;
   const saved=await open(),cached=saved.savedSession;
+  assert.equal(cached.turnBase,-3);
+  assert.equal(cached.historyComplete,true);
   assert.equal(cached.messages.length,7);
   assert.deepEqual(cached.messages[4].format,assistant('Part two').format);
   assert.equal(cached.canReply,false);assert.equal(cached.canStop,false);

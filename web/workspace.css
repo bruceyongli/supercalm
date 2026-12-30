@@ -436,6 +436,7 @@ body.session-page .cmd-item.sel { background: #32363c; }
 
 /* Provider controls use the session toolbar, file pane and composer. */
 #session-shell.desktop-session [hidden] { display:none !important; }
+#s-badge small svg.chatgpt-mark { display:block; flex:none; width:20px; height:20px; color:var(--story-mint, var(--green)); }
 #session-shell.desktop-session #workspace-menu { width:min(320px,92vw); grid-template-columns:1fr; }
 .desktop-session .dc-files { overflow:auto; padding:0 14px 18px; }
 .desktop-session .dc-files > div { display:grid; gap:5px; padding:12px 4px; border-bottom:1px solid var(--line); }

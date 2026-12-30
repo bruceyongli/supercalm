@@ -1208,6 +1208,13 @@ function editAnswer(row, button) {
 
 const codexMark = '<svg aria-hidden="true" class="codexIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m10 2.5-6.5 4Q2 7.5 2 9v6q0 1.5 1.5 2.5l6.5 4q2 1 4 0l6.5-4Q22 16.5 22 15V9q0-1.5-1.5-2.5l-6.5-4q-2-1-4 0Z"/><path d="m7.2 9 3.2 3-3.2 3M13 15h4"/></svg>';
 
+// Six open strokes meet the next arc and form the inner hexagon. Keep a
+// little extra space between strands so the weave stays legible at 20px.
+export const chatgptMark = `<svg aria-hidden="true" class="chatgpt-mark" width="20" height="20" viewBox="0 0 24 24"
+  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  ${[0,60,120,180,240,300].map(angle => `<path transform="rotate(${angle} 12 12)" d="M12 15.2 6.46 12V7.2a5.6 5.6 0 0 1 10.26-3.12"/>`).join('')}
+</svg>`;
+
 // Ordinary files and versioned workspace artifacts share the same affordances.
 // Only a local adapter may handle an artifact ID. Never accept markup or URLs from it.
 function storyFileCards(files, fileHref, artifact) {
@@ -1302,8 +1309,8 @@ function eventHtml(ev, previewVideo = false) {
     `<a href="${esc(fileHref(a.path))}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a>`).join(' ')}</div>` : '';
   const body = (bodyText || imgsHtml || uploadsHtml)
     ? `<div class="story-body${rich ? ' md' : ''}">${linkedBody}${imgsHtml}${uploadsHtml}${videosHtml}</div>` : '';
-  const authorMark = feedSource?.authorIcon
-    ? `<img src="${esc(feedSource.authorIcon)}" alt="" width="24" height="24">`
+  const authorMark = feedSource?.icon === 'chatgpt'
+    ? chatgptMark
     : /^codex\b/i.test(ev._author) ? codexMark : storyIcon(feedSource?.icon || 'code', 18);
   const heading = ev._author ? `<div class="story-author">${authorMark}${esc(ev._author)}</div>` : '';
   const asyncAsk = isAsk && ev.askMode === 'async';
@@ -1651,7 +1658,7 @@ function render(previews) {
     const pull = () => {
       if (!visibleFeed(feed) || feed !== panelEl?.querySelector('.story-feed') || feed.scrollTop > 2) return;
       const now = performance.now();
-      if (now - lastPull >= 280 && !historyLoading) {
+      if (now - lastPull >= 280 && !historyLoading && feedSource?.canLoadEarlier?.() !== false) {
         lastPull = now;
         void loadEarlierStory();
       }
@@ -1694,7 +1701,7 @@ function render(previews) {
   const bar = feed.querySelector('.story-loadbar');
   bar.hidden = !trimmed;
   const historyButton = bar.querySelector('button');
-  historyButton.disabled = historyLoading;
+  historyButton.disabled = historyLoading || feedSource?.canLoadEarlier?.() === false;
   historyButton.textContent = historyLoading ? 'Loading earlier conversation…' : historyError || 'Earlier conversation';
   // Reconcile keyed rows, not the entire feed. Unchanged reports, selections, video playback and
   // accessibility focus survive live refreshes; markdown is rendered only for changed/new rows.
@@ -1861,7 +1868,8 @@ function attachTimeline(panel, feed) {
 }
 
 export async function loadEarlierStory(count = 1) {
-  if (!trimmed || !historyCursor || historyLoading || !panelEl) return;
+  if (!trimmed || historyLoading || !panelEl) return;
+  if (feedSource ? !feedSource.loadEarlier || !feedSource.canLoadEarlier() : !historyCursor) return;
   const mySid = sid, cursor = historyCursor, identity = storyIdentity;
   const generation = storyGeneration, signal = storyAbort.signal;
   const feed = panelEl.querySelector('.story-feed');
@@ -1869,6 +1877,10 @@ export async function loadEarlierStory(count = 1) {
   historyLoading = true; historyError = '';
   render();
   try {
+    if (feedSource) {
+      if (await feedSource.loadEarlier() === false) throw Error('Unable to load earlier messages');
+      return;
+    }
     const batch = count === 20 ? '&rounds=20' : '';
     const r = await requestStory(`api/session/${mySid}/story?cursor=${encodeURIComponent(cursor)}${batch}`, { signal, sessionId: mySid });
     if (sid !== mySid || generation !== storyGeneration || signal.aborted || identity !== storyIdentity) return;
@@ -1923,7 +1935,10 @@ function wire() {
   }
   for (const button of panelEl.querySelectorAll('[data-story-async-send]')) button.onclick = () => { if (current()) void sendAsyncChoices(button.dataset.call); };
   const latest = panelEl.querySelector('[data-story-latest]');
-  if (latest) latest.onclick = storyToLatest; // the only path that scrolls to the newest message
+  if (latest) latest.onclick = () => {
+    storyToLatest();
+    feedSource?.jumpToLatest?.();
+  };
   panelEl.querySelector('[data-story-questions]').onclick = () => {
     if (current()) locateQuestion(panelEl.querySelector('.story-feed'));
   };
@@ -2306,9 +2321,11 @@ export function initStoryView({ sessionId, panel, live = false, signal, source =
       if (button.dataset.saveArtifact) source.save(button.dataset.saveArtifact);
       if (button.hasAttribute('data-cancel')) source.cancel?.();
     }, {signal: actionListeners.signal});
-    return (turns, status = null, latest = false) => {
+    return (turns, status = null, latest = false, hasEarlier = false) => {
       if (signal?.aborted || generation !== storyGeneration || source !== feedSource) return;
       events = turns;
+      trimmed = hasEarlier;
+      if (!trimmed) historyError = '';
       liveStatus = status;
       working = !!status;
       render();

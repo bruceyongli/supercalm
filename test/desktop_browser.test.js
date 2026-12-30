@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
+import { desktopArchive } from '../src/desktop/archive.js';
 
 const browser=await chromium.launch();
 try {
   for(const width of [1440,390]) {
     const page=await browser.newPage({viewport:{width,height:900}});
     let locked=false, displayAsleep=false, unavailable=false, away=false, rejectSend=false;
-    let archived=false,indexed=false;
+    let archived=false,indexed=false,paging,failOlder=false;
     const errors=[], calls=[], id=randomUUID(), title='Project <test>';
     const session={id,title,status:'ready',observedAt:Date.now(),url:'https://chatgpt.com/c/'+id,
       revision:'a',config:{model:'6.3 Astra',effort:'Pro'},project:'Lab',canReply:true,
@@ -27,8 +28,6 @@ try {
     });
     await page.route('**/*',async route=>{
       const request=route.request(), path=new URL(request.url()).pathname;
-      if(path==='/aios/chatgpt-desktop.png')return route.fulfill({contentType:'image/png',
-        body:await readFile(new URL('../web/chatgpt-desktop.png',import.meta.url))});
       if(path==='/aios/session')return route.fulfill({contentType:'text/html',
         body:await readFile(new URL('../web/app.html',import.meta.url),'utf8')});
       if(path==='/aios/api/launch-options')return route.fulfill({json:{executionDevices:[{id:'local',label:'Test Mac',online:true}],tools:[],projects:[]}});
@@ -38,6 +37,10 @@ try {
         assert.equal(request.headers()['x-aios-desktop'],'1');
         const params=request.postDataJSON();
         calls.push(params);
+        if(params.action==='older' && failOlder)
+          return route.fulfill({status:409,json:{error:'History changed'}});
+        if(paging && ['read','older','latest'].includes(params.action))
+          return route.fulfill({json:paging(params)});
         if(params.action==='projectFiles'){
           assert.equal(params.project,'Lab');
           assert.equal(params.handle,handle);
@@ -111,9 +114,18 @@ try {
     await q('#story-panel [data-story-ev]').first().waitFor();
     assert.equal(await q('#session-title-value').textContent(),title);
     assert.equal(await q('#story-panel .story-body img').count(),0);
-    assert.equal(await q('#story-panel img').count(),1);
-    for(const icon of ['.story-author img','#s-badge img']){
-      assert.equal(await q(icon).evaluate(async el=>{await el.decode();return el.naturalWidth;}),96);
+    assert.equal(await q('#story-panel img,#s-badge img').count(),0);
+    for(const icon of ['.story-author .chatgpt-mark','#s-badge .chatgpt-mark']){
+      const mark=q(icon);
+      assert(await mark.isVisible());
+      assert.deepEqual(await mark.evaluate(el=>{
+        const css=getComputedStyle(el);
+        const metrics=[css.width,css.height,css.stroke,css.fill,el.querySelectorAll('path').length];
+        el.parentNode.style.setProperty('--story-mint','#123456');
+        metrics.push(css.stroke);
+        el.parentNode.style.removeProperty('--story-mint');
+        return metrics;
+      }),['20px','20px','rgb(104, 221, 198)','none',6,'rgb(18, 52, 86)']);
     }
     assert.equal(await q('#story-panel script').count(),0);
     assert.equal(await q('#story-panel .story-body h2').textContent(),'Summary');
@@ -252,8 +264,76 @@ try {
     assert.equal(await q('#reply').inputValue(),'Stay offline');
     assert.equal(await q('#story-panel .story-body h2').count(),1);
     assert.equal(calls.slice(before).filter(c=>c.action==='read').length,1);
+    // Use the real archive against overlapping virtual Mac windows, starting
+    // with a short page that has no scrollbar and no native loading row.
+    const store=desktopArchive(':memory:');
+    const turns=Array.from({length:24},(_,i)=>({role:i%2?'assistant':'user',
+      text:i%2?'Revision '+(i+1)/2+' is ready for review.':'Review the layout for page '+(i/2+1)+'.'}));
+    const windows=[turns.slice(22),turns.slice(10,23),turns.slice(0,12)];
+    let index=0,draft=true;
+    archived=false;
+    const olderCalls=()=>calls.filter(c=>c.action==='older').length;
+    const start=olderCalls();
+    paging=params=>{
+      if(params.action==='older'){
+        assert.equal(params.header,'verified');
+        assert.equal(params.probe,true);
+        assert.equal(params.revision,'window-'+index);
+        index=Math.min(index+1,2);
+      }
+      if(params.action==='latest')index=0;
+      return store.record(params,{...data,session:{...session,revision:'window-'+index,header:'verified',
+        hasDraft:draft,older:false,canProbeEarlier:true,latest:!!index,canReply:!index && !draft,
+        messages:windows[index],files:[]}});
+    };
+    await page.reload();
+    const feed=q('.story-feed'),prev=q('[data-story-prev]');
+    await prev.waitFor();
+    const pull=()=>feed.evaluate((el,touch)=>{
+      if(!touch)return el.dispatchEvent(new WheelEvent('wheel',{deltaY:-80,cancelable:true}));
+      for(const [name,clientY] of [['touchstart',50],['touchmove',120]])
+        el.dispatchEvent(new TouchEvent(name,{touches:[new Touch({identifier:1,target:el,clientY})]}));
+    },width===390);
+    assert(await prev.isDisabled());
+    await pull();
+    draft=false;
+    await tool('[data-refresh]');
+    await q('[data-story-prev]:enabled').waitFor();
+    assert.equal(olderCalls(),start);
+    failOlder=true;
+    await prev.click();
+    await prev.filter({hasText:'Retry'}).waitFor();
+    assert.equal(olderCalls(),start+1,'a failed scroll is not replayed');
+    assert.equal(await q('[data-story-ev]').count(),2);
+    failOlder=false;
+    await pull();
+    await q('[data-story-ev]').nth(13).waitFor();
+    assert.equal(olderCalls(),start+2);
+    await q('#composer-notice [data-latest]').click();
+    await q('#composer-notice').waitFor({state:'hidden'});
+    const first=q('[data-story-ev]').first();
+    const key=await first.getAttribute('data-story-key');
+    const expected=await first.evaluate(el=>el.getBoundingClientRect().top+el.closest('.story-feed').scrollTop);
+    await feed.evaluate(el=>el.scrollTop=0);
+    await q('[data-story-ev]').nth(23).waitFor();
+    assert.equal(olderCalls(),start+4,'cross the saved window to reach one new page');
+    const anchored=q('[data-story-key="'+key+'"]');
+    assert.match(await anchored.textContent(),/page 6\./);
+    assert(Math.abs((await anchored.boundingBox()).y-expected)<3,'keep the visible row in place');
+    await feed.evaluate(el=>el.scrollTop=0);
+    await prev.waitFor({state:'hidden'});
+    assert.equal(olderCalls(),start+5);
+    await pull();
+    await q('[data-story-latest]').click();
+    await q('#composer-notice').waitFor({state:'hidden'});
+    assert.equal(index,0);
+    assert(await feed.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<2));
+    assert.equal(await q('[data-story-ev]').count(),24);
+    assert.equal(olderCalls(),start+5,'end of saved history survives Latest');
+    assert(!await prev.isVisible());
+    store.close();
     assert.deepEqual(errors,[]);
     await page.close();
-    console.log('Shared ChatGPT session · search, text escaping, model picker, download, draft, send and stop passed at',width);
+    console.log('Shared ChatGPT session · themed SVG, history paging, anchors, retry, search, safety and controls passed at',width);
   }
 } finally {await browser.close();}
