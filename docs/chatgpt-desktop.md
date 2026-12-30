@@ -13,6 +13,10 @@ The default helper lives in the selected Mac's Supercalm data directory at `desk
 
 On a registered Mac with an authorized helper and ChatGPT running, opening a session in the foreground or choosing **Refresh** can briefly wake the display. Supercalm checks the current login and display again after waking. If macOS requires a login, unlock the Mac or return to the connected user. The visible workspace checks again every eight seconds. Temporary read failures trigger automatic retries with increasing delays up to 30 seconds. Supercalm never automatically resends an interrupted command.
 
+While the Mac confirms that a managed ChatGPT conversation is generating, Supercalm temporarily prevents idle display and system sleep. If the browser stops polling, the execution service checks the same conversation every 12 seconds until it finishes or becomes unavailable. Parking, removing, stopping or leaving the active chat releases the assertion. It expires after 60 seconds without renewal and changes no lock, password or sleep settings.
+
+To view the controller display with local consent, see [Private screen](voice-and-direct.md#private-screen).
+
 ## Start or continue a session
 
 - **Import session** in Sessions, New session or Agent Studio lets you choose **Import open chat**, select a visible sidebar conversation or paste its private `https://chatgpt.com/c/…` link. A public share link will not work. For a new URL, first show the conversation on the Mac. Supercalm verifies its identity before listing it.

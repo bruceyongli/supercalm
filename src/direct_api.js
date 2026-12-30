@@ -2,6 +2,10 @@ import { route, json, readBody } from './server.js';
 import { PORT } from './config.js';
 import { authorizeDeviceSetup } from './execution_pair_authority.js';
 import { createDirectHost } from './direct_peer.js';
+import { registerScreen } from './screen_share.js';
+import { EXECUTION_NODE } from './execution_identity.js';
+
+if(EXECUTION_NODE==='local')registerScreen({route,json,readBody});
 
 const endpoint = createDirectHost(PORT);
 let negotiating = 0;

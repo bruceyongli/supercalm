@@ -11,6 +11,14 @@ Open SuperCalm through its private Tailscale HTTPS URL. Settings → Remote acce
 - The shared allowlist in web/direct-protocol.js covers the workspace feed, Story, terminal, message submission and receipts, and speech requests. The controller accepts no arbitrary fetch destinations, redirects or credentials. HTTP compression is decoded by the controller browser. Loss of an acknowledgement after submission is handled by the application receipt logic. The transport never retries a committed write over HTTPS.
 - The browser integration test in test/direct_peer_browser.test.js blocks client HTTP after connection, checks event delivery and binary transfer, drops an acknowledgement and closes the peer to verify recovery.
 
+## Private screen
+
+Open **Settings → Remote access** through the private Tailscale URL on both devices. On the unlocked controller Mac, choose **Share this screen** in Chrome and approve a window or display in the system picker. Keep this panel open. Within two minutes, select **View screen** on your other device. Stop from the sharing browser or leave the panel. A new share requires fresh local consent.
+
+Tailscale authenticates the operator and identifies the controller for the one-time WebRTC handshake. The controller holds one pending offer in memory, binds the answer to the claiming viewer and drops it after use or expiry. The peers exchange UDP network candidates, including controller LAN addresses for local connections. The same STUN service described above helps discover a route across networks. No screen video travels over the workspace API or through a relay. If direct UDP fails, sharing stops.
+
+The encrypted video connection lasts up to 30 minutes and can continue if the Tailscale connection goes offline. Supercalm does not record the screen, capture audio, accept remote input or unlock macOS. The macOS Screen Sharing service can stay off.
+
 ## Voice Assistant
 
 Open Voice Assistant from the dashboard or phone home screen, or choose it from a session’s actions menu. The assistant opens with a short update and asks about any decision the report calls for. For the recent Needs You queue, it prioritizes reported blockers, decisions, requests for input, then routine reviews. Ties go to the oldest waiting item. Next topic skips without dismissing. Opening a particular session or Story takes precedence. Pick a session from the menu at the top to search its project. General excludes project data. Switching topics parks the conversation and its unsent draft. Returning restores both. Clear starts a fresh conversation. Listening to a Story report starts with that update and limits searches to its timestamp.

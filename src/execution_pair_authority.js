@@ -41,6 +41,10 @@ async function networkIdentity() {
 export const authorizeDeviceSetup = (req, deps) => authorizeOperator(req, 'x-aios-pairing', deps);
 export const authorizeDesktop = (req, deps) => authorizeOperator(req, 'x-aios-desktop', deps);
 export const authorizePreviewViewer = (req, deps) => authorizeOperator(req, 'x-aios-preview', deps);
+export async function authorizeScreen(req,deps) {
+  if(!req.headers.origin?.startsWith('https://') || req.headers['sec-fetch-site']!=='same-origin')throw denied();
+  return authorizeOperator(req,'x-aios-screen',deps);
+}
 async function authorizeOperator(req,header,{peer=clientProcess,network=networkIdentity,uid=process.getuid(),operator=process.env.AIOS_PAIRING_OPERATOR_LOGIN}={}) {
   const h=req.headers,s=req.socket;
   if(h['x-aios-node-token'] || h['tailscale-funnel-request'] || h[header]!=='1' || (h['sec-fetch-site'] && h['sec-fetch-site']!=='same-origin')
@@ -65,11 +69,14 @@ async function authorizeOperator(req,header,{peer=clientProcess,network=networkI
     const login=clean(h['tailscale-user-login']);
     const owner=clean(operator || (!state.Self?.Tags?.length && state.User?.[state.Self?.UserID]?.LoginName) ||
       (Object.values(state.User||{}).some(u=>clean(u.LoginName)===clean(state.CurrentTailnet?.Name)) && state.CurrentTailnet?.Name));
-    if(login && owner.includes('@') && login===owner)return;
     // Tagged machines have no user login. Trust only the controller itself,
     // using the client IP set by the verified, private Serve instance.
     const ip=String(h['x-forwarded-for']||'').trim();
-    if(!login && isIP(ip) && state.Self?.TailscaleIPs?.includes(ip))return;
+    const self=!!(isIP(ip) && state.Self?.TailscaleIPs?.includes(ip));
+    if((login && owner.includes('@') && login===owner) || (!login && self)){
+      if(header!=='x-aios-screen')return;
+      if(isIP(ip))return {publisher:self,ip};
+    }
   } catch { /* do not expose identities, socket tables or local paths */ }
   throw denied();
 }

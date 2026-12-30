@@ -8,9 +8,21 @@ let teardownExecution = null;
 let host = null;
 let searchObserver = null;
 let teardownStorage = null;
+let screen = null;
 const $ = s => host?.querySelector(s);
 
 function settingsNavigation(page) {
+  screen?.abort();
+  screen=null;
+  function screenPanel(visible) {
+    if(!visible){screen?.abort();screen=null;return;}
+    if(screen)return;
+    const ctrl=screen=new AbortController();
+    const card=page.querySelector('#st-screen');
+    import('../screen-share.js').then(({mountScreenShare})=>{
+      if(!ctrl.signal.aborted)mountScreenShare(card,ctrl.signal);
+    }).catch(()=>{if(!ctrl.signal.aborted)card.textContent='Screen sharing unavailable. Reload Settings.';});
+  }
   const search = page.querySelector('[data-st-search]');
   const clear = page.querySelector('[data-st-clear]');
   const empty = page.querySelector('[data-st-empty]');
@@ -18,6 +30,7 @@ function settingsNavigation(page) {
   let current;
   const { panels, show } = systemPanels(page, { onSelect(section) {
     current = section;
+    screenPanel(current.id==='st-remote');
     search.value = '';
     clear.hidden = matches.hidden = empty.hidden = true;
     page.classList.remove('searching');
@@ -42,6 +55,7 @@ function settingsNavigation(page) {
       if (hits.some(row => row.matches('.vc2-prov'))) panel.querySelector('.vc2-manage').open = true;
     }
     empty.hidden = results.length > 0;
+    screenPanel(results.some(panel=>panel.id==='st-remote'));
     matches.textContent = results.length + (results.length === 1 ? ' matching section' : ' matching sections');
   }
   search.oninput = () => { host.scrollTop = 0; filter(); };
@@ -506,13 +520,14 @@ export function init(el) {
         <h2>Voice</h2>
         <div id="st-voicecard">loading…</div>
       </section>
-      <section class="st-sec" data-panel="Remote access" id="st-remote" data-st-remote data-search="网络 远程 webrtc direct connection tailscale phone url network expose">
+      <section class="st-sec" data-panel="Remote access" id="st-remote" data-st-remote data-search="网络 远程 屏幕共享 webrtc screen sharing direct connection tailscale phone url network expose">
         <h2>Remote access</h2>
         <div class="ob-card">
           <div class="ob-row"><b>Workspace connection</b><span class="ob-ver" id="st-transport" role="status"></span>
             <button class="dk-reply-btn" id="st-reconnect" type="button">Retry direct</button></div>
           <p class="ob-fine">Story, terminal and voice use WebRTC when connected. Opening the app and reconnecting require HTTPS.</p>
         </div>
+        <div class="ob-card" id="st-screen">Private screen sharing</div>
         <div class="ob-card" id="st-remotecard">loading…</div>
       </section>
       <section class="st-sec" data-panel="Storage" id="st-storage" data-st-storage data-search="存储 磁盘 disk local remote spark smb nas files folders migration keychain storage device">
@@ -542,6 +557,7 @@ export function init(el) {
 }
 
 export function teardown() {
+  screen?.abort(); screen=null;
   window.removeEventListener('supercalm-transport', showTransport);
   teardownTools?.(); teardownTools = null;
   teardownExecution?.(); teardownExecution = null;

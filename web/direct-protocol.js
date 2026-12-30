@@ -37,14 +37,17 @@ export function cleanDescription({ type, sdp }) {
   // ICE can discover a peer-reflexive client when host addresses are mDNS masked.
   return { type, sdp: lines.map(line => /^c=IN /.test(line) ? 'c=IN IP4 0.0.0.0' : line).join('\r\n') };
 }
-export async function gather(pc) {
+export async function gatherDescription(pc) {
   await pc.setLocalDescription();
   if (pc.iceGatheringState !== 'complete') await new Promise(resolve => {
     const finish = () => { clearTimeout(timer); pc.onicegatheringstatechange = null; resolve(); };
     const timer = setTimeout(finish, 1500);
     pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') finish(); };
   });
-  return cleanDescription(pc.localDescription);
+  return pc.localDescription;
+}
+export async function gather(pc) {
+  return cleanDescription(await gatherDescription(pc));
 }
 export async function sendBytes(channel, bytes) {
   for (let offset = 0; offset < bytes.length; offset += 16384) {

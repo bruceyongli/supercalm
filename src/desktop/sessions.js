@@ -8,6 +8,7 @@ import { withFileLease } from '../archive_lock.js';
 import { issue, native, setup, directory, collectDownload, copiedChatLink } from './access.js';
 import { projectFolder } from './project-folder.js';
 import { chatId, chatUrl, decode, key } from './view.js';
+import { watchDesktopWork } from './activity.js';
 
 const savedSQL='SELECT 1 FROM connection WHERE id=1 UNION ALL SELECT 1 FROM links WHERE seen IS NOT NULL LIMIT 1';
 const listSQL=`SELECT l.id,l.title,l.seen,l.state,l.project,m.handle,m.alias,m.parked
@@ -541,7 +542,8 @@ export function desktopSessions({index, run=native, check=setup, download=collec
   };
 }
 
-export async function chatGPT(body) {
+export const chatGPT=process.platform==='darwin'?watchDesktopWork(runChatGPT):runChatGPT;
+async function runChatGPT(body) {
   const file=join(directory,'chatgpt.db');
   if(body?.action==='projectFiles' || body?.action==='projectFile')
     return projectFolder(body,directorySnapshot(file)?.links);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { authorizeDeviceSetup, authorizePreviewViewer, peerPid } from '../src/execution_pair_authority.js';
+import { authorizeDeviceSetup, authorizePreviewViewer, authorizeScreen, peerPid } from '../src/execution_pair_authority.js';
 import { createPairJobs } from '../src/execution_pair_jobs.js';
 import { inspectPairPlatform, requireKnownPairHost, sshFailure } from '../src/execution_pair_checks.js';
 
@@ -34,6 +34,12 @@ await assert.rejects(authorize({},{peer:async()=>({uid:501,exe:'/usr/bin/ssh'})}
 await assert.rejects(authorize({},{network:async()=>({state,serve:{...serve,AllowFunnel:{[key]:true}}})}),{status:403});
 await assert.rejects(authorize({},{network:async()=>({state:{...state,CurrentTailnet:{Name:'company.invalid'}},serve})}),{status:403});
 const loopHeaders={origin:'http://localhost:8793',host:'localhost:8793'};
+const screen=changes=>authorizeScreen({socket,headers:{...req.headers,'x-aios-screen':'1',...changes}},deps);
+assert.equal((await screen({})).publisher,false);
+assert.equal((await screen({'x-forwarded-for':selfIp,'tailscale-user-login':''})).publisher,true);
+for(const changes of [loopHeaders,{'tailscale-user-login':'other@example.invalid'},{'sec-fetch-site':'cross-site'},
+  {'x-aios-node-token':'worker'},{'x-forwarded-for':'invalid'},{'x-aios-screen':''},{'tailscale-funnel-request':'1'}])
+  await assert.rejects(screen(changes),{status:403});
 await authorize(loopHeaders,{peer:async()=>({uid:501,exe:'/Applications/Safari.app/Contents/MacOS/Safari'})});
 await assert.rejects(authorize(loopHeaders,{peer:async()=>({uid:501,exe:'/usr/bin/ssh'})}),{status:403});
 

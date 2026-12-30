@@ -141,6 +141,11 @@ body:not(.session-page) #shell > #view.dk-view {
 .sys .ob-row:last-child {padding-bottom:0}
 .sys .ob-row + .ob-row,.sys .st-pref + .st-pref {border-top:1px solid var(--stroke)}
 .sys .ob-row b {min-width:92px;font-weight:550}
+.sys #st-screen video {width:100%; max-height:68vh; background:#101215; border-radius:9px; margin-top:10px}
+.sys #st-screen .ob-fine + .ob-fine {margin-top:6px; font-size:12px}
+.sys #st-screen[data-live] {border-color:#387b70}
+.sys #st-screen[data-live] [role=status] {color:#68ddc6}
+.sys #st-screen [data-stop] {color:#ffbfb5; border-color:#80504d}
 .sys :is(.ob-ver,.ob-msg,.vc2-provdetail,.st-tool-row) {overflow-wrap:anywhere}
 .sys .ob-row > .ob-ver:not(label) {flex:auto}
 .sys .ob-msg:empty {display:none}
