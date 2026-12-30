@@ -462,3 +462,19 @@ body.session-page .cmd-item.sel { background: #32363c; }
 #session-actions-menu [data-copy-session] code { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
 .desktop-session #workspace-menu .workspace-column > button { flex-direction:column; gap:2px; align-items:flex-start; }
 .desktop-session #workspace-menu .workspace-column > button span { display:block; }
+.desktop-session .dc-file-scroll { min-width:0; min-height:0; overflow:auto; }
+.desktop-session .dc-folder { padding:12px 14px; border-bottom:1px solid var(--line); font-size:13px; overflow-wrap:anywhere; }
+.desktop-session .dc-folder summary { cursor:pointer; font-weight:550; }
+.desktop-session .dc-folder-source,.desktop-session .dc-folder button { display:flex; align-items:center; gap:8px; justify-content:space-between; }
+.desktop-session .dc-folder-source { margin:12px 0 6px; }
+.desktop-session .dc-folder button { border:1px solid var(--line); background:var(--panel2); color:#a4d7ff; border-radius:7px; padding:7px 9px; cursor:pointer; }
+.desktop-session .dc-folder [data-index] { flex:none; }
+.desktop-session .dc-folder input[type=search] { margin-top:10px; width:100%; background:#0d1117; color:var(--ink); padding:8px; border:1px solid var(--line); border-radius:6px; }
+.desktop-session .dc-folder [data-project-file] { width:100%; text-align:left; margin-top:6px; }
+.desktop-session .dc-folder button span { flex:1; overflow-wrap:anywhere; }
+.desktop-session .dc-folder button:disabled { opacity:.6; cursor:default; }
+.desktop-session .dc-folder svg { flex:none; width:16px; height:16px; }
+.desktop-session .dc-folder small,.desktop-session .dc-folder [role=status] { color:var(--dim); font-size:12px; line-height:1.55; }
+.desktop-session .dc-folder label,.desktop-session .dc-folder [data-pager] { display:flex; align-items:center; gap:6px; margin:8px 0; color:var(--dim); font-size:12px; }
+.desktop-session .dc-folder [data-pager] { justify-content:space-between; }
+.desktop-session .dc-folder input[type=checkbox] { width:16px; height:16px; margin:0; }

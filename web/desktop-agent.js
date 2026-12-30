@@ -9,6 +9,7 @@ import {initStoryView,destroyStoryView,setStoryActive} from './story-view.js';
 import {openLaunch,isPinned,togglePin} from './shell.js';
 import {navigate} from './navigation.js';
 import {glyph} from './workspace-ui.js';
+import {mountProjectFolder} from './desktop-folder.js';
 import {renderDesktopText} from './desktop-format.js';
 
 const appIcon=new URL('./chatgpt-desktop.png',import.meta.url).href;
@@ -43,7 +44,9 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   fileTab.innerHTML=glyph('folder')+'<span>Files</span>';
   files.innerHTML=`<div class="workspace-head"><div><b>Files</b><span data-count></span></div>
     <button class="btn ghost sm" data-history>History and files</button></div>
-    <div data-files class="dc-files"></div>`;
+    <div class="dc-file-scroll"><details class="dc-folder" hidden></details>
+      <div data-files class="dc-files"></div></div>`;
+  const projectFolder=mountProjectFolder(q('.dc-folder'),call,signal);
   shell.insertAdjacentHTML('beforeend',`
     <dialog class="st-ui dc-history" aria-label="ChatGPT history">
       <header><h2>History and files</h2><button data-close-history>Close</button></header>
@@ -75,6 +78,7 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   input.maxLength=16000;
   input.placeholder='Message ChatGPT…';
   function title() {
+    projectFolder(link?.project);
     const project=link?.project || 'ChatGPT';
     const row={id,title:label(),project:{name:project},toolLabel:'ChatGPT',model:current?.config.model,
       status:link?.parked?'exited':current?.status==='working'?'working':'ready',execution_node:device};

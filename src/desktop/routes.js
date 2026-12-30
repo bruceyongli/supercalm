@@ -10,6 +10,26 @@ import { issue } from './access.js';
 import { chatGPT } from './sessions.js';
 
 const path = '/api/desktop/chatgpt';
+// Only a page of names leaves the controller, even for large repositories.
+// Filtering and paging never touch the Mac file system.
+function projectPage(catalog,body) {
+  if(!catalog)return null;
+  const term=typeof body.query==='string'?body.query.toLowerCase().trim().slice(0,256):'';
+  const selected=[];
+  let dependencies=0;
+  for(const file of catalog.files) {
+    if(/(^|\/)node_modules\//.test(file.path)){
+      dependencies++;
+      if(body.dependencies!==true)continue;
+    }
+    if(!term || file.path.toLowerCase().includes(term))selected.push(file);
+  }
+  const size=50;
+  const pages=Math.max(1,Math.ceil(selected.length/size));
+  const page=Number.isSafeInteger(body.page)?Math.max(0,Math.min(pages-1,body.page)):0;
+  return {...catalog,total:catalog.files.length,dependencies,matches:selected.length,page,pages,
+    files:selected.slice(page*size,(page+1)*size)};
+}
 function attachment(res, name, size, saved=false) {
   res.writeHead(200, {
     ...(saved?{'x-desktop-saved':'1'}:{}),
@@ -47,6 +67,15 @@ export function registerDesktop({route, json, readBody, workerAuthorized, author
         const saved=store.directory(device,body.savedHandle);
         if(saved.savedSession || body.savedOnly)return json(res,200,saved);
       }
+      if(store && (action==='projectFiles' || action==='projectFile')){
+        const catalog=store.project(body);
+        if(action==='projectFiles' && body.savedOnly)return json(res,200,{device,projectIndex:projectPage(catalog,body)});
+        if(action==='projectFile'){
+          // Resolve only a token from this linked project's own saved index.
+          body.entry=catalog?.files.find(f=>f.token===body.file && f.downloadable);
+          if(!body.entry)throw issue('Refresh the project folder before downloading.');
+        }
+      }
       const target=action==='file' && store?.target(body);
       const serve=async item=>{
         if(!item)throw issue('Saved file is no longer available.',404);
@@ -68,12 +97,16 @@ export function registerDesktop({route, json, readBody, workerAuthorized, author
       };
       if(body.ifRevision && store && !store.current(body))delete body.ifRevision;
       const send=result=>{
+        if(store && result.projectIndex && action==='projectFiles'){
+          store.project(body,result.projectIndex);
+          return json(res,200,{device,projectIndex:projectPage(result.projectIndex,body)});
+        }
         if(store)result=store.record(body,result);
         return json(res,200,{...result,device});
       };
       if(remote) {
         const response=await forward(remote,path,{method:'POST',body,timeout:body.action==='setup'?180000:60000});
-        if (body.action==='file' && response.ok && response.headers.get('content-type')==='application/octet-stream') {
+        if ((action==='file'||action==='projectFile') && response.ok && response.headers.get('content-type')==='application/octet-stream') {
           const name=decodeURIComponent(response.headers.get('x-desktop-name')||'');
           const size=Number(response.headers.get('content-length'));
           if (!name || /[\\/\x00-\x1f]/.test(name) || !Number.isSafeInteger(size) || size<1 || size>128*1024**2) {

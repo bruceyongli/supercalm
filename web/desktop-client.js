@@ -107,7 +107,7 @@ export async function desktopRequest(device,action,fields={},signal) {
   const timeout=AbortSignal.timeout(action==='setup'?185000:action==='directory'?12000:65000);
   const opts={method:'POST',headers,body,signal:signal?AbortSignal.any([signal,timeout]):timeout};
   const path='api/desktop/chatgpt';
-  if(action==='file') {
+  if(action==='file' || action==='projectFile') {
     const response=await fetch(path,opts);
     if(!response.ok) throw Error((await response.json()).error || 'Check Downloads on the Mac.');
     const name=decodeURIComponent(response.headers.get('x-desktop-name')||'');

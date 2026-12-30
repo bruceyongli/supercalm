@@ -8,7 +8,7 @@ try {
   for(const width of [1440,390]) {
     const page=await browser.newPage({viewport:{width,height:900}});
     let locked=false, displayAsleep=false, unavailable=false, away=false, rejectSend=false;
-    let archived=false;
+    let archived=false,indexed=false;
     const errors=[], calls=[], id=randomUUID(), title='Project <test>';
     const session={id,title,status:'ready',observedAt:Date.now(),url:'https://chatgpt.com/c/'+id,
       revision:'a',config:{model:'6.3 Astra',effort:'Pro'},project:'Lab',canReply:true,
@@ -38,6 +38,20 @@ try {
         assert.equal(request.headers()['x-aios-desktop'],'1');
         const params=request.postDataJSON();
         calls.push(params);
+        if(params.action==='projectFiles'){
+          assert.equal(params.project,'Lab');
+          assert.equal(params.handle,handle);
+          if(!params.savedOnly)indexed=true;
+          const path=params.dependencies?'node_modules/lib/doc.html':params.page?'older.txt':'folder/Report.html';
+          const files=params.query && !path.includes(params.query)?[]:[{path,size:42,downloadable:true,token:'known'}];
+          return route.fulfill({json:{device:'local',projectIndex:indexed?{files,checkedAt:Date.now(),page:params.page,
+            pages:params.query?1:2,matches:params.query?files.length:51,total:52,dependencies:1}:null}});
+        }
+        if(params.action==='projectFile'){
+          assert.equal(params.file,'known');
+          assert.equal(params.entry,undefined);
+          return route.fulfill({contentType:'application/octet-stream',body:'ok',headers:{'x-desktop-name':'Report.html'}});
+        }
         if(archived && params.action==='directory' && params.savedHandle===handle){
           return route.fulfill({json:{...data,savedSession:{...session,canReply:false,status:'saved',archiveVersion:'saved-1',
             files:[{...session.files[0],saved:true,slot:'offline-copy'},session.files[1]]}}});
@@ -116,6 +130,24 @@ try {
     const tool=async selector=>{await q('#workspace-add').click();await q('#workspace-menu '+selector).click();};
     await q('[data-mode=files]').click();
     assert.equal(await q('[data-files] [data-file]').count(),2);
+    const folder=sel=>q('.dc-folder '+sel);
+    await folder('summary').click();
+    await folder('[role=status]').filter({hasText:'Files stay'}).waitFor();
+    await folder('[data-index]').click();
+    await folder('[data-project-file]').filter({hasText:'Report.html'}).waitFor();
+    await folder('[data-next]').click();
+    await folder('[data-project-file]').filter({hasText:'older.txt'}).waitFor();
+    await folder('[type=checkbox]').check();
+    await folder('[data-project-file]').filter({hasText:'node_modules'}).waitFor();
+    await folder('[type=checkbox]').uncheck();
+    await folder('[type=search]').fill('Report');
+    await folder('[role=status]').filter({hasText:'1 of 52 files'}).waitFor();
+    assert(await q('.dc-folder').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    const projectDownload=page.waitForEvent('download');
+    await folder('[data-project-file]').click();
+    assert.equal((await projectDownload).suggestedFilename(),'Report.html');
+    assert.equal(calls.filter(c=>c.action==='projectFiles' && !c.savedOnly).length,1);
+    await folder('summary').click();
     await q('#workspace-files [data-history]').click();
     await q('[data-scan]').click();
     await q('[data-results] article').first().waitFor();

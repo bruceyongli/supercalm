@@ -38,6 +38,14 @@ An unsent reply and its quote stay in memory across workspace switches in this t
 - **Run settings** in the composer shows the visible model and effort. Available model, power and Fast options depend on the app and account. A choice uses the live control and can affect future chats. **Close menu** dismisses without choosing. **Cancel** targets the currently observed generation.
 - **Files** lists outputs and recognized attachments from the loaded messages. Same-named entries have separate controls. The first download saves a copy on the controller. **Saved** files can be downloaded again without the Mac. A filename alone means that only metadata has been read. Supercalm does not automatically click attachment controls. A plain attachment label means ChatGPT did not expose a supported download control. File upload, terminals and repository operations are unavailable in this workspace.
 
+### Shared project files
+
+Open **Files → Project files** for a linked ChatGPT project. Choose **Read folder** to index the matching folder under `~/Documents/ChatGPT/<project name>` on the selected Mac. The name comes from the verified ChatGPT session. Check the folder shown before indexing. This integration uses the local folder convention. It cannot discover an arbitrary custom location or sync cloud-only attachments. macOS may ask for Documents access separately from Accessibility.
+
+The controller keeps a file list shared across linked conversations in that project on that Mac. Reopening, filtering and paging through it use the saved index. **Include dependencies** includes `node_modules`. Choose **Refresh** after adding or moving files. Project files stay in place, separate from downloaded conversation attachments. Selecting a file reads that version from the Mac after checking its identity. A changed file requires a refresh.
+
+The index covers visible, single-link regular files owned by the connected user. It skips hidden entries and symbolic links. A partial list is indicated when traversal reaches 100,000 entries, 32 levels or the index size limit, or a subdirectory is inaccessible. Downloads support nonempty files up to 128 MiB. Removing the last linked conversation in the project deletes its saved index.
+
 ### Mac interactions and privacy
 
 Keep the Mac unlocked during actions. Avoid simultaneous edits while Supercalm operates the app. The helper accepts only the signed OpenAI app and addresses keyboard events to its process. Its controls depend on the app's Accessibility labels. The unified English UI is the tested layout.

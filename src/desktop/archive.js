@@ -75,6 +75,9 @@ export function desktopArchive(file=join(directory,'history.db')) {
       device TEXT NOT NULL, handle TEXT NOT NULL, chat TEXT NOT NULL, link TEXT NOT NULL,
       version TEXT NOT NULL, revision TEXT NOT NULL, snapshot TEXT NOT NULL,
       PRIMARY KEY(device,handle));
+    CREATE TABLE IF NOT EXISTS project_folders(
+      device TEXT NOT NULL, project TEXT NOT NULL, catalog TEXT NOT NULL,
+      PRIMARY KEY(device,project));
     CREATE TABLE IF NOT EXISTS attachments(
       device TEXT NOT NULL, handle TEXT NOT NULL, slot TEXT NOT NULL, name TEXT NOT NULL,
       size INTEGER NOT NULL, content TEXT PRIMARY KEY, UNIQUE(device,handle,slot),
@@ -95,6 +98,12 @@ export function desktopArchive(file=join(directory,'history.db')) {
   const update=db.prepare('UPDATE chats SET link=?,chat=? WHERE device=? AND handle=?');
   const put=db.prepare(`INSERT INTO chats VALUES(?,?,?,?,?,?,?) ON CONFLICT(device,handle) DO UPDATE SET
     chat=excluded.chat,link=excluded.link,version=excluded.version,revision=excluded.revision,snapshot=excluded.snapshot`);
+  const projectLink=db.prepare('SELECT chat,link FROM chats WHERE device=? AND handle=?');
+  // Keep only the most recently queried list in memory. Authorization is
+  // checked against the current link on every page and download.
+  let recentFolder;
+  const folder=db.prepare('SELECT catalog FROM project_folders WHERE device=? AND project=?');
+  const saveFolder=db.prepare('INSERT OR REPLACE INTO project_folders VALUES(?,?,?)');
   const available=db.prepare('SELECT slot FROM attachments WHERE device=? AND handle=?');
   const find=db.prepare(`SELECT a.* FROM attachments a JOIN chats c USING(device,handle)
     WHERE device=? AND handle=? AND chat=? AND slot=?`);
@@ -123,6 +132,22 @@ export function desktopArchive(file=join(directory,'history.db')) {
       return {device,links:list,registered:list.length>0,
         ...(row?{savedSession:display(device,handle,JSON.parse(row.snapshot),row.version)}:{})};
     },
+    project({device,handle,id,project},index) {
+      const row=valid(handle) && projectLink.get(device,handle);
+      if(!row || row.chat!==id || !project || JSON.parse(row.link).project!==project)
+        throw issue('Connect this ChatGPT project first.',403);
+      if(index){
+        if(index.project!==project || !Array.isArray(index.files))throw issue('Project changed.');
+        saveFolder.run(device,project,JSON.stringify(index));
+        recentFolder={device,project,index};
+        return index;
+      }
+      if(recentFolder?.device===device && recentFolder.project===project)return recentFolder.index;
+      const stored=folder.get(device,project);
+      if(!stored)return null;
+      recentFolder={device,project,index:JSON.parse(stored.catalog)};
+      return recentFolder.index;
+    },
     current({device,handle,id,archiveVersion,ifRevision}) {
       if(!valid(handle) || !archiveVersion || !ifRevision)return false;
       const row=stamp.get(device,handle);
@@ -132,12 +157,16 @@ export function desktopArchive(file=join(directory,'history.db')) {
       const {action,device}=body;
       if(!Array.isArray(result.links))return result;
       if(action==='unlink') {
+        recentFolder=null;
         const row=valid(body.handle) && stamp.get(device,body.handle);
         if(valid(body.handle))revoked.add(device+':'+body.handle);
         if(row && row.chat===body.id)remove.run(device,body.handle);
         // Older clients can unlink by chat ID without a handle.
         if(!body.handle)db.prepare('DELETE FROM chats WHERE device=? AND chat=?').run(device,body.id);
       }
+      if(action==='unlink')db.prepare(`DELETE FROM project_folders WHERE device=? AND NOT EXISTS
+        (SELECT 1 FROM chats WHERE chats.device=project_folders.device
+          AND json_extract(chats.link,'$.project')=project_folders.project)`).run(device);
       if(['directory','rename','park','resume','unlink'].includes(action)){
         for(const old of rows.all(device)) {
           const link=result.links.find(l=>l.handle===old.handle && l.seen);
