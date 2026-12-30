@@ -5,6 +5,7 @@ import { mkdirSync, chmodSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { directory, issue } from './access.js';
+import { desktopTimeline } from './timeline.js';
 import { chatUrl } from './view.js';
 import { repairReplyTables } from './transcript.js';
 
@@ -38,6 +39,20 @@ export function mergeWindow(saved,session,older=false) {
   if(!page.length)return {turns:old,start:0,length:0,turnBase:base};
   if(!old.length)return {turns:page,start:0,length:page.length,turnBase:base};
   const earlier=older || session.latest;
+  // When a run finishes the Mac can fold several progress turns into a
+  // single response. Only replace a fully anchored, live assistant suffix.
+  if(!earlier && saved?.status==='working' && session.status==='ready'){
+    const user=page.findLastIndex(t=>t.role==='user'),last=old.findLastIndex(t=>t.role==='user');
+    const start=last-user;
+    if(user>=0 && start>=0 && user===page.length-2 && last<old.length-2 &&
+      page.slice(0,user+1).every((t,i)=>equal(old[start+i],t)) &&
+      old.slice(last+1).some(t=>t.format?.some(n=>n.tag==='tool'||n.tag==='browser'))){
+      const turns=old.slice(0,start);
+      for(let i=0;i<=user;i++)turns.push(combine(old[start+i],page[i]));
+      turns.push(combine({files:old.slice(last+1).flatMap(t=>t.files)},page.at(-1)));
+      return {turns,start,length:page.length,turnBase:base};
+    }
+  }
   let offset=earlier?-page.length:old.length,best=0,replace=false;
   for(let d=1-page.length;d<old.length;d++) {
     const from=Math.max(0,-d), end=Math.min(page.length,old.length-d);
@@ -104,6 +119,7 @@ export function desktopArchive(file=join(directory,'history.db')) {
     DELETE FROM chunks WHERE content NOT IN (SELECT content FROM attachments);`);
   // A read may complete after a concurrent unlink. Revoked handles cannot
   // be reused, even if the same ChatGPT conversation is imported again.
+  const timeline=desktopTimeline(db);
   const revoked=new Set();
   const get=db.prepare('SELECT * FROM chats WHERE device=? AND handle=?');
   const stamp=db.prepare('SELECT version,revision,chat FROM chats WHERE device=? AND handle=?');
@@ -165,6 +181,7 @@ export function desktopArchive(file=join(directory,'history.db')) {
       historyComplete:!!s.historyComplete};
   }
   return {
+    timeline,
     close:()=>db.close(),
     directory(device,handle) {
       const row=valid(handle) && readChat(device,handle);
@@ -239,6 +256,7 @@ export function desktopArchive(file=join(directory,'history.db')) {
       const version=changed?randomUUID():row.version;
       if(changed)put.run(device,handle,id,JSON.stringify(link),version,revision,JSON.stringify(snapshot));
       else if(row.link!==JSON.stringify(link))update.run(JSON.stringify(link),id,device,handle);
+      if(changed)timeline.observe(device,handle,snapshot);
       // A scanner needs the exact Mac viewport for overlap and navigation.
       if(body.historyPage)return result;
       return {...result,session:display(device,handle,snapshot,version,session)};

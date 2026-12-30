@@ -69,6 +69,11 @@ export function registerDesktop({route, json, readBody, workerAuthorized, author
       if(node==='local')archive??=desktopArchive();
       const store=node==='local'?archive:null;
       res.setHeader?.('cache-control','private, no-store');
+      if(store && action==='timeline')return json(res,200,{device,...store.timeline.page(body)});
+      if(store && action==='syncTimeline'){
+        const prior=store.timeline.check(body);
+        body.previous=body.refresh===true || !prior?.pages?null:prior.updated;
+      }
       let upload;
       if(action==='upload' && store){
         const link=store.directory(device).links.find(l=>l.id===body.id && l.handle===body.handle && !l.parked);
@@ -109,6 +114,10 @@ export function registerDesktop({route, json, readBody, workerAuthorized, author
       };
       if(body.ifRevision && store && !store.current(body))delete body.ifRevision;
       const send=async result=>{
+        if(store && action==='syncTimeline'){
+          store.timeline.sync(body,result.history);
+          return json(res,200,{device,synced:true});
+        }
         if(upload){
           const item=result.upload;
           if(item?.size!==upload.length || item.name!==body.name || typeof item.path!=='string' ||

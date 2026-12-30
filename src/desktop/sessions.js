@@ -8,6 +8,7 @@ import { withFileLease } from '../archive_lock.js';
 import { issue, native, setup, directory, collectDownload, copiedChatLink } from './access.js';
 import { projectFolder, uploadFile } from './project-folder.js';
 import { chatId, chatUrl, decode, key } from './view.js';
+import { chatHistory } from './chatgpt-cache.js';
 import { watchDesktopWork } from './activity.js';
 
 const savedSQL='SELECT 1 FROM connection WHERE id=1 UNION ALL SELECT 1 FROM links WHERE seen IS NOT NULL LIMIT 1';
@@ -568,6 +569,14 @@ export function desktopSessions({index, run=native, check=setup, download=collec
 export const chatGPT=process.platform==='darwin'?watchDesktopWork(runChatGPT):runChatGPT;
 async function runChatGPT(body) {
   const file=join(directory,'chatgpt.db');
+  if(body?.action==='syncTimeline'){
+    const allowed=()=>directorySnapshot(file)?.links.some(l=>l.id===body.id && l.handle===body.handle && !l.parked);
+    if(!allowed())throw changed();
+    const history=await chatHistory(body.id,body.previous).catch(()=>null);
+    if(!allowed())throw changed();
+    if(!history)throw issue('Local ChatGPT history unavailable.',503);
+    return {history};
+  }
   if(body?.action==='projectFiles' || body?.action==='projectFile')
     return projectFolder(body,directorySnapshot(file)?.links);
   if(body?.action==='directory'){

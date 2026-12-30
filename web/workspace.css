@@ -533,3 +533,7 @@ dialog.agent-change #agent-heading { margin:3px 0 0; font:600 20px/1.25 var(--ui
 .desktop-session .dc-browser-title + div { font-size:14px; color:var(--text,#e4ebf3); margin:6px 0 3px; }
 .desktop-session .dc-browser button { background:transparent; border:1px solid #809bac55; border-radius:9px; color:#a4d7ff; font:inherit; font-weight:500; cursor:pointer; padding:6px 10px; }
 .desktop-session .dc-browser button:hover { background:#24364a; }
+.desktop-session .dc-timeline [data-events] { overflow:auto; max-height:52dvh; overscroll-behavior:contain; }
+.desktop-session .dc-timeline article p { margin:5px 0 0; line-height:1.55; white-space:pre-wrap; }
+.desktop-session .dc-timeline [role=status] { color:var(--st-dim); font-size:13px; overflow-wrap:anywhere; }
+.desktop-session .dc-timeline [data-more] { width:100%; padding:10px; }

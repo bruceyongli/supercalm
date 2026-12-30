@@ -52,6 +52,14 @@ The controller keeps a file list shared across linked conversations in that proj
 
 The index covers visible, single-link regular files owned by the connected user. It skips hidden entries and symbolic links. A partial list is indicated when traversal reaches 100,000 entries, 32 levels or the index size limit, or a subdirectory is inaccessible. Downloads support nonempty files up to 128 MiB. Removing the last linked conversation in the project deletes its saved index.
 
+### Saved timeline
+
+Open **Files → Timeline** or choose **Saved timeline** from the workspace menu. Search and paging use the Supercalm database even while the Mac is disconnected. Newest entries appear first. “Observed on Mac” is when Supercalm first saw a command or browser caption. Cached messages use their ChatGPT creation time. Both observations can appear for the same action.
+
+When a linked conversation connects and when a run finishes, Supercalm checks the matching ChatGPT row in `~/.codex/sqlite/codex.db`. For a changed catalog timestamp it reads matching conversation pages from `~/Library/Caches/Codex/Default/Cache/Cache_Data`. **Refresh from Mac** checks for additional pages even when the timestamp is unchanged. The optional reader supports Chromium simple cache v5. It never follows cached URLs. It saves selected metadata, user text, completed replies, public progress summaries and browser captions in the controller archive. It skips hidden entries, tool payloads and unfinished replies.
+
+Pages can be evicted or stale. The timeline can include earlier versions of messages. It does not establish the current branch, live status, or file permissions. Live captions are retained when observed during session reads. A caption does not contain video or image pixels. Removing the managed session deletes its timeline along with its archive.
+
 ### Mac interactions and privacy
 
 Keep the Mac unlocked during actions. Avoid simultaneous edits while Supercalm operates the app. The helper accepts only the signed OpenAI app and addresses keyboard events to its process. Its controls depend on the app's Accessibility labels. The unified English UI is the tested layout.

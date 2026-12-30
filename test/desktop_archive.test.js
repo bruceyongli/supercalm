@@ -13,6 +13,7 @@ import { desktopArchive, mergeWindow } from '../src/desktop/archive.js';
 const folder=await mkdtemp(join(tmpdir(),'desktop-archive-'));
 const path=join(folder,'history.db');
 const device='mac',id=randomUUID(),handle='d'.repeat(32);
+const eventId=randomUUID();
 const link={id,handle,seen:123,title:'Report',project:'Writing'};
 const user=text=>({role:'user',text});
 const assistant=text=>({role:'assistant',text,format:[{tag:'strong',children:[text]}]});
@@ -24,6 +25,8 @@ const files=[0,1].map((i)=>({message:1,id:'file-'+i,name:'Report.html',downloada
   const next=[user('Check'),action('Testing'),assistant('Complete'),assistant('Result')];
   const merged=mergeWindow({...first,status:'working'},page(next));
   assert.deepEqual(merged.turns,mergeWindow(null,page(next)).turns);
+  const done=mergeWindow({...merged,status:'working'},{...page([user('Check'),assistant('Done')]),status:'ready'});
+  assert.deepEqual(done.turns.map(t=>t.text),['Check','Done']);
 }
 const turns=[user('Latest task'),assistant('Part')];
 let session={id,title:link.title,project:link.project,revision:'a',messages:turns,status:'working',
@@ -38,6 +41,8 @@ function boot() {
     forward:async(node,path,{body})=>{
       requests++;
       if(!remote)throw Error('offline');
+      if(body.action==='syncTimeline')return Response.json({device,history:{catalog:{title:'Report',created:1,updated:2},
+        pages:1,events:[{key:eventId,kind:'progress',at:2,text:'Checking layout'}]}});
       if(body.action==='file'){
         downloads++;
         return new Response(body.file,{headers:{'content-type':'application/octet-stream',
@@ -61,6 +66,9 @@ try {
   const first=(await read()).session;
   assert.equal(first.messages.length,2);
   assert.equal(first.turnBase,0);
+  assert.equal((await call('syncTimeline',{id:randomUUID()})).status,403);
+  for(let i=0;i<2;i++)assert((await (await call('syncTimeline')).json()).synced);
+  assert.equal((await call('timeline',{handle:'c'.repeat(32)})).status,403);
   const next={ifRevision:'a',archiveVersion:first.archiveVersion};
   assert((await read(next)).unchanged);
   assert(!(await read({...next,archiveVersion:'stale'})).unchanged);
@@ -103,6 +111,9 @@ try {
   store.close();boot();remote=false;
   const calls=requests;
   const saved=await open(),cached=saved.savedSession;
+  const history=await (await call('timeline',{query:'CHECKING'})).json();
+  assert.equal(history.catalog.title,'Report');
+  assert.deepEqual(history.events.map(e=>e.text),['Checking layout']);
   assert.equal(cached.turnBase,-3);
   assert.equal(cached.historyComplete,true);
   assert.equal(cached.messages.length,7);
@@ -157,7 +168,7 @@ try {
   assert.equal((await call('file',{savedFile:slots[0]})).status,404);
   assert.throws(()=>store.record({device,action:'read'},{session,links:[link]}),/removed/);
   const check=new DatabaseSync(path,{readOnly:true});
-  for(const table of ['chats','attachments','chunks'])assert.equal(check.prepare('SELECT count(*) AS n FROM '+table).get().n,0);
+  for(const table of ['chats','attachments','chunks','desktop_catalog','desktop_events'])assert.equal(check.prepare('SELECT count(*) AS n FROM '+table).get().n,0);
   check.close();
   console.log('Controller archive · verified pages, streaming, duplicate names, restart, offline restore, isolation and unlink passed');
 } finally {

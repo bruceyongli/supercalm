@@ -10,6 +10,7 @@ import {openLaunch,isPinned,togglePin} from './shell.js';
 import {navigate} from './navigation.js';
 import {glyph} from './workspace-ui.js';
 import {mountProjectFolder} from './desktop-folder.js';
+import {mountTimeline} from './desktop-timeline.js';
 import {renderDesktopText} from './desktop-format.js';
 import {desktopAttachments} from './desktop-attachments.js';
 
@@ -48,12 +49,19 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
   fileTab.dataset.pane='files';
   fileTab.innerHTML=glyph('folder')+'<span>Files</span>';
   files.innerHTML=`<div class="workspace-head"><div><b>Files</b><span data-count></span></div>
-    <button class="btn ghost sm" data-history>History and files</button></div>
+    <button class="btn ghost sm" data-timeline>Timeline</button><button class="btn ghost sm" data-history>History and files</button></div>
     <div class="dc-file-scroll"><details class="dc-folder" hidden></details>
       <div data-files class="dc-files"></div></div>`;
   const projectFolder=mountProjectFolder(q('.dc-folder'),call,signal);
   shell.insertAdjacentHTML('beforeend',`
-    <dialog class="st-ui dc-history" aria-label="ChatGPT history">
+    <dialog class="st-ui dc-history dc-timeline" aria-label="Saved timeline">
+      <header><h2>Saved timeline</h2><button data-close>Close</button></header>
+      <small>Messages and progress from this chat’s local cache, plus activity observed on the Mac. Some steps may be missing.</small>
+      <div class="dc-search"><input type="search" aria-label="Search timeline" placeholder="Search timeline">
+        <button data-sync>Refresh from Mac</button></div>
+      <p role="status"></p><div data-events></div>
+    </dialog>
+    <dialog class="st-ui dc-history dc-transcript" aria-label="ChatGPT history">
       <header><h2>History and files</h2><button data-close-history>Close</button></header>
       <small>Scanning scrolls this conversation on the Mac and may copy its private link. Supercalm saves the pages it reads.</small>
       <div class="dc-search">
@@ -63,16 +71,23 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
       </div>
       <p data-summary role="status"></p><div data-results></div>
     </dialog>`);
-  const dialog=q('.dc-history'),scan=q('[data-scan]'),summary=q('[data-summary]'),results=q('[data-results]');
+  const timeline=mountTimeline(q('.dc-timeline'),call);
+  let syncedId;
+  const dialog=q('.dc-transcript'),scan=q('[data-scan]'),summary=q('[data-summary]'),results=q('[data-results]');
   tools.innerHTML=`<span class="workspace-column">
     <span class="workspace-label" data-health></span>
     <button type="button" data-refresh><b>Refresh</b><span data-seen></span></button>
     <button type="button" data-older><b>Load earlier messages</b></button>
     <button type="button" data-latest><b>Jump to latest</b></button>
+    <button type="button" data-timeline><b>Saved timeline</b><span>Messages, progress and computer use</span></button>
     <button type="button" data-history><b>History and files</b><span>Search earlier messages and files</span></button>
     <button type="button" data-setup><b>Check connection</b><span>ChatGPT Desktop · ${esc(device)}</span></button>
     <button type="button" data-source><b>View on web ↗</b></button>
   </span>`;
+  for(const button of shell.querySelectorAll('[data-timeline]')){
+    button.disabled=true;
+    button.onclick=()=>{toolsOpen(false);timeline.open();};
+  }
   actions.querySelector('.session-menu-meta').insertAdjacentHTML('afterend',
     '<button type="button" data-action-rename role="menuitem"><b>Rename session</b><span>Only in Supercalm</span></button>');
   park.innerHTML='<b>Park session</b><span>Pause monitoring. Keep the chat on the Mac.</span>';
@@ -203,7 +218,13 @@ export function mountDesktopSession({shell,id,device,signal,renderHeaderTitle,cl
     const row=desktopRow(id);
     if(!row || row.id!==data.session?.id)throw Error('This session changed. Refresh to check it.');
     link=row;selected=row.id;
+    const finished=current?.status==='working' && data.session.status==='ready';
     current=data.session;
+    for(const button of shell.querySelectorAll('[data-timeline]'))button.disabled=!current.archiveVersion;
+    if(!fromArchive && current.archiveVersion && current.url && (finished || syncedId!==current.id)){
+      syncedId=current.id;
+      void timeline.sync();
+    }
     savedOnly=fromArchive;
     stale=away=locked=wakePending=attemptedWake=false;
     power='';retry=0;

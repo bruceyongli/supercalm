@@ -129,7 +129,7 @@ export function openDesktopSetup({mode='setup',device='',projectHint,host=docume
         return;
       }
       area.innerHTML=`<label>ChatGPT project<select data-project>${option('','Outside a project')}${projects.map(p=>option(p.id,p.title)).join('')}</select></label>
-        <p>Review your first message before sending. Supercalm saves messages and downloaded files for this chat.</p>`;
+        <p>Review your first message before sending. Supercalm saves messages, cached history, activity and downloaded files for this chat.</p>`;
       const select=q('[data-project]');
       const missing=form.project && !projects.some(p=>p.id===form.project);
       if(missing) {
@@ -156,7 +156,7 @@ export function openDesktopSetup({mode='setup',device='',projectHint,host=docume
       area.innerHTML=`${current?'<button class="dc-current" data-current>Import open chat · '+esc(current)+'</button>':''}
         <form data-url><label>Private conversation link<input autocomplete="off" type="url" required placeholder="https://chatgpt.com/c/…"></label>
         <button class="st-primary">Import</button></form>
-        <small>Open the conversation in ChatGPT first. Verification copies its private link to the Mac clipboard. Supercalm saves messages and downloaded files only for linked chats.</small>
+        <small>Open the conversation in ChatGPT first. Verification copies its private link to the Mac clipboard. Supercalm saves messages, cached history, activity and downloaded files only for linked chats.</small>
         ${visible.length?'<h3>Choose one chat from this Mac</h3><div class="dc-visible">'+visible.map(c=>`<button data-row="${esc(c.id)}">${esc(c.title)}${c.project?' · '+esc(c.project):''}</button>`).join('')+'</div>':''}`;
       const open=id=>run('Checking the conversation…',async()=>finish(await call('open',
         id==='current'?{id,currentTitle:current}:{id})),true);

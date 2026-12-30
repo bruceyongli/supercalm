@@ -84,6 +84,9 @@ try {
         if(params.action==='read' && away)return route.fulfill({json:{...data,away:true}});
         if(params.action!=='directory')assert.equal(params.handle,handle);
         if(params.action==='directory')return route.fulfill({json:data});
+        if(params.action==='syncTimeline')return route.fulfill({json:{device:'local',synced:true}});
+        if(params.action==='timeline')return route.fulfill({json:{device:'local',
+          catalog:{title,updated:Date.now()},events:[{at:Date.now(),kind:'browser',text:'Checked <img src=x> in Chrome'}]}});
 
         if(params.action==='older'||params.action==='latest') {
           session.latest=params.action==='older';
@@ -207,7 +210,7 @@ try {
     assert.match(await q('[data-summary]').textContent(),/^0 matching messages/);
     await q('[data-query]').fill('report.html');
     await q('[data-locate]').click();
-    await q('dialog').waitFor({state:'hidden'});
+    await q('.dc-transcript').waitFor({state:'hidden'});
     await tool('[data-older]');
     await q('#composer-notice [data-latest]').click();
     await q('#composer-settings-toggle').click();
@@ -316,7 +319,12 @@ try {
     await q('[data-query]').fill('Summary');
     assert.match(await q('[data-summary]').textContent(),/1 matching message.*Saved history/);
     await q('[data-close-history]').click();
-    assert(calls.slice(before).every(c=>['health','directory','file'].includes(c.action)));
+    await q('#workspace-files [data-timeline]').click();
+    await q('.dc-timeline article').filter({hasText:'Checked <img src=x>'}).waitFor();
+    assert.equal(await q('.dc-timeline img').count(),0);
+    assert(await q('.dc-timeline').evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await q('.dc-timeline [data-close]').click();
+    assert(calls.slice(before).every(c=>['health','directory','file','timeline'].includes(c.action)));
     await q('[data-mode=story]').click();
     locked=false;
     await q('#composer-notice [data-refresh]').click();
